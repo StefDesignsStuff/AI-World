@@ -31,6 +31,14 @@ const OBJECT_LAYER := 2
 static var radius := 1200.0
 static var surface_gravity := 9.81
 
+signal finished_building
+
+## True while generate() is still working. progress_text says how far it is.
+var building := false
+var progress_text := ""
+var _phase := ""
+var _last_yield := 0
+
 ## Results of the last generation, for the HUD and tests.
 var seed_used := 0
 var biome_share := PackedFloat32Array()  # share of the whole surface per Biome
@@ -73,6 +81,9 @@ static func up_at(pos: Vector3) -> Vector3:
 func generate(p_seed: int, radius_override := -1.0, subdiv_override := -1) -> void:
 	var t0 := Time.get_ticks_msec()
 	seed_used = p_seed
+	generation_ms = 0
+	building = true
+	_last_yield = Time.get_ticks_msec()
 	for c in get_children():
 		c.queue_free()
 
@@ -92,21 +103,67 @@ func generate(p_seed: int, radius_override := -1.0, subdiv_override := -1) -> vo
 	_props_material = _material.duplicate()
 	_props_material.cull_mode = BaseMaterial3D.CULL_DISABLED
 
-	_build_icosphere(_subdiv)
-	_classify_and_shape(p_seed)
-	_build_terrain_mesh(p_seed)
-	_build_water_mesh()
+	_phase = "Making the sphere"
+	await _build_icosphere(_subdiv)
+	_phase = "Shaping land, water and climate"
+	await _classify_and_shape(p_seed)
+	_phase = "Building the ground mesh"
+	await _build_terrain_mesh(p_seed)
+	_phase = "Filling the water"
+	await _build_water_mesh()
 	_build_gravity()
-	_scatter_props(p_seed)
-	generation_ms = Time.get_ticks_msec() - t0
+	_phase = "Planting trees and rocks"
+	await _scatter_props(p_seed)
+	progress_text = ""
+	building = false
+	generation_ms = maxi(Time.get_ticks_msec() - t0, 1)
+	finished_building.emit()
+
+
+## Called inside long loops. Every ~40 ms it lets one frame draw, so the game
+## never freezes while a planet is built (and the HUD can show progress).
+func _pause(done: int, total: int) -> void:
+	progress_text = "%s... %d%%" % [_phase, int(100.0 * done / maxf(total, 1))]
+	await get_tree().process_frame
+	_last_yield = Time.get_ticks_msec()
 
 
 # ---------------------------------------------------------------- sphere
 
 func _build_icosphere(levels: int) -> void:
-	var r := icosphere(levels)
-	_verts = r[0]
-	_faces = r[1]
+	var r := icosphere(0)
+	var v: PackedVector3Array = r[0]
+	var f: PackedInt32Array = r[1]
+	for _l in levels:
+		var cache := {}
+		var nf := PackedInt32Array()
+		nf.resize(f.size() * 4)
+		for i in range(0, f.size(), 3):
+			if (i & 4095) == 0 and Time.get_ticks_msec() - _last_yield > 40:
+				await _pause(_l * f.size() + i, levels * f.size())
+			var a := f[i]
+			var b := f[i + 1]
+			var c := f[i + 2]
+			var mids := PackedInt32Array([0, 0, 0])
+			var pairs := [[a, b], [b, c], [c, a]]
+			for k in 3:
+				var p: int = pairs[k][0]
+				var q: int = pairs[k][1]
+				var key := (mini(p, q) << 32) | maxi(p, q)
+				if cache.has(key):
+					mids[k] = cache[key]
+				else:
+					v.append(((v[p] + v[q]) * 0.5).normalized())
+					mids[k] = v.size() - 1
+					cache[key] = mids[k]
+			var o := i * 4
+			nf[o] = a; nf[o + 1] = mids[0]; nf[o + 2] = mids[2]
+			nf[o + 3] = b; nf[o + 4] = mids[1]; nf[o + 5] = mids[0]
+			nf[o + 6] = c; nf[o + 7] = mids[2]; nf[o + 8] = mids[1]
+			nf[o + 9] = mids[0]; nf[o + 10] = mids[1]; nf[o + 11] = mids[2]
+		f = nf
+	_verts = v
+	_faces = f
 
 
 ## Unit icosphere: [PackedVector3Array verts, PackedInt32Array faces].
@@ -185,6 +242,8 @@ func _classify_and_shape(p_seed: int) -> void:
 	var vraw := PackedFloat32Array()
 	vraw.resize(nv)
 	for i in nv:
+		if (i & 4095) == 0 and Time.get_ticks_msec() - _last_yield > 40:
+			await _pause(i, nv)
 		var p := _verts[i]
 		var c := continent.get_noise_3dv(p)
 		var m := ridge.get_noise_3dv(p) * 0.5 + 0.5
@@ -200,6 +259,8 @@ func _classify_and_shape(p_seed: int) -> void:
 	var tn := PackedFloat32Array(); tn.resize(nf)
 	var total_area := 0.0
 	for fi in nf:
+		if (fi & 4095) == 0 and Time.get_ticks_msec() - _last_yield > 40:
+			await _pause(fi, nf)
 		var ia := _faces[fi * 3]
 		var ib := _faces[fi * 3 + 1]
 		var ic := _faces[fi * 3 + 2]
@@ -226,11 +287,15 @@ func _classify_and_shape(p_seed: int) -> void:
 	# 1. Water = the lowest 60% of the surface.
 	var neg_raw := PackedFloat32Array(); neg_raw.resize(nf)
 	for fi in nf:
+		if (fi & 4095) == 0 and Time.get_ticks_msec() - _last_yield > 40:
+			await _pause(fi, nf)
 		neg_raw[fi] = -raw[fi]
-	var sea_thr := -_assign_top(neg_raw, free, area, water_area, Biome.OCEAN)
+	var sea_thr := -await _assign_top(neg_raw, free, area, water_area, Biome.OCEAN)
 	var raw_min := INF
 	var raw_max := -INF
 	for fi in nf:
+		if (fi & 4095) == 0 and Time.get_ticks_msec() - _last_yield > 40:
+			await _pause(fi, nf)
 		raw_min = minf(raw_min, raw[fi])
 		raw_max = maxf(raw_max, raw[fi])
 
@@ -239,10 +304,12 @@ func _classify_and_shape(p_seed: int) -> void:
 	var water_mask := PackedByteArray(); water_mask.resize(nf)
 	var fresh_score := PackedFloat32Array(); fresh_score.resize(nf)
 	for fi in nf:
+		if (fi & 4095) == 0 and Time.get_ticks_msec() - _last_yield > 40:
+			await _pause(fi, nf)
 		water_mask[fi] = 1 if _face_biome[fi] == Biome.OCEAN else 0
 		var depth := clampf((sea_thr - raw[fi]) / maxf(sea_thr - raw_min, 0.0001), 0.0, 1.0)
 		fresh_score[fi] = fnoise[fi] - 0.25 * depth
-	var fresh_thr := _assign_top(fresh_score, water_mask, area,
+	var fresh_thr := await _assign_top(fresh_score, water_mask, area,
 			water_area * Tuning.num("surface", "fresh_share_of_water", 0.3), Biome.FRESH_WATER)
 
 	# Everything left in `free` is land now.
@@ -253,36 +320,46 @@ func _classify_and_shape(p_seed: int) -> void:
 	var noise_k := Tuning.num("climate", "temperature_noise", 0.15)
 	_face_temp = PackedFloat32Array(); _face_temp.resize(nf)
 	for fi in nf:
+		if (fi & 4095) == 0 and Time.get_ticks_msec() - _last_yield > 40:
+			await _pause(fi, nf)
 		var alt := clampf((raw[fi] - sea_thr) / maxf(raw_max - sea_thr, 0.0001), 0.0, 1.0)
 		_face_temp[fi] = 1.0 - lat_k * pow(lat[fi], 1.3) - alt_k * alt + noise_k * tn[fi]
 	var cold := PackedFloat32Array(); cold.resize(nf)
 	for fi in nf:
+		if (fi & 4095) == 0 and Time.get_ticks_msec() - _last_yield > 40:
+			await _pause(fi, nf)
 		cold[fi] = -_face_temp[fi]
 
 	# 3. Frozen poles: the coldest land.
-	_assign_top(cold, free, area, land_area * Tuning.num("surface", "pole_share_of_land", 0.05), Biome.ICE)
+	await _assign_top(cold, free, area, land_area * Tuning.num("surface", "pole_share_of_land", 0.05), Biome.ICE)
 
 	# 4. Mountains: the highest remaining land. Top part is bare rock.
 	var mtn_area := land_area * Tuning.num("surface", "mountain_share_of_land", 0.3)
-	var mtn_thr := _assign_top(raw, free, area, mtn_area, Biome.COLD_FOREST)
+	var mtn_thr := await _assign_top(raw, free, area, mtn_area, Biome.COLD_FOREST)
 	var mtn_mask := PackedByteArray(); mtn_mask.resize(nf)
 	for fi in nf:
+		if (fi & 4095) == 0 and Time.get_ticks_msec() - _last_yield > 40:
+			await _pause(fi, nf)
 		mtn_mask[fi] = 1 if _face_biome[fi] == Biome.COLD_FOREST else 0
-	_assign_top(raw, mtn_mask, area, mtn_area * Tuning.num("surface", "mountain_rock_share", 0.25), Biome.ROCK)
+	await _assign_top(raw, mtn_mask, area, mtn_area * Tuning.num("surface", "mountain_rock_share", 0.25), Biome.ROCK)
 
 	# 5. Hot band: the warmest remaining land. Wet part = jungle, dry part = desert.
 	var jungle_area := land_area * Tuning.num("surface", "jungle_share_of_land", 0.12)
 	var desert_area := land_area * Tuning.num("surface", "desert_share_of_land", 0.07)
 	var hot_mask := PackedByteArray(); hot_mask.resize(nf)
 	var before := _face_biome.duplicate()
-	_assign_top(_face_temp, free, area, jungle_area + desert_area, Biome.DESERT)
+	await _assign_top(_face_temp, free, area, jungle_area + desert_area, Biome.DESERT)
 	for fi in nf:
+		if (fi & 4095) == 0 and Time.get_ticks_msec() - _last_yield > 40:
+			await _pause(fi, nf)
 		hot_mask[fi] = 1 if (_face_biome[fi] == Biome.DESERT and before[fi] != Biome.DESERT) else 0
-	_assign_top(wet, hot_mask, area, jungle_area, Biome.JUNGLE)
+	await _assign_top(wet, hot_mask, area, jungle_area, Biome.JUNGLE)
 
 	# 6. Temperate band: the wettest is forest, the rest is grass with bushes.
-	_assign_top(wet, free, area, land_area * Tuning.num("surface", "forest_share_of_land", 0.23), Biome.FOREST)
+	await _assign_top(wet, free, area, land_area * Tuning.num("surface", "forest_share_of_land", 0.23), Biome.FOREST)
 	for fi in nf:
+		if (fi & 4095) == 0 and Time.get_ticks_msec() - _last_yield > 40:
+			await _pause(fi, nf)
 		if free[fi] == 1:
 			_face_biome[fi] = Biome.GRASS
 			free[fi] = 0
@@ -290,6 +367,8 @@ func _classify_and_shape(p_seed: int) -> void:
 	# Measure the real shares (shown in the HUD, checked by the test).
 	biome_share = PackedFloat32Array(); biome_share.resize(BIOME_NAMES.size())
 	for fi in nf:
+		if (fi & 4095) == 0 and Time.get_ticks_msec() - _last_yield > 40:
+			await _pause(fi, nf)
 		biome_share[_face_biome[fi]] += area[fi] / total_area
 
 	# Heights in metres per vertex. Sea level = 0.
@@ -298,6 +377,8 @@ func _classify_and_shape(p_seed: int) -> void:
 	var depth_m := Tuning.num("terrain", "ocean_depth_m", 55.0)
 	_vert_elev = PackedFloat32Array(); _vert_elev.resize(nv)
 	for i in nv:
+		if (i & 4095) == 0 and Time.get_ticks_msec() - _last_yield > 40:
+			await _pause(i, nv)
 		var r := vraw[i]
 		var e: float
 		if r < sea_thr:
@@ -320,6 +401,8 @@ func _assign_top(score: PackedFloat32Array, eligible: PackedByteArray,
 	var hi := -INF
 	var n := score.size()
 	for i in n:
+		if (i & 4095) == 0 and Time.get_ticks_msec() - _last_yield > 40:
+			await _pause(i, n)
 		if eligible[i] == 1:
 			lo = minf(lo, score[i])
 			hi = maxf(hi, score[i])
@@ -329,6 +412,8 @@ func _assign_top(score: PackedFloat32Array, eligible: PackedByteArray,
 	var hist := PackedFloat32Array(); hist.resize(BINS)
 	var span := maxf(hi - lo, 1e-9)
 	for i in n:
+		if (i & 4095) == 0 and Time.get_ticks_msec() - _last_yield > 40:
+			await _pause(i, n)
 		if eligible[i] == 1:
 			var bin := mini(int((score[i] - lo) / span * BINS), BINS - 1)
 			hist[bin] += area[i]
@@ -341,6 +426,8 @@ func _assign_top(score: PackedFloat32Array, eligible: PackedByteArray,
 			break
 	var thr := lo + span * float(cut) / BINS
 	for i in n:
+		if (i & 4095) == 0 and Time.get_ticks_msec() - _last_yield > 40:
+			await _pause(i, n)
 		if eligible[i] == 1 and mini(int((score[i] - lo) / span * BINS), BINS - 1) >= cut:
 			_face_biome[i] = biome
 			eligible[i] = 0
@@ -369,15 +456,42 @@ static func add_tri(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, inside:
 	st.add_vertex(b)
 
 
+## Writes one outward-facing flat triangle at index `o` (Godot front faces are clockwise).
+static func _put_tri(verts: PackedVector3Array, norms: PackedVector3Array, cols: PackedColorArray,
+		o: int, a: Vector3, b: Vector3, c: Vector3, col: Color) -> void:
+	var n := (b - a).cross(c - a)
+	if n.dot(a + b + c) < 0.0:
+		n = -n
+		var t := b; b = c; c = t
+	n = n.normalized()
+	verts[o] = a; verts[o + 1] = c; verts[o + 2] = b
+	norms[o] = n; norms[o + 1] = n; norms[o + 2] = n
+	cols[o] = col; cols[o + 1] = col; cols[o + 2] = col
+
+
+static func _arrays_mesh(verts: PackedVector3Array, norms: PackedVector3Array, cols: PackedColorArray) -> ArrayMesh:
+	var arr := []
+	arr.resize(Mesh.ARRAY_MAX)
+	arr[Mesh.ARRAY_VERTEX] = verts
+	arr[Mesh.ARRAY_NORMAL] = norms
+	arr[Mesh.ARRAY_COLOR] = cols
+	var m := ArrayMesh.new()
+	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	return m
+
+
 func _build_terrain_mesh(p_seed: int) -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = p_seed
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var collision_faces := PackedVector3Array()
+	var snow_h := Tuning.num("terrain", "lowland_height_m", 14.0) + Tuning.num("terrain", "mountain_height_m", 120.0) * 0.55
 	var nf := _faces.size() / 3
-	collision_faces.resize(nf * 3)
+	# Raw arrays instead of SurfaceTool: much faster and lighter on big planets.
+	var verts := PackedVector3Array(); verts.resize(nf * 3)
+	var norms := PackedVector3Array(); norms.resize(nf * 3)
+	var cols := PackedColorArray(); cols.resize(nf * 3)
 	for fi in nf:
+		if (fi & 4095) == 0 and Time.get_ticks_msec() - _last_yield > 40:
+			await _pause(fi, nf)
 		var a := _vpos(_faces[fi * 3])
 		var b := _vpos(_faces[fi * 3 + 1])
 		var c := _vpos(_faces[fi * 3 + 2])
@@ -387,7 +501,7 @@ func _build_terrain_mesh(p_seed: int) -> void:
 		var steep := 1.0 - absf((b - a).cross(c - a).normalized().dot(up))
 		col = col.darkened(clampf(steep * 0.6, 0.0, 0.35))
 		var h := ((a + b + c) / 3.0).length() - radius
-		if _face_biome[fi] == Biome.ROCK and h > Tuning.num("terrain", "lowland_height_m", 14.0) + Tuning.num("terrain", "mountain_height_m", 120.0) * 0.55:
+		if _face_biome[fi] == Biome.ROCK and h > snow_h:
 			col = GROUND_COLORS[Biome.ICE]
 		# Climate tint: grass and forest go bluish-dull when cold, yellowish when hot.
 		var fb := _face_biome[fi]
@@ -399,13 +513,10 @@ func _build_terrain_mesh(p_seed: int) -> void:
 				col = col.lerp(Color(0.70, 0.68, 0.30), clampf((t - 0.75) * 1.6, 0.0, 0.5))
 		col = col * rng.randf_range(0.95, 1.05)
 		col.a = 1.0
-		add_tri(st, a, b, c, Vector3.ZERO, col)
-		collision_faces[fi * 3] = a
-		collision_faces[fi * 3 + 1] = c
-		collision_faces[fi * 3 + 2] = b
+		_put_tri(verts, norms, cols, fi * 3, a, b, c, col)
 	var mi := MeshInstance3D.new()
 	mi.name = "Terrain"
-	mi.mesh = st.commit()
+	mi.mesh = _arrays_mesh(verts, norms, cols)
 	mi.material_override = _material
 	add_child(mi)
 
@@ -419,7 +530,7 @@ func _build_terrain_mesh(p_seed: int) -> void:
 	body.physics_material_override = ground_mat
 	var shape := ConcavePolygonShape3D.new()
 	shape.backface_collision = true
-	shape.set_faces(collision_faces)
+	shape.set_faces(verts)
 	var cs := CollisionShape3D.new()
 	cs.shape = shape
 	body.add_child(cs)
@@ -427,11 +538,15 @@ func _build_terrain_mesh(p_seed: int) -> void:
 
 
 func _build_water_mesh() -> void:
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var fresh_thr := _fresh_thr
 	var nf := _faces.size() / 3
+	var verts := PackedVector3Array(); verts.resize(nf * 3)
+	var norms := PackedVector3Array(); norms.resize(nf * 3)
+	var cols := PackedColorArray(); cols.resize(nf * 3)
+	var used := 0
 	for fi in nf:
+		if (fi & 4095) == 0 and Time.get_ticks_msec() - _last_yield > 40:
+			await _pause(fi, nf)
 		var ia := _faces[fi * 3]
 		var ib := _faces[fi * 3 + 1]
 		var ic := _faces[fi * 3 + 2]
@@ -442,7 +557,11 @@ func _build_water_mesh() -> void:
 			col = OCEAN_COLOR
 		elif _face_biome[fi] == Biome.FRESH_WATER:
 			col = FRESH_COLOR
-		add_tri(st, _verts[ia] * radius, _verts[ib] * radius, _verts[ic] * radius, Vector3.ZERO, col)
+		_put_tri(verts, norms, cols, used, _verts[ia] * radius, _verts[ib] * radius, _verts[ic] * radius, col)
+		used += 3
+	verts.resize(used)
+	norms.resize(used)
+	cols.resize(used)
 	var mat := StandardMaterial3D.new()
 	mat.vertex_color_use_as_albedo = true
 	mat.vertex_color_is_srgb = true
@@ -451,7 +570,8 @@ func _build_water_mesh() -> void:
 	mat.metallic_specular = 0.35
 	var mi := MeshInstance3D.new()
 	mi.name = "Water"
-	mi.mesh = st.commit()
+	if used > 0:
+		mi.mesh = _arrays_mesh(verts, norms, cols)
 	mi.material_override = mat
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(mi)
@@ -505,6 +625,8 @@ func _scatter_props(p_seed: int) -> void:
 	var nf := _faces.size() / 3
 	prop_count = 0
 	for fi in nf:
+		if (fi & 4095) == 0 and Time.get_ticks_msec() - _last_yield > 40:
+			await _pause(fi, nf)
 		var b := int(_face_biome[fi])
 		if not rules.has(b):
 			continue
