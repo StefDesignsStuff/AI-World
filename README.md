@@ -1,9 +1,10 @@
 # AI-World
 A low-poly 3D planet where 100 blank-brained AI agents live, evolve and build a civilization from scratch.
 
-**Status: build step 1 — the tiny planet.** No agents yet, just the world they will live on.
+**Status: build step 2 — the human test player.** You walk around the planet in the same
+body (two hands, same actions) the agents will get. No AI yet.
 
-![Mountains](docs/mountains.jpg)
+![The test player in a jungle, next to the starter pile](docs/player.jpg)
 
 ## Run it (Kubuntu / Linux)
 
@@ -14,9 +15,42 @@ A low-poly 3D planet where 100 blank-brained AI agents live, evolve and build a 
    git clone https://github.com/StefDesignsStuff/ai-world.git
    ```
 3. Open Godot → **Import** → pick `ai-world/project.godot` → **Import & Edit**.
-4. Press **F5** (or the ▶ play button top right). The planet takes a few seconds to build.
+4. Press **F5** (or the ▶ play button top right). The planet takes a few seconds to build,
+   then you're standing on it next to a small pile of sticks, stones, vines and berries.
 
-## Controls
+## Body controls (you start in the body)
+
+| Key / mouse | What it does |
+|---|---|
+| W A S D | Walk. Shift = run. Space = jump (in water: swim up) |
+| Mouse | Look / turn. Wheel = camera distance. **V** = eyes view ↔ third person |
+| **C** | Kneel (toggle). Kneel + look down = you can reach the ground |
+| Left / right click | Reach out to what's under the **+** and grab it with the left / right hand. Click again = drop |
+| Q / E (hold, let go) | Throw from the left / right hand. Longer hold = harder throw |
+| X | Punch with an empty hand, or swing what you hold (hit things with it) |
+| P (hold) | Push what's under the +. G = press held things together (only sticky stuff like resin holds) |
+| T | Eat what you hold (berries are food, stones are not) |
+| F (hold) | Press held things down |
+| R (hold) | Rub: hands that hold something move fast back and forth |
+| K (hold) | Wind: left hand circles around what the right hand holds |
+| Alt + mouse / Ctrl + mouse | Move the left / right hand yourself (+ wheel = nearer / further). Z = hands back |
+| 1–9, 0, -, = | God power, spawn: stick, green stick, log, stone, flint, dry grass, resin, vine, sapling, board, berry, bone |
+| N | Move to a new spot of land. B = drop a test boulder where you look |
+| Tab | Leave the body (overview camera below) / go back in |
+| F1 / H | Hide the help / all text. Esc frees the mouse. [debug] F6 sets the aimed thing on fire, F7 soaks it |
+
+Things to try:
+- **Fire by friction:** kneel (C) in front of the board, look down, grab a stick standing up
+  on the board, then hold **F + R** together. Hard rubbing lights it after ~30–50 s
+  (the log in the corner says "FIRE!"). Drop dry grass on it to spread the fire. The hand
+  holding the burning stick feels the heat and hurts.
+- **Throwing:** pick up a stone, hold E for a second, let go.
+- **Eat:** grab a berry, press T. The HUD counts the kcal.
+- **Swim:** walk into a lake or the sea, you float with your head out.
+- **Rope:** hold the green stick in the right hand, grab a vine end with the left hand, hold K.
+  Honest status: this does **not** make a knot yet (see "Known gaps").
+
+## Overview camera controls (Tab out of the body)
 
 | Key / mouse | What it does |
 |---|---|
@@ -74,9 +108,26 @@ core/tuning.gd             reads tuning.cfg
 planet/planet.gd           planet generator + gravity (Planet.gravity_at(pos))
 planet/props.gd            low-poly tree/rock/bush meshes, built in code
 camera/overview_camera.gd  the free camera
+body/agent_body.gd         THE body (agents + player): walking on the sphere, swimming,
+                           two hands, grab/drop/throw/push/hit/attach/eat, touch senses
+body/body_controls.gd      what a body can be told each tick (keyboard now, brain later)
+player/human_player.gd     keyboard + mouse -> BodyControls, third-person/eyes camera, spawning
+player/player_hud.gd       help text, what you look at / feel, event log (fire, knots)
 debug/benchmark.gd         the F9 benchmark
 tests/smoke_test.gd        automatic check (see below)
 ```
+
+## Known gaps (step 2)
+
+- **Tying by hand doesn't lock yet.** The hand pulls the vine end with a hard grip, and that
+  drags rope bits straight through a thin stick, so the wrap never builds up. Knots themselves
+  work (see `physics/test/physics_tests.gd`); the fix is a softer grip pin plus
+  segment-vs-stick collision in the rope solver.
+- No collision with trees and props yet (you walk through them).
+- Rubbing (R) and winding (K) are helper paths for the mouse. The agent action list in
+  `ai/aiworld/interface.py` still needs hand-position actions so brains can move each hand.
+- No drinking yet (needs fresh vs salt water lookup), no hunger/thirst on the body yet
+  (those live in the AI core and get connected in step 3).
 
 ## Automatic check
 
@@ -84,3 +135,9 @@ tests/smoke_test.gd        automatic check (see below)
 godot --headless --path . --fixed-fps 60 --script res://tests/smoke_test.gd
 ```
 Prints PASS/FAIL for the land/water shares, prop scattering and dropped boulders landing.
+
+```bash
+godot --headless --path . --fixed-fps 60 --script res://tests/player_test.gd
+```
+Drives the body like a keyboard would: stands, walks, turns, jumps, kneels, grabs a stick off
+the ground, carries and throws it, eats a berry, lights a fire by rubbing, swims (~20 s).

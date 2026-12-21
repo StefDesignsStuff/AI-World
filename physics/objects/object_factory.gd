@@ -6,7 +6,7 @@ extends RefCounted
 
 const KINDS := [
 	"stick", "green_stick", "log", "stone", "flint", "grass_bundle",
-	"leaf", "resin", "mud", "bone", "vine", "sapling",
+	"leaf", "resin", "mud", "bone", "vine", "sapling", "board", "berry",
 ]
 
 
@@ -33,6 +33,11 @@ static func make(kind: String, at: Vector3 = Vector3.ZERO, up: Vector3 = Vector3
 			return SandboxObject.create("mud", SandboxObject.Shape.SPHERE, Vector3.ONE * 0.1)
 		"bone":
 			return SandboxObject.create("bone", SandboxObject.Shape.CYLINDER, Vector3(0.03, 0.35, 0.03))
+		"board":
+			# Flat dry board, the bottom half of a fire plough.
+			return SandboxObject.create("wood_dry", SandboxObject.Shape.BOX, Vector3(0.6, 0.04, 0.15))
+		"berry":
+			return SandboxObject.create("berry", SandboxObject.Shape.SPHERE, Vector3.ONE * 0.025)
 		"vine":
 			var side := up.cross(Vector3.FORWARD if absf(up.dot(Vector3.FORWARD)) < 0.9 else Vector3.RIGHT).normalized()
 			return FlexBody.create("vine", at - side * 0.9, at + side * 0.9, 0.012, 50)

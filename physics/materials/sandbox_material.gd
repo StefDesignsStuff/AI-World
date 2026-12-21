@@ -20,6 +20,7 @@ var burn_rate: float = 0.0           ## fraction of mass burnt per second
 var specific_heat: float = 1000.0    ## J / (kg K)
 var absorbency: float = 0.0          ## 0..1, how quickly it soaks water
 var stickiness: float = 0.0          ## 0..1, sticks to things pressed against it
+var food_kcal_per_kg: float = 0.0    ## 0 = not food. Bodies digest this much energy per kg eaten
 
 
 static func from_dict(mat_name: String, d: Dictionary) -> SandboxMaterial:
@@ -42,6 +43,7 @@ static func from_dict(mat_name: String, d: Dictionary) -> SandboxMaterial:
 	m.specific_heat = d.get("specific_heat", m.specific_heat)
 	m.absorbency = d.get("absorbency", m.absorbency)
 	m.stickiness = d.get("stickiness", m.stickiness)
+	m.food_kcal_per_kg = d.get("food_kcal_per_kg", m.food_kcal_per_kg)
 	return m
 
 
