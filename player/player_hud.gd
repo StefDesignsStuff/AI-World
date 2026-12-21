@@ -5,7 +5,7 @@ extends CanvasLayer
 
 const HELP := """BODY CONTROLS (F1 hides this)
 WASD walk · Shift run · Space jump / swim up · C kneel (to reach the ground)
-Mouse look · Wheel camera distance · V eyes view / 3rd person · Tab leave body (overview)
+Mouse look · Wheel camera distance · V eyes view / 3rd person · Enter leave body (overview)
 LMB / RMB  reach + grab, or drop  (left / right hand)
 Q / E  hold to wind up, let go to throw  (left / right)
 X  punch (empty hand) or swing what you hold · P (hold) push · G press together (sticky)

@@ -21,7 +21,65 @@ const BUSH_LEAF := [Color(0.08, 0.30, 0.10), Color(0.45, 0.72, 0.25)]
 const CACTUS := [Color(0.20, 0.40, 0.22), Color(0.42, 0.62, 0.32)]
 
 
+## Folder for Blender models. A file named like a prop (pine.glb, tree.glb,
+## jungle.glb, bush.glb, rock.glb, cactus.glb, plus *_far.glb for the cheap
+## far-away versions) replaces the built-in model. See models/README.md.
+const MODEL_DIR := "res://models/"
+
+
+## All prop meshes. Values are Mesh. Names listed in `own_materials` came from
+## Blender files and keep their own materials.
 static func build_all(p_seed: int) -> Dictionary:
+	var built := _built_in(p_seed)
+	var own := []
+	for pname in built.keys():
+		var m := load_blender_model(pname)
+		if m:
+			built[pname] = m
+			own.append(pname)
+	built["own_materials"] = own
+	return built
+
+
+## Loads res://models/<name>.glb (or .gltf / .blend) and merges all its meshes
+## into one Mesh, keeping their materials. Returns null if there is no file.
+static func load_blender_model(pname: String) -> Mesh:
+	for ext in ["glb", "gltf", "blend"]:
+		var path := "%s%s.%s" % [MODEL_DIR, pname, ext]
+		if not ResourceLoader.exists(path):
+			continue
+		var scene := load(path) as PackedScene
+		if scene == null:
+			push_warning("Could not load %s" % path)
+			continue
+		var root := scene.instantiate()
+		var out := ArrayMesh.new()
+		_collect_meshes(root, Transform3D.IDENTITY, out)
+		root.free()
+		if out.get_surface_count() > 0:
+			print("Using Blender model ", path)
+			return out
+	return null
+
+
+static func _collect_meshes(node: Node, xf: Transform3D, out: ArrayMesh) -> void:
+	var here := xf
+	if node is Node3D:
+		here = xf * (node as Node3D).transform
+	if node is MeshInstance3D and (node as MeshInstance3D).mesh:
+		var mi := node as MeshInstance3D
+		for s in mi.mesh.get_surface_count():
+			var st := SurfaceTool.new()
+			st.append_from(mi.mesh, s, here)
+			st.commit(out)
+			var mat := mi.get_active_material(s)
+			if mat:
+				out.surface_set_material(out.get_surface_count() - 1, mat)
+	for c in node.get_children():
+		_collect_meshes(c, here, out)
+
+
+static func _built_in(p_seed: int) -> Dictionary:
 	return {
 		"tree": broadleaf_tree(), "tree_far": broadleaf_tree_far(),
 		"pine": pine_tree(), "pine_far": pine_tree_far(),
@@ -131,95 +189,116 @@ static func _lump(st: SurfaceTool, center: Vector3, size: Vector3, col: Color,
 
 # ------------------------------------------------------------------- trees
 
-## Tall thin conifer with tiers of drooping blades that get shorter upwards.
+## Conifer: thin trunk with whorls of real branches; each branch carries a few
+## drooping leaf blades along its length. Branches get shorter towards the top.
 static func pine_tree() -> ArrayMesh:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 101
 	var st := _begin()
-	var h := 10.0
-	_frustum(st, 0.2, 0.0, 0.05, h, 6, BARK_DARK, BARK)
-	var tiers := 8
-	for t in tiers:
-		var k := float(t) / (tiers - 1)
-		var y := lerpf(2.4, h - 0.6, k)
-		var length := lerpf(2.8, 0.7, k)
-		var count := 7 if t < tiers - 2 else 5
+	var h := 7.0
+	_frustum(st, 0.16, 0.0, 0.04, h, 6, BARK_DARK, BARK)
+	var whorls := 7
+	for w in whorls:
+		var k := float(w) / (whorls - 1)
+		var y := lerpf(1.6, h - 0.7, k)
+		var length := lerpf(1.9, 0.5, k)
+		var count := 5 if w < whorls - 2 else 4
 		var twist := rng.randf() * TAU
 		for b in count:
-			var a := twist + TAU * b / count
-			_blade(st, Vector3(0, y, 0), Vector3(cos(a), 0, sin(a)), length, length * 0.42, 0.55, 0.05, PINE_LEAF, rng)
-	_frustum(st, 0.25, h - 0.7, 0.0, h + 0.6, 5, PINE_LEAF[0], PINE_LEAF[1])
+			var a := twist + TAU * b / count + rng.randf_range(-0.2, 0.2)
+			var dir := Vector3(cos(a), 0, sin(a))
+			var root := Vector3(0, y, 0)
+			var tip := root + dir * length - Vector3.UP * length * 0.3
+			_branch(st, root, tip, 0.045)
+			for j in 3:
+				var t := 0.4 + 0.3 * j
+				var at := root.lerp(tip, t)
+				var side := dir.rotated(Vector3.UP, (j - 1) * 0.5)
+				_blade(st, at, side, length * 0.55, length * 0.28, 0.5, 0.05, PINE_LEAF, rng)
+	# leader tuft
+	for i in 4:
+		var a := TAU * i / 4.0
+		_blade(st, Vector3(0, h - 0.3, 0), Vector3(cos(a), 0, sin(a)), 0.5, 0.25, -0.6, 0.6, PINE_LEAF, rng)
 	return st.commit()
 
 
 static func pine_tree_far() -> ArrayMesh:
 	var st := _begin()
-	_frustum(st, 0.2, 0.0, 0.08, 3.0, 4, BARK_DARK, BARK)
-	_frustum(st, 2.6, 2.0, 0.0, 10.6, 6, PINE_LEAF[0], PINE_LEAF[1])
+	_frustum(st, 0.16, 0.0, 0.06, 2.0, 4, BARK_DARK, BARK)
+	_frustum(st, 1.7, 1.4, 0.0, 7.2, 6, PINE_LEAF[0], PINE_LEAF[1])
 	return st.commit()
 
 
-## Slim leafy tree: thin trunk, two side branches, three clumps of blades
-## arranged like layered umbrellas (upper ring points up-out, lower droops).
+## Leafy tree: short trunk that forks into four branches, each forking again,
+## with a clump of leaf blades at every branch tip.
 static func broadleaf_tree() -> ArrayMesh:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 202
 	var st := _begin()
-	var h := 6.5
-	_frustum(st, 0.22, 0.0, 0.08, h, 6, BARK_DARK, BARK)
-	var clumps := [[Vector3(0, h, 0), 1.0], [Vector3(1.1, h - 1.5, 0.4), 0.75], [Vector3(-0.9, h - 2.4, -0.6), 0.65]]
-	for cl in clumps:
-		var c: Vector3 = cl[0]
-		var s: float = cl[1]
-		if c.x != 0.0:
-			_branch(st, Vector3(0, c.y - 1.0, 0), c, 0.08)
-		for ring in 2:
-			var count := 6 if ring == 0 else 8
-			var twist := rng.randf() * TAU
-			for i in count:
-				var a := twist + TAU * i / count
-				var dir := Vector3(cos(a), 0, sin(a))
-				if ring == 0:
-					_blade(st, c + Vector3(0, 0.3, 0) * s, dir, 1.7 * s, 1.1 * s, 0.25, 0.35, TREE_LEAF, rng)
-				else:
-					_blade(st, c - Vector3(0, 0.2, 0) * s, dir, 2.4 * s, 1.2 * s, 0.6, 0.15, TREE_LEAF, rng)
+	var fork := Vector3(0, 2.3, 0)
+	_frustum(st, 0.2, 0.0, 0.11, fork.y + 0.2, 6, BARK_DARK, BARK)
+	var tips := []
+	for i in 4:
+		var a := TAU * i / 4.0 + rng.randf_range(-0.3, 0.3)
+		var out := Vector3(cos(a), 0, sin(a))
+		var mid := fork + out * 1.0 + Vector3.UP * 1.2
+		_branch(st, fork, mid, 0.09)
+		# each branch forks into two twigs
+		for j in 2:
+			var b := a + (j - 0.5) * 0.9
+			var out2 := Vector3(cos(b), 0, sin(b))
+			var tip := mid + out2 * 0.8 + Vector3.UP * rng.randf_range(0.6, 1.1)
+			_branch(st, mid, tip, 0.05)
+			tips.append(tip)
+	tips.append(fork + Vector3.UP * 3.0)
+	_branch(st, fork, tips[-1], 0.07)
+	for tip in tips:
+		var twist := rng.randf() * TAU
+		for i in 6:
+			var a := twist + TAU * i / 6.0
+			var dir := Vector3(cos(a), 0, sin(a))
+			_blade(st, tip + Vector3(0, 0.15, 0), dir, 1.0, 0.7, 0.35, 0.3, TREE_LEAF, rng)
+			_blade(st, tip - Vector3(0, 0.1, 0), dir.rotated(Vector3.UP, 0.5), 1.2, 0.7, 0.75, 0.1, TREE_LEAF, rng)
 	return st.commit()
 
 
 static func broadleaf_tree_far() -> ArrayMesh:
 	var st := _begin()
-	_frustum(st, 0.22, 0.0, 0.08, 5.0, 4, BARK_DARK, BARK)
-	_frustum(st, 2.4, 3.6, 0.9, 7.4, 6, TREE_LEAF[0], TREE_LEAF[1])
+	_frustum(st, 0.2, 0.0, 0.08, 3.0, 4, BARK_DARK, BARK)
+	_frustum(st, 2.2, 2.6, 1.0, 5.6, 6, TREE_LEAF[0], TREE_LEAF[1])
 	return st.commit()
 
 
-## Jungle giant: tall trunk, a crown of long drooping fronds plus a short upper
-## ring, and a lower side crown on a branch.
+## Jungle giant: tall trunk, two side branches with leaf crowns, and a big
+## crown of long drooping fronds on top.
 static func jungle_tree() -> ArrayMesh:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 303
 	var st := _begin()
-	var h := 12.0
-	_frustum(st, 0.35, 0.0, 0.14, h, 7, BARK_DARK, BARK)
+	var h := 9.0
+	_frustum(st, 0.28, 0.0, 0.1, h, 7, BARK_DARK, BARK)
 	var top := Vector3(0, h, 0)
 	for i in 9:
 		var a := TAU * i / 9.0 + rng.randf() * 0.3
-		_blade(st, top, Vector3(cos(a), 0, sin(a)), 4.2, 1.5, 0.7, 0.25, JUNGLE_LEAF, rng)
+		_blade(st, top, Vector3(cos(a), 0, sin(a)), 3.0, 1.1, 0.7, 0.25, JUNGLE_LEAF, rng)
 	for i in 6:
 		var a := TAU * i / 6.0 + 0.5
-		_blade(st, top + Vector3(0, 0.4, 0), Vector3(cos(a), 0, sin(a)), 2.4, 1.0, 0.2, 0.45, JUNGLE_LEAF, rng)
-	var low := Vector3(1.3, h * 0.62, 0.4)
-	_branch(st, Vector3(0, h * 0.55, 0), low, 0.12)
-	for i in 6:
-		var a := TAU * i / 6.0
-		_blade(st, low, Vector3(cos(a), 0, sin(a)), 2.6, 1.1, 0.65, 0.2, JUNGLE_LEAF, rng)
+		_blade(st, top + Vector3(0, 0.3, 0), Vector3(cos(a), 0, sin(a)), 1.8, 0.8, 0.2, 0.45, JUNGLE_LEAF, rng)
+	for side in 2:
+		var a := side * PI + 0.4
+		var from := Vector3(0, h * (0.5 + 0.15 * side), 0)
+		var tip := from + Vector3(cos(a), 0, sin(a)) * 1.6 + Vector3.UP * 1.0
+		_branch(st, from, tip, 0.09)
+		for i in 6:
+			var b := TAU * i / 6.0
+			_blade(st, tip, Vector3(cos(b), 0, sin(b)), 1.6, 0.8, 0.65, 0.2, JUNGLE_LEAF, rng)
 	return st.commit()
 
 
 static func jungle_tree_far() -> ArrayMesh:
 	var st := _begin()
-	_frustum(st, 0.35, 0.0, 0.12, 11.0, 4, BARK_DARK, BARK)
-	_frustum(st, 3.6, 10.0, 0.6, 12.6, 6, JUNGLE_LEAF[0], JUNGLE_LEAF[1])
+	_frustum(st, 0.28, 0.0, 0.1, 8.0, 4, BARK_DARK, BARK)
+	_frustum(st, 2.6, 7.4, 0.5, 9.4, 6, JUNGLE_LEAF[0], JUNGLE_LEAF[1])
 	return st.commit()
 
 
