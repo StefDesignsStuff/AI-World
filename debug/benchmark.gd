@@ -66,6 +66,11 @@ func run(main: Node) -> void:
 	_add("  boulders | awake | FPS | physics steps/s | step ms avg | step ms worst")
 
 	var planet: Planet = _main.planet
+	# Keep the current world (including unsaved edits) to put it back afterwards.
+	const BACKUP := "user://benchmark_backup.world"
+	var was_dirty := planet.dirty
+	var was_file := planet.from_file
+	planet.save_world(BACKUP)
 	var spot := _find_flat_land(planet)
 	var counts: Array = Tuning.get_list("benchmark", "boulder_counts", [100, 250, 500, 1000, 2000, 4000])
 	for n in counts:
@@ -133,7 +138,11 @@ func run(main: Node) -> void:
 		_add("(cancelled)")
 	# Put the normal planet back.
 	_set_status("putting your planet back")
-	await _main.regenerate(planet.seed_used)
+	if not await planet.load_world(BACKUP):
+		await planet.generate(planet.seed_used)
+	planet.dirty = was_dirty
+	planet.from_file = was_file
+	_main._after_planet_built()
 	DisplayServer.window_set_vsync_mode(vsync)
 	Engine.max_physics_steps_per_frame = max_steps
 
