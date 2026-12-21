@@ -28,3 +28,10 @@ static func integer(section: String, key: String, default: int) -> int:
 
 static func reload() -> void:
 	_load()
+
+
+static func get_list(section: String, key: String, default: Array) -> Array:
+	if _cfg == null:
+		_load()
+	var v = _cfg.get_value(section, key, default)
+	return v if v is Array else default

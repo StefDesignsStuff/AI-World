@@ -4,12 +4,17 @@ extends Node3D
 ##   R .... new random planet (the HUD shows its seed, copy it into tuning.cfg)
 ##   B .... drop a test boulder where you look (checks gravity + ground)
 ##   H .... hide / show the HUD
+##   F9 ... run the PC benchmark (physics objects + bigger planets)
 
 var planet: Planet
 var camera: OverviewCamera
 var hud: Label
 var boulders: Array[RigidBody3D] = []
 var _boulder_mesh: ArrayMesh
+var _boulder_shape: Shape3D
+var _boulder_material: StandardMaterial3D
+var _boulder_physics: PhysicsMaterial
+var benchmark: Benchmark
 
 
 func _ready() -> void:
@@ -36,7 +41,16 @@ func regenerate(p_seed: int) -> void:
 	boulders.clear()
 	planet.generate(p_seed)
 	camera.look_at_dir(Vector3(0.3, 0.5, 0.8), Planet.radius * 2.2)
-	_boulder_mesh = PlanetProps.rock(p_seed + 7)
+	_boulder_mesh = PlanetProps.boulder(p_seed + 7)
+	_boulder_shape = _boulder_mesh.create_convex_shape(true, false)
+	_boulder_material = StandardMaterial3D.new()
+	_boulder_material.vertex_color_use_as_albedo = true
+	_boulder_material.vertex_color_is_srgb = true
+	_boulder_material.roughness = 0.95
+	_boulder_physics = PhysicsMaterial.new()
+	_boulder_physics.friction = Tuning.num("debug", "boulder_friction", 0.9)
+	_boulder_physics.rough = true
+	_boulder_physics.bounce = 0.05
 	_update_hud()
 
 
@@ -84,15 +98,16 @@ func _update_hud() -> void:
 	var land := 1.0 - water
 	lines.append("Water %.0f%% (fresh %.0f%% of it)   Land %.0f%%" % [
 			water * 100.0, planet.biome_share[Planet.Biome.FRESH_WATER] / maxf(water, 0.001) * 100.0, land * 100.0])
-	var mtn := planet.biome_share[Planet.Biome.COLD_FOREST] + planet.biome_share[Planet.Biome.ROCK]
-	var ext := planet.biome_share[Planet.Biome.ICE] + planet.biome_share[Planet.Biome.DESERT]
-	lines.append("Of the land: forest %.0f%%  mountains %.0f%% (rock %.0f%% of them)  grass %.0f%%  poles+deserts %.0f%%" % [
-			planet.biome_share[Planet.Biome.FOREST] / land * 100.0, mtn / land * 100.0,
-			planet.biome_share[Planet.Biome.ROCK] / maxf(mtn, 0.001) * 100.0,
-			planet.biome_share[Planet.Biome.GRASS] / land * 100.0, ext / land * 100.0])
+	var sh := planet.biome_share
+	var mtn := sh[Planet.Biome.COLD_FOREST] + sh[Planet.Biome.ROCK]
+	lines.append("Land: mountains %.0f%% (rock %.0f%% of them)  forest %.0f%%  grass %.0f%%  jungle %.0f%%  desert %.0f%%  poles %.0f%%" % [
+			mtn / land * 100.0, sh[Planet.Biome.ROCK] / maxf(mtn, 0.001) * 100.0,
+			sh[Planet.Biome.FOREST] / land * 100.0, sh[Planet.Biome.GRASS] / land * 100.0,
+			sh[Planet.Biome.JUNGLE] / land * 100.0, sh[Planet.Biome.DESERT] / land * 100.0,
+			sh[Planet.Biome.ICE] / land * 100.0])
 	lines.append("")
 	lines.append("Wheel zoom | Left drag move | Right drag turn+tilt | WASD move (Shift fast) | Q/E turn")
-	lines.append("R new random planet | B drop test boulder | H hide this text")
+	lines.append("R new random planet | B drop test boulder | H hide this text | F9 PC benchmark")
 	hud.text = "\n".join(lines)
 
 
@@ -108,34 +123,40 @@ func _unhandled_input(event: InputEvent) -> void:
 				drop_boulder()
 			KEY_H:
 				hud.visible = not hud.visible
+			KEY_F9:
+				if benchmark == null or not benchmark.running:
+					benchmark = Benchmark.new()
+					add_child(benchmark)
+					benchmark.run(self)
 
 
-## Drops a rolling boulder 25 m above the ground point the camera looks at.
-func drop_boulder(at_dir := Vector3.ZERO) -> RigidBody3D:
+## Drops a lumpy boulder 25 m above the ground point the camera looks at.
+## Its collision is the real lumpy shape (not a ball), so it tumbles and stops.
+func drop_boulder(at_dir := Vector3.ZERO, height := 25.0, keep := true) -> RigidBody3D:
 	var dir := at_dir if at_dir != Vector3.ZERO else camera.focus_point()
 	var ground := planet.surface_point(dir)
-	var body := RigidBody3D.new()
 	var r := randf_range(0.8, 1.6)
+	var body := RigidBody3D.new()
 	var cs := CollisionShape3D.new()
-	var sphere := SphereShape3D.new()
-	sphere.radius = r
-	cs.shape = sphere
+	cs.shape = _boulder_shape
+	cs.scale = Vector3.ONE * r
 	body.add_child(cs)
 	var mi := MeshInstance3D.new()
 	mi.mesh = _boulder_mesh
-	mi.material_override = StandardMaterial3D.new()
-	mi.material_override.vertex_color_use_as_albedo = true
-	mi.material_override.vertex_color_is_srgb = true
+	mi.material_override = _boulder_material
 	mi.scale = Vector3.ONE * r
-	mi.position = Vector3(0, -0.4 * r, 0)
 	body.add_child(mi)
-	body.mass = 500.0 * r * r * r
+	body.mass = 2600.0 * 4.0 / 3.0 * PI * 0.72 * r * r * r  # stone density x volume
+	body.physics_material_override = _boulder_physics
+	body.angular_damp = Tuning.num("debug", "boulder_angular_damp", 0.8)
 	body.collision_layer = Planet.OBJECT_LAYER
 	body.collision_mask = Planet.TERRAIN_LAYER | Planet.OBJECT_LAYER
 	add_child(body)
-	body.global_position = ground + Planet.up_at(ground) * 25.0
-	boulders.append(body)
-	var max_b := Tuning.integer("debug", "max_test_boulders", 40)
-	while boulders.size() > max_b:
-		boulders.pop_front().queue_free()
+	body.global_position = ground + Planet.up_at(ground) * height
+	body.global_basis = Basis.from_euler(Vector3(randf() * TAU, randf() * TAU, randf() * TAU))
+	if keep:
+		boulders.append(body)
+		var max_b := Tuning.integer("debug", "max_test_boulders", 40)
+		while boulders.size() > max_b:
+			boulders.pop_front().queue_free()
 	return body

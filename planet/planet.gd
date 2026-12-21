@@ -4,10 +4,10 @@ extends Node3D
 ## Builds the terrain mesh, water, collision, point gravity and scattered props.
 ## All the numbers come from res://tuning.cfg.
 
-enum Biome { OCEAN, FRESH_WATER, FOREST, COLD_FOREST, ROCK, GRASS, DESERT, ICE }
+enum Biome { OCEAN, FRESH_WATER, FOREST, COLD_FOREST, ROCK, GRASS, DESERT, ICE, JUNGLE }
 
 const BIOME_NAMES := ["Ocean (salty)", "Lakes (fresh)", "Forest", "Cold forest",
-		"Rock", "Grass + bushes", "Desert", "Frozen pole"]
+		"Rock", "Grass + bushes", "Desert", "Frozen pole", "Jungle"]
 
 const GROUND_COLORS := [
 	Color(0.55, 0.52, 0.40),  # ocean floor
@@ -18,6 +18,7 @@ const GROUND_COLORS := [
 	Color(0.52, 0.70, 0.30),  # grass
 	Color(0.88, 0.74, 0.45),  # desert
 	Color(0.93, 0.96, 1.00),  # ice
+	Color(0.16, 0.40, 0.12),  # jungle
 ]
 const OCEAN_COLOR := Color(0.09, 0.28, 0.55, 0.93)
 const FRESH_COLOR := Color(0.18, 0.52, 0.62, 0.9)
@@ -40,6 +41,8 @@ var _verts := PackedVector3Array()   # unit-sphere vertex directions
 var _faces := PackedInt32Array()     # 3 indices per face
 var _vert_elev := PackedFloat32Array()  # vertex height above sea level (m)
 var _face_biome := PackedByteArray()
+var _face_temp := PackedFloat32Array()  # climate: ~1 hot equator, ~0 cold poles
+var _props_material: StandardMaterial3D
 var _subdiv := 7
 var _fresh_score := PackedFloat32Array()  # per face, higher = more likely fresh
 var _fresh_thr := INF
@@ -65,7 +68,9 @@ static func up_at(pos: Vector3) -> Vector3:
 	return pos.normalized() if pos.length() > 0.001 else Vector3.UP
 
 
-func generate(p_seed: int) -> void:
+## Builds the planet. radius_override / subdiv_override (> 0) are used by the
+## benchmark to try bigger planets without editing tuning.cfg.
+func generate(p_seed: int, radius_override := -1.0, subdiv_override := -1) -> void:
 	var t0 := Time.get_ticks_msec()
 	seed_used = p_seed
 	for c in get_children():
@@ -73,12 +78,19 @@ func generate(p_seed: int) -> void:
 
 	radius = Tuning.num("world", "radius_m", 1200.0)
 	surface_gravity = Tuning.num("world", "surface_gravity", 9.81)
-	_subdiv = clampi(Tuning.integer("world", "subdivisions", 7), 2, 8)
+	_subdiv = clampi(Tuning.integer("world", "subdivisions", 7), 2, 9)
+	if radius_override > 0.0:
+		radius = radius_override
+	if subdiv_override > 0:
+		_subdiv = subdiv_override
 
 	_material = StandardMaterial3D.new()
 	_material.vertex_color_use_as_albedo = true
 	_material.vertex_color_is_srgb = true
 	_material.roughness = 0.95
+	# Leaves are single thin sheets, so draw both sides.
+	_props_material = _material.duplicate()
+	_props_material.cull_mode = BaseMaterial3D.CULL_DISABLED
 
 	_build_icosphere(_subdiv)
 	_classify_and_shape(p_seed)
@@ -92,6 +104,15 @@ func generate(p_seed: int) -> void:
 # ---------------------------------------------------------------- sphere
 
 func _build_icosphere(levels: int) -> void:
+	var r := icosphere(levels)
+	_verts = r[0]
+	_faces = r[1]
+
+
+## Unit icosphere: [PackedVector3Array verts, PackedInt32Array faces].
+## Children of face i are faces 4i..4i+3, so the top-level face of any
+## face is i >> (2 * levels). Used to group props into chunks.
+static func icosphere(levels: int) -> Array:
 	var t := (1.0 + sqrt(5.0)) / 2.0
 	var v := PackedVector3Array([
 		Vector3(-1, t, 0), Vector3(1, t, 0), Vector3(-1, -t, 0), Vector3(1, -t, 0),
@@ -104,8 +125,6 @@ func _build_icosphere(levels: int) -> void:
 		1, 5, 9, 5, 11, 4, 11, 10, 2, 10, 7, 6, 7, 1, 8,
 		3, 9, 4, 3, 4, 2, 3, 2, 6, 3, 6, 8, 3, 8, 9,
 		4, 9, 5, 2, 4, 11, 6, 2, 10, 8, 6, 7, 9, 8, 1])
-	# Children of face i are faces 4i..4i+3, so the top-level face of any
-	# face is i >> (2 * levels). Used to group props into chunks.
 	for _l in levels:
 		var cache := {}
 		var nf := PackedInt32Array()
@@ -135,8 +154,7 @@ func _build_icosphere(levels: int) -> void:
 			nf[o + 6] = c; nf[o + 7] = ca; nf[o + 8] = bc
 			nf[o + 9] = ab; nf[o + 10] = bc; nf[o + 11] = ca
 		f = nf
-	_verts = v
-	_faces = f
+	return [v, f]
 
 
 # ---------------------------------------------------------------- biomes
@@ -159,6 +177,7 @@ func _classify_and_shape(p_seed: int) -> void:
 	var freshn := _make_noise(p_seed + 4, Tuning.num("terrain", "fresh_water_frequency", 2.2), 3)
 	# Same continents but only the big shapes: high here = "inside a landmass".
 	var big_land := _make_noise(p_seed, Tuning.num("terrain", "continent_frequency", 1.1), 1)
+	var tnoise := _make_noise(p_seed + 5, Tuning.num("climate", "temperature_noise_frequency", 2.0), 3)
 	var detail_k := Tuning.num("terrain", "detail_strength", 0.06)
 
 	# Raw height per vertex: continents, plus ridged mountain ranges on land.
@@ -178,6 +197,7 @@ func _classify_and_shape(p_seed: int) -> void:
 	var lat := PackedFloat32Array(); lat.resize(nf)
 	var wet := PackedFloat32Array(); wet.resize(nf)
 	var fnoise := PackedFloat32Array(); fnoise.resize(nf)
+	var tn := PackedFloat32Array(); tn.resize(nf)
 	var total_area := 0.0
 	for fi in nf:
 		var ia := _faces[fi * 3]
@@ -193,6 +213,7 @@ func _classify_and_shape(p_seed: int) -> void:
 		lat[fi] = absf(cen.normalized().y)
 		wet[fi] = moist.get_noise_3dv(cen)
 		fnoise[fi] = big_land.get_noise_3dv(cen) + 0.35 * freshn.get_noise_3dv(cen)
+		tn[fi] = tnoise.get_noise_3dv(cen)
 
 	_face_biome = PackedByteArray(); _face_biome.resize(nf)
 	_face_biome.fill(255)  # 255 = not decided yet
@@ -225,29 +246,42 @@ func _classify_and_shape(p_seed: int) -> void:
 			water_area * Tuning.num("surface", "fresh_share_of_water", 0.3), Biome.FRESH_WATER)
 
 	# Everything left in `free` is land now.
-	var extreme := Tuning.num("surface", "poles_and_deserts_share_of_land", 0.1)
-	var pole_part := Tuning.num("surface", "pole_share", 0.5)
+	# Climate: hot at the equator, cold at the poles, colder the higher you go,
+	# with some noise so the bands are not perfect stripes.
+	var lat_k := Tuning.num("climate", "latitude_cooling", 0.95)
+	var alt_k := Tuning.num("climate", "altitude_cooling", 0.6)
+	var noise_k := Tuning.num("climate", "temperature_noise", 0.15)
+	_face_temp = PackedFloat32Array(); _face_temp.resize(nf)
+	for fi in nf:
+		var alt := clampf((raw[fi] - sea_thr) / maxf(raw_max - sea_thr, 0.0001), 0.0, 1.0)
+		_face_temp[fi] = 1.0 - lat_k * pow(lat[fi], 1.3) - alt_k * alt + noise_k * tn[fi]
+	var cold := PackedFloat32Array(); cold.resize(nf)
+	for fi in nf:
+		cold[fi] = -_face_temp[fi]
 
-	# 3. Frozen poles: the land closest to the poles.
-	_assign_top(lat, free, area, land_area * extreme * pole_part, Biome.ICE)
+	# 3. Frozen poles: the coldest land.
+	_assign_top(cold, free, area, land_area * Tuning.num("surface", "pole_share_of_land", 0.05), Biome.ICE)
 
 	# 4. Mountains: the highest remaining land. Top part is bare rock.
+	var mtn_area := land_area * Tuning.num("surface", "mountain_share_of_land", 0.3)
+	var mtn_thr := _assign_top(raw, free, area, mtn_area, Biome.COLD_FOREST)
 	var mtn_mask := PackedByteArray(); mtn_mask.resize(nf)
-	var mtn_thr := _assign_top(raw, free, area,
-			land_area * Tuning.num("surface", "mountain_share_of_land", 0.3), Biome.COLD_FOREST)
 	for fi in nf:
 		mtn_mask[fi] = 1 if _face_biome[fi] == Biome.COLD_FOREST else 0
-	var mtn_area := land_area * Tuning.num("surface", "mountain_share_of_land", 0.3)
 	_assign_top(raw, mtn_mask, area, mtn_area * Tuning.num("surface", "mountain_rock_share", 0.25), Biome.ROCK)
 
-	# 5. Deserts: the driest land near the equator.
-	var dry := PackedFloat32Array(); dry.resize(nf)
+	# 5. Hot band: the warmest remaining land. Wet part = jungle, dry part = desert.
+	var jungle_area := land_area * Tuning.num("surface", "jungle_share_of_land", 0.12)
+	var desert_area := land_area * Tuning.num("surface", "desert_share_of_land", 0.07)
+	var hot_mask := PackedByteArray(); hot_mask.resize(nf)
+	var before := _face_biome.duplicate()
+	_assign_top(_face_temp, free, area, jungle_area + desert_area, Biome.DESERT)
 	for fi in nf:
-		dry[fi] = -wet[fi] - 1.5 * lat[fi]
-	_assign_top(dry, free, area, land_area * extreme * (1.0 - pole_part), Biome.DESERT)
+		hot_mask[fi] = 1 if (_face_biome[fi] == Biome.DESERT and before[fi] != Biome.DESERT) else 0
+	_assign_top(wet, hot_mask, area, jungle_area, Biome.JUNGLE)
 
-	# 6. Forest: the wettest of what's left. The rest is grass with bushes.
-	_assign_top(wet, free, area, land_area * Tuning.num("surface", "forest_share_of_land", 0.3), Biome.FOREST)
+	# 6. Temperate band: the wettest is forest, the rest is grass with bushes.
+	_assign_top(wet, free, area, land_area * Tuning.num("surface", "forest_share_of_land", 0.23), Biome.FOREST)
 	for fi in nf:
 		if free[fi] == 1:
 			_face_biome[fi] = Biome.GRASS
@@ -355,6 +389,14 @@ func _build_terrain_mesh(p_seed: int) -> void:
 		var h := ((a + b + c) / 3.0).length() - radius
 		if _face_biome[fi] == Biome.ROCK and h > Tuning.num("terrain", "lowland_height_m", 14.0) + Tuning.num("terrain", "mountain_height_m", 120.0) * 0.55:
 			col = GROUND_COLORS[Biome.ICE]
+		# Climate tint: grass and forest go bluish-dull when cold, yellowish when hot.
+		var fb := _face_biome[fi]
+		if fb == Biome.GRASS or fb == Biome.FOREST:
+			var t := _face_temp[fi]
+			if t < 0.45:
+				col = col.lerp(Color(0.42, 0.52, 0.40), clampf((0.45 - t) * 1.6, 0.0, 0.6))
+			elif t > 0.75:
+				col = col.lerp(Color(0.70, 0.68, 0.30), clampf((t - 0.75) * 1.6, 0.0, 0.5))
 		col = col * rng.randf_range(0.95, 1.05)
 		col.a = 1.0
 		add_tri(st, a, b, c, Vector3.ZERO, col)
@@ -371,6 +413,10 @@ func _build_terrain_mesh(p_seed: int) -> void:
 	body.name = "TerrainCollision"
 	body.collision_layer = TERRAIN_LAYER
 	body.collision_mask = 0
+	var ground_mat := PhysicsMaterial.new()
+	ground_mat.friction = Tuning.num("world", "ground_friction", 0.9)
+	ground_mat.rough = true
+	body.physics_material_override = ground_mat
 	var shape := ConcavePolygonShape3D.new()
 	shape.backface_collision = true
 	shape.set_faces(collision_faces)
@@ -448,7 +494,12 @@ func _scatter_props(p_seed: int) -> void:
 				["rock", Tuning.num("props", "grass_rocks", 0.02), false]],
 		Biome.DESERT: [["cactus", Tuning.num("props", "desert_cacti", 0.04), true],
 				["rock", Tuning.num("props", "desert_rocks", 0.05), false]],
+		Biome.JUNGLE: [["jungle", Tuning.num("props", "jungle_trees", 1.1), true],
+				["tree", Tuning.num("props", "jungle_small_trees", 0.3), true],
+				["bush", Tuning.num("props", "jungle_bushes", 0.6), true]],
 	}
+	# Forests in the cold part of the temperate band grow pines instead.
+	var boreal_temp := Tuning.num("climate", "pine_forest_below_temperature", 0.25)
 	var chunk_shift := 2 * (_subdiv - 1)  # 80 chunks, for frustum culling
 	var buckets := {}  # "name:chunk" -> Array[Transform3D]
 	var nf := _faces.size() / 3
@@ -466,6 +517,9 @@ func _scatter_props(p_seed: int) -> void:
 		for rule in rules[b]:
 			if rule[2] and flatness < 0.8:
 				continue
+			var pname: String = rule[0]
+			if b == Biome.FOREST and pname == "tree" and _face_temp[fi] < boreal_temp:
+				pname = "pine"
 			var expected: float = area_m2 * rule[1] / 100.0
 			var count := int(expected)
 			if rng.randf() < expected - count:
@@ -483,33 +537,60 @@ func _scatter_props(p_seed: int) -> void:
 				var side := up.cross(Vector3.UP if absf(up.y) < 0.9 else Vector3.RIGHT).normalized()
 				var fwd := side.cross(up)
 				var basis := Basis(side, up, fwd).rotated(up, rng.randf() * TAU)
+				# Slight lean so forests don't look like soldiers.
+				basis = basis.rotated(side, rng.randf_range(-0.06, 0.06))
 				var s := rng.randf_range(0.7, 1.35)
-				var key := "%s:%d" % [rule[0], fi >> chunk_shift]
+				var key := "%s:%d" % [pname, fi >> chunk_shift]
 				if not buckets.has(key):
 					buckets[key] = []
-				buckets[key].append(Transform3D(basis.scaled_local(Vector3(s, s, s)), pos - up * 0.15))
+				var tint := Color(rng.randf_range(0.85, 1.1), rng.randf_range(0.88, 1.08), rng.randf_range(0.85, 1.05))
+				buckets[key].append([Transform3D(basis.scaled_local(Vector3(s, s, s)), pos - up * 0.15), tint])
 				prop_count += 1
 
 	var small_dist := Tuning.num("props", "small_prop_view_distance_m", 900.0)
+	var swap := Tuning.num("props", "tree_detail_distance_m", 300.0)
 	var holder := Node3D.new()
 	holder.name = "Props"
 	add_child(holder)
 	for key in buckets:
 		var pname: String = key.split(":")[0]
 		var list: Array = buckets[key]
-		var mm := MultiMesh.new()
-		mm.transform_format = MultiMesh.TRANSFORM_3D
-		mm.mesh = meshes[pname]
-		mm.instance_count = list.size()
-		for i in list.size():
-			mm.set_instance_transform(i, list[i])
-		var mmi := MultiMeshInstance3D.new()
-		mmi.name = key.replace(":", "_")
-		mmi.multimesh = mm
-		mmi.material_override = _material
-		if pname == "bush" or pname == "rock":
-			mmi.visibility_range_end = small_dist
-		holder.add_child(mmi)
+		var variants := [[pname, 0.0, 0.0]]
+		if meshes.has(pname + "_far"):
+			# Detailed tree up close, cheap tree further away.
+			variants = [[pname, 0.0, swap], [pname + "_far", swap, 0.0]]
+		elif pname == "bush" or pname == "rock":
+			variants = [[pname, 0.0, small_dist]]
+		for var_info in variants:
+			var mm := MultiMesh.new()
+			mm.transform_format = MultiMesh.TRANSFORM_3D
+			mm.use_colors = true
+			mm.mesh = meshes[var_info[0]]
+			mm.instance_count = list.size()
+			for i in list.size():
+				mm.set_instance_transform(i, list[i][0])
+				mm.set_instance_color(i, list[i][1])
+			var mmi := MultiMeshInstance3D.new()
+			mmi.name = "%s_%s" % [var_info[0], key.split(":")[1]]
+			mmi.multimesh = mm
+			mmi.material_override = _props_material
+			mmi.visibility_range_begin = var_info[1]
+			mmi.visibility_range_end = var_info[2]
+			if var_info[1] > 0.0:
+				mmi.visibility_range_begin_margin = 20.0
+			holder.add_child(mmi)
+
+
+## Average climate temperature over faces of the given biomes (area weighted
+## is not needed here: icosphere faces are nearly equal in size).
+func mean_temperature(biomes: Array) -> float:
+	var sum := 0.0
+	var n := 0
+	for fi in _face_biome.size():
+		if biomes.has(int(_face_biome[fi])):
+			sum += _face_temp[fi]
+			n += 1
+	return sum / maxf(n, 1)
 
 
 ## The ground point right under a direction (found with a ray, so it matches

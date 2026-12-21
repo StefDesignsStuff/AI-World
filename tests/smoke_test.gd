@@ -25,11 +25,27 @@ func _run() -> void:
 	var ok := true
 	ok = _check(absf(water - 0.60) < 0.01, "water %.3f ~ 0.60" % water) and ok
 	ok = _check(absf(s[Planet.Biome.FRESH_WATER] / water - 0.30) < 0.01, "fresh %.3f of water ~ 0.30" % (s[Planet.Biome.FRESH_WATER] / water)) and ok
-	ok = _check(absf(s[Planet.Biome.FOREST] / land - 0.30) < 0.01, "forest %.3f of land ~ 0.30" % (s[Planet.Biome.FOREST] / land)) and ok
-	ok = _check(absf(mtn / land - 0.30) < 0.01, "mountains %.3f of land ~ 0.30" % (mtn / land)) and ok
+	var want := {
+		"forest": [s[Planet.Biome.FOREST], Tuning.num("surface", "forest_share_of_land", 0.23)],
+		"mountains": [mtn, Tuning.num("surface", "mountain_share_of_land", 0.3)],
+		"jungle": [s[Planet.Biome.JUNGLE], Tuning.num("surface", "jungle_share_of_land", 0.12)],
+		"desert": [s[Planet.Biome.DESERT], Tuning.num("surface", "desert_share_of_land", 0.07)],
+		"poles": [s[Planet.Biome.ICE], Tuning.num("surface", "pole_share_of_land", 0.05)],
+	}
+	var rest := 1.0
+	for k in want:
+		rest -= want[k][1]
+	want["grass"] = [s[Planet.Biome.GRASS], rest]
+	for k in want:
+		var got: float = want[k][0] / land
+		ok = _check(absf(got - want[k][1]) < 0.01, "%s %.3f of land ~ %.2f" % [k, got, want[k][1]]) and ok
 	ok = _check(absf(s[Planet.Biome.ROCK] / mtn - 0.25) < 0.01, "rock %.3f of mountains ~ 0.25" % (s[Planet.Biome.ROCK] / mtn)) and ok
-	ok = _check(absf(s[Planet.Biome.GRASS] / land - 0.30) < 0.01, "grass %.3f of land ~ 0.30" % (s[Planet.Biome.GRASS] / land)) and ok
-	ok = _check(absf((s[Planet.Biome.ICE] + s[Planet.Biome.DESERT]) / land - 0.10) < 0.01, "poles+deserts ~ 0.10 of land") and ok
+	# Climate: jungle and desert must be warmer on average than poles and pine mountains.
+	var t_hot: float = p.mean_temperature([Planet.Biome.JUNGLE, Planet.Biome.DESERT])
+	var t_temperate: float = p.mean_temperature([Planet.Biome.FOREST, Planet.Biome.GRASS])
+	var t_cold: float = p.mean_temperature([Planet.Biome.ICE])
+	ok = _check(t_hot > t_temperate and t_temperate > t_cold,
+			"climate bands hot %.2f > temperate %.2f > cold %.2f" % [t_hot, t_temperate, t_cold]) and ok
 	ok = _check(p.prop_count > 1000, "props scattered (%d)" % p.prop_count) and ok
 
 	# Gravity: drop boulders at a few spots (incl. the south pole side), they must land.
