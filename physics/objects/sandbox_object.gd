@@ -1,0 +1,497 @@
+class_name SandboxObject
+extends RigidBody3D
+## A rigid piece of stuff (stick, stone, log, grass bundle...) made of one material.
+##
+## It gets mass from material density and size, heats up from friction, can burn,
+## gets damaged and splits when hit hard, and wears sharper when ground on harder
+## things. Build one with SandboxObject.create() or ObjectFactory.
+
+signal ignited(obj: SandboxObject)
+signal extinguished(obj: SandboxObject)
+signal burnt_out(obj: SandboxObject)
+signal broke(obj: SandboxObject, pieces: Array)
+
+enum Shape { BOX, CYLINDER, SPHERE }
+
+var mat: SandboxMaterial
+var shape_kind: Shape = Shape.BOX
+## BOX: full extents. CYLINDER: x = diameter, y = length. SPHERE: x = diameter.
+var size: Vector3 = Vector3.ONE * 0.1
+
+# --- state the world can change ---
+var temperature: float = 15.0      ## bulk temperature, C
+var hotspot_temp: float = 15.0     ## temperature of the rubbing spot, C
+var wetness: float = 0.0           ## 0..1
+var burning: bool = false
+var integrity: float = 1.0         ## 0 = breaks apart
+var sharpness: float = 0.0         ## 0..1, grows with grinding and brittle breaks
+var initial_mass: float = 1.0
+var dormant: bool = false
+
+# --- filled during physics, read by thermal / flex / hands ---
+var pending_friction_heat: float = 0.0   ## joules waiting for the thermal tick
+var touching: Dictionary = {}            ## instance_id -> Node currently in contact
+var last_max_impulse: float = 0.0
+var prev_velocity := Vector3.ZERO        ## velocity at the previous physics step
+var _older_velocity := Vector3.ZERO
+var _vel_frame := -1
+
+var _mesh_instance: MeshInstance3D
+var _render_mat: StandardMaterial3D
+var _flame: Node3D
+var _breaking: bool = false
+var _has_light := false
+static var _flame_lights := 0
+
+
+static func create(material_name: String, kind: Shape, obj_size: Vector3) -> SandboxObject:
+	var o := SandboxObject.new()
+	o.setup(material_name, kind, obj_size)
+	return o
+
+
+func setup(material_name: String, kind: Shape, obj_size: Vector3) -> void:
+	mat = SandboxPhysics.material(material_name)
+	shape_kind = kind
+	size = obj_size
+	name = "%s_%s" % [mat.name, Shape.keys()[kind].to_lower()]
+	_build_collision_and_mesh()
+	mass = max(0.001, volume() * mat.density)
+	initial_mass = mass
+	var pm := PhysicsMaterial.new()
+	pm.friction = mat.friction
+	pm.bounce = 0.05 if mat.hardness > 3.0 else 0.0
+	physics_material_override = pm
+	contact_monitor = true
+	max_contacts_reported = 6
+	continuous_cd = min_dimension() < 0.06
+	collision_layer = int(SandboxPhysics.t("world", "object_collision_layer", 2))
+	collision_mask = 3
+	can_sleep = true
+
+
+func _ready() -> void:
+	if not SandboxPhysics.objects.has(self):
+		SandboxPhysics.objects.append(self)
+	temperature = SandboxPhysics.ambient_temp_at(global_position)
+	hotspot_temp = temperature
+
+
+func _exit_tree() -> void:
+	SandboxPhysics.objects.erase(self)
+	_drop_flame()
+
+
+func volume() -> float:
+	match shape_kind:
+		Shape.CYLINDER:
+			return PI * pow(size.x * 0.5, 2) * size.y
+		Shape.SPHERE:
+			return 4.0 / 3.0 * PI * pow(size.x * 0.5, 3)
+		_:
+			return size.x * size.y * size.z
+
+
+func min_dimension() -> float:
+	match shape_kind:
+		Shape.CYLINDER:
+			return min(size.x, size.y)
+		Shape.SPHERE:
+			return size.x
+		_:
+			return min(size.x, min(size.y, size.z))
+
+
+func max_dimension() -> float:
+	match shape_kind:
+		Shape.CYLINDER:
+			return max(size.x, size.y)
+		Shape.SPHERE:
+			return size.x
+		_:
+			return max(size.x, max(size.y, size.z))
+
+
+## Local axis along the longest side. Ropes wrap around this.
+func long_axis_local() -> Vector3:
+	match shape_kind:
+		Shape.CYLINDER:
+			return Vector3.UP if size.y >= size.x else Vector3.RIGHT
+		Shape.SPHERE:
+			return Vector3.UP
+		_:
+			if size.x >= size.y and size.x >= size.z:
+				return Vector3.RIGHT
+			if size.y >= size.z:
+				return Vector3.UP
+			return Vector3.BACK
+
+
+func long_axis_global() -> Vector3:
+	return (global_transform.basis * long_axis_local()).normalized()
+
+
+## Approximate radius of the cross-section around the long axis.
+func cross_radius() -> float:
+	match shape_kind:
+		Shape.CYLINDER, Shape.SPHERE:
+			return size.x * 0.5
+		_:
+			var a := long_axis_local()
+			var dims := size - a.abs() * size
+			var vals := [dims.x, dims.y, dims.z]
+			vals.sort()
+			return vals[2] * 0.5
+
+
+func _build_collision_and_mesh() -> void:
+	var cs := CollisionShape3D.new()
+	var mesh: PrimitiveMesh
+	match shape_kind:
+		Shape.CYLINDER:
+			var s := CylinderShape3D.new()
+			s.radius = size.x * 0.5
+			s.height = size.y
+			cs.shape = s
+			var m := CylinderMesh.new()
+			m.top_radius = size.x * 0.5
+			m.bottom_radius = size.x * 0.5
+			m.height = size.y
+			m.radial_segments = 6
+			m.rings = 1
+			mesh = m
+		Shape.SPHERE:
+			var s := SphereShape3D.new()
+			s.radius = size.x * 0.5
+			cs.shape = s
+			var m := SphereMesh.new()
+			m.radius = size.x * 0.5
+			m.height = size.x
+			m.radial_segments = 7
+			m.rings = 4
+			mesh = m
+		_:
+			var s := BoxShape3D.new()
+			s.size = size
+			cs.shape = s
+			var m := BoxMesh.new()
+			m.size = size
+			mesh = m
+	add_child(cs)
+	_mesh_instance = MeshInstance3D.new()
+	_mesh_instance.mesh = mesh
+	_render_mat = StandardMaterial3D.new()
+	_render_mat.albedo_color = mat.color
+	_render_mat.roughness = 0.9
+	_mesh_instance.material_override = _render_mat
+	add_child(_mesh_instance)
+
+
+# ---------------------------------------------------------------- physics
+
+func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
+	var was_touching := touching
+	touching = {}
+	var _frame := Engine.get_physics_frames()
+	last_max_impulse = 0.0
+	var dt := state.step
+	if dt <= 0.0:
+		return
+	var heat_fraction: float = SandboxPhysics.t("heat", "friction_heat_fraction", 0.9)
+	var min_slip: float = SandboxPhysics.t("heat", "min_slip_speed", 0.05)
+	for i in state.get_contact_count():
+		var other := state.get_contact_collider_object(i)
+		if other == null:
+			continue
+		touching[other.get_instance_id()] = other
+		var impulse: Vector3 = state.get_contact_impulse(i)
+		var n: Vector3 = state.get_contact_local_normal(i)
+		var imp_len := impulse.length()
+		last_max_impulse = max(last_max_impulse, imp_len)
+		var rel: Vector3 = state.get_contact_local_velocity_at_position(i) - state.get_contact_collider_velocity_at_position(i)
+		var slip := (rel - n * rel.dot(n)).length()
+		var other_mat := _material_of(other)
+		var normal_force := absf(impulse.dot(n)) / dt
+		if normal_force < 0.0001:
+			normal_force = imp_len / dt
+		if slip > min_slip:
+			var mu := sqrt(mat.friction * other_mat.friction)
+			# Half the rubbing heat goes into each side of the contact.
+			pending_friction_heat += mu * normal_force * slip * dt * heat_fraction * 0.5
+			if other_mat.hardness > mat.hardness:
+				_abrade(normal_force * slip * dt * (other_mat.hardness - mat.hardness))
+		# New contacts: estimate the hit from closing speed too (the engine's
+		# impulse report is split over contact points and frames).
+		if not was_touching.has(other.get_instance_id()):
+			var other_prev := Vector3.ZERO
+			if other is SandboxObject:
+				other_prev = other.velocity_before(_frame)
+			elif other is RigidBody3D:
+				other_prev = other.linear_velocity
+			var vn := absf((prev_velocity - other_prev).dot(n))
+			var other_mass := 0.0
+			if other is RigidBody3D and not other.freeze:
+				other_mass = other.mass
+			var m_eff: float = mass if other_mass <= 0.0 else mass * other_mass / (mass + other_mass)
+			# Lying on something solid (an anvil): the hit isn't softened by us moving away.
+			if other_mass > 0.0 and _is_supported(was_touching):
+				m_eff = other_mass
+			imp_len = max(imp_len, m_eff * vn)
+			last_max_impulse = max(last_max_impulse, imp_len)
+		_check_impact(imp_len, other, other_mat)
+	_older_velocity = prev_velocity
+	prev_velocity = state.linear_velocity
+	_vel_frame = _frame
+
+
+func _is_supported(contacts: Dictionary) -> bool:
+	for c in contacts.values():
+		if not is_instance_valid(c):
+			continue
+		if c is StaticBody3D or (c is RigidBody3D and c.freeze):
+			return true
+	return false
+
+
+## Velocity before the latest collision step, whether or not this body already
+## ran its own update this frame.
+func velocity_before(frame: int) -> Vector3:
+	return _older_velocity if _vel_frame == frame else prev_velocity
+
+
+func _material_of(other: Object) -> SandboxMaterial:
+	if other is SandboxObject:
+		return other.mat
+	if other.has_method("get_sandbox_material"):
+		return other.get_sandbox_material()
+	return SandboxPhysics.material("stone")
+
+
+func _abrade(work: float) -> void:
+	var rate: float = SandboxPhysics.t("abrasion", "rate", 0.00004)
+	var max_sharp: float = SandboxPhysics.t("abrasion", "max_sharpness", 1.0)
+	sharpness = min(max_sharp, sharpness + work * rate)
+
+
+## Contact impulses aren't reported equally on both sides (the engine splits them
+## over contact points, and a stone pinned on an anvil feels the hammer's full
+## momentum). So both sides report, each report can damage both bodies, and per
+## pair per frame only the strongest report counts.
+func _check_impact(impulse: float, other: Object, other_mat: SandboxMaterial) -> void:
+	var other_sharp := 0.0
+	if other is SandboxObject:
+		other_sharp = other.sharpness
+		other.take_impact(get_instance_id(), impulse, mat, sharpness)
+	take_impact(other.get_instance_id(), impulse, other_mat, other_sharp)
+
+
+var _hit_frame := -1
+var _hits := {}
+
+
+func take_impact(from_id: int, impulse: float, other_mat: SandboxMaterial, other_sharp: float) -> void:
+	var frame := Engine.get_physics_frames()
+	if frame != _hit_frame:
+		_hit_frame = frame
+		_hits.clear()
+	var already: float = _hits.get(from_id, 0.0)
+	if impulse <= already:
+		return
+	_hits[from_id] = impulse
+	apply_damage(_impact_damage(impulse, other_mat, other_sharp) - _impact_damage(already, other_mat, other_sharp))
+
+
+func _impact_damage(impulse: float, other_mat: SandboxMaterial, other_sharp: float) -> float:
+	var min_imp: float = SandboxPhysics.t("impact", "min_impulse", 1.5)
+	var threshold: float = max(min_imp, mat.toughness * pow(max(mass, 0.01), 0.33))
+	if impulse <= threshold:
+		return 0.0
+	var hardness_factor := clampf((other_mat.hardness + 0.5) / (mat.hardness + 0.5), 0.3, 3.0)
+	var dmg := (impulse - threshold) * float(SandboxPhysics.t("impact", "damage_per_impulse", 0.08))
+	return dmg * hardness_factor * (1.0 + 2.0 * other_sharp) / max(mat.toughness, 0.1)
+
+
+func apply_damage(amount: float) -> void:
+	if amount <= 0.0 or _breaking:
+		return
+	integrity -= amount
+	if integrity <= 0.0:
+		_breaking = true
+		break_apart.call_deferred()
+
+
+## Splits into two halves along the long side. Brittle materials get sharp edges.
+func break_apart() -> void:
+	if not is_inside_tree():
+		return
+	var min_piece: float = SandboxPhysics.t("impact", "min_piece_size", 0.03)
+	var piece_size := size
+	var axis := long_axis_local()
+	match shape_kind:
+		Shape.SPHERE:
+			piece_size = size * pow(0.5, 1.0 / 3.0)
+		Shape.CYLINDER:
+			if axis == Vector3.UP:
+				piece_size.y *= 0.5
+			else:
+				piece_size.x *= 0.5
+		_:
+			piece_size = size - axis * size * 0.5
+	var pieces: Array = []
+	var piece_min: float = piece_size.x if shape_kind != Shape.BOX else min(piece_size.x, min(piece_size.y, piece_size.z))
+	if piece_min >= min_piece:
+		var sharp_gain: float = mat.brittleness * float(SandboxPhysics.t("impact", "sharp_bonus_on_break", 0.5))
+		var offset := global_transform.basis * (axis * max_dimension() * 0.25)
+		if shape_kind == Shape.SPHERE:
+			offset = global_transform.basis * Vector3(piece_size.x * 0.5, 0, 0)
+		for side in [-1.0, 1.0]:
+			var p := SandboxObject.create(mat.name, shape_kind, piece_size)
+			get_parent().add_child(p)
+			p.global_transform = Transform3D(global_transform.basis, global_position + offset * side)
+			p.temperature = temperature
+			p.hotspot_temp = hotspot_temp
+			p.wetness = wetness
+			p.sharpness = min(1.0, sharpness + sharp_gain)
+			p.linear_velocity = linear_velocity + offset.normalized() * side * 0.5
+			p.angular_velocity = angular_velocity
+			if burning:
+				p.ignite()
+			pieces.append(p)
+	broke.emit(self, pieces)
+	queue_free()
+
+
+# ---------------------------------------------------------------- heat & fire
+
+func heat_capacity() -> float:
+	return max(mass * mat.specific_heat, 1.0)
+
+
+func ignite() -> void:
+	if burning or not mat.can_burn():
+		return
+	if wetness > float(SandboxPhysics.t("heat", "wet_blocks_burning_above", 0.35)):
+		return
+	burning = true
+	temperature = max(temperature, mat.ignition_temp)
+	hotspot_temp = max(hotspot_temp, mat.burn_temp)
+	_show_flame(true)
+	ignited.emit(self)
+
+
+func extinguish() -> void:
+	if not burning:
+		return
+	burning = false
+	_show_flame(false)
+	extinguished.emit(self)
+
+
+## Fuel ran out. Leaves a little ash behind.
+func burn_out() -> void:
+	burning = false
+	burnt_out.emit(self)
+	var ash_name: String = SandboxPhysics.t("fire", "ash_material", "ash")
+	var ash_size := Vector3.ONE * clampf(max_dimension() * 0.2, 0.02, 0.15)
+	ash_size.y *= 0.3
+	if is_inside_tree() and get_parent():
+		var ash := SandboxObject.create(ash_name, Shape.BOX, ash_size)
+		get_parent().add_child(ash)
+		ash.global_position = global_position
+		ash.temperature = temperature
+		ash.hotspot_temp = hotspot_temp
+	queue_free()
+
+
+## What touch would feel: the hotter of bulk and rubbing spot.
+func touch_temperature() -> float:
+	return max(temperature, hotspot_temp)
+
+
+func update_visual_state() -> void:
+	var glow_start: float = SandboxPhysics.t("heat", "glow_start_temp", 250.0)
+	var hot := touch_temperature()
+	var col := mat.color.lerp(Color(0.12, 0.08, 0.05), clampf(1.0 - mass / max(initial_mass, 0.0001), 0.0, 0.9))
+	col = col.darkened(wetness * 0.3)
+	_render_mat.albedo_color = col
+	if hot > glow_start:
+		var k := clampf((hot - glow_start) / 600.0, 0.0, 1.0)
+		_render_mat.emission_enabled = true
+		_render_mat.emission = Color(1.0, 0.3 + 0.4 * k, 0.05)
+		_render_mat.emission_energy_multiplier = k * 3.0
+	else:
+		_render_mat.emission_enabled = false
+	var s := pow(clampf(mass / max(initial_mass, 0.0001), 0.15, 1.0), 1.0 / 3.0)
+	_mesh_instance.scale = Vector3.ONE * s
+	if _flame:
+		var f := 0.8 + 0.4 * sin(Time.get_ticks_msec() * 0.02 + get_instance_id())
+		_flame.scale = Vector3.ONE * f * clampf(pow(mass, 1.0 / 3.0) * 1.2 * mat.flammability + 0.2, 0.3, 3.0)
+
+
+func _show_flame(on: bool) -> void:
+	if on and _flame == null:
+		_flame = Node3D.new()
+		_flame.name = "Flame"
+		var cone := MeshInstance3D.new()
+		var cm := CylinderMesh.new()
+		cm.top_radius = 0.0
+		cm.bottom_radius = 0.07
+		cm.height = 0.3
+		cm.radial_segments = 5
+		cm.rings = 1
+		cone.mesh = cm
+		cone.position.y = 0.15
+		var fm := StandardMaterial3D.new()
+		fm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		fm.albedo_color = Color(1.0, 0.55, 0.1, 0.8)
+		fm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		fm.emission_enabled = true
+		fm.emission = Color(1.0, 0.5, 0.1)
+		cone.material_override = fm
+		_flame.add_child(cone)
+		# Lights are expensive: only the first few fires get one.
+		if _flame_lights < int(SandboxPhysics.t("fire", "visual_max_lights", 12)):
+			var light := OmniLight3D.new()
+			light.light_color = Color(1.0, 0.6, 0.25)
+			light.light_energy = 1.0
+			light.omni_range = 3.0
+			light.position.y = 0.2
+			_flame.add_child(light)
+			_flame_lights += 1
+			_has_light = true
+		# Flame points "up" away from gravity, not along the object.
+		_flame.top_level = true
+		add_child(_flame)
+	elif not on and _flame != null:
+		_drop_flame()
+
+
+func _drop_flame() -> void:
+	if _has_light:
+		_flame_lights = max(0, _flame_lights - 1)
+		_has_light = false
+	if _flame:
+		_flame.queue_free()
+		_flame = null
+
+
+func _process(_delta: float) -> void:
+	if _flame:
+		var up := -SandboxPhysics.gravity_at(global_position).normalized()
+		if up == Vector3.ZERO:
+			up = Vector3.UP
+		_flame.global_transform = Transform3D(Basis(Quaternion(Vector3.UP, up)), global_position)
+
+
+# ---------------------------------------------------------------- LOD
+
+func set_dormant(on: bool) -> void:
+	if on == dormant:
+		return
+	dormant = on
+	if on:
+		freeze_mode = RigidBody3D.FREEZE_MODE_STATIC
+		freeze = true
+	else:
+		freeze = false
+		sleeping = false
