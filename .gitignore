@@ -1,0 +1,33 @@
+# Godot 4 generated files
+.godot/
+/android/
+*.translation
+export_presets.cfg
+export_credentials.cfg
+
+# Imported/translations cache
+.import/
+
+# Builds
+/build/
+/export/
+*.x86_64
+*.exe
+*.pck
+
+# Mono / C# (in case it is ever used)
+.mono/
+data_*/
+mono_crash.*.json
+
+# Saves and logs from runs (kept out of git, they get big)
+/saves/
+/logs/
+
+# OS / editor junk
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.vscode/
+.idea/

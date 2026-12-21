@@ -1,0 +1,525 @@
+class_name Planet
+extends Node3D
+## The planet: a low-poly sphere generated from a seed.
+## Builds the terrain mesh, water, collision, point gravity and scattered props.
+## All the numbers come from res://tuning.cfg.
+
+enum Biome { OCEAN, FRESH_WATER, FOREST, COLD_FOREST, ROCK, GRASS, DESERT, ICE }
+
+const BIOME_NAMES := ["Ocean (salty)", "Lakes (fresh)", "Forest", "Cold forest",
+		"Rock", "Grass + bushes", "Desert", "Frozen pole"]
+
+const GROUND_COLORS := [
+	Color(0.55, 0.52, 0.40),  # ocean floor
+	Color(0.45, 0.50, 0.38),  # lake floor
+	Color(0.27, 0.52, 0.22),  # forest
+	Color(0.22, 0.38, 0.30),  # cold forest
+	Color(0.52, 0.50, 0.50),  # rock
+	Color(0.52, 0.70, 0.30),  # grass
+	Color(0.88, 0.74, 0.45),  # desert
+	Color(0.93, 0.96, 1.00),  # ice
+]
+const OCEAN_COLOR := Color(0.09, 0.28, 0.55, 0.93)
+const FRESH_COLOR := Color(0.18, 0.52, 0.62, 0.9)
+
+## Physics layer bit of the ground. Loose objects (boulders...) use layer 2.
+const TERRAIN_LAYER := 1
+const OBJECT_LAYER := 2
+
+## Gravity, shared with anything that needs it (physics ropes etc.).
+static var radius := 1200.0
+static var surface_gravity := 9.81
+
+## Results of the last generation, for the HUD and tests.
+var seed_used := 0
+var biome_share := PackedFloat32Array()  # share of the whole surface per Biome
+var generation_ms := 0
+var prop_count := 0
+
+var _verts := PackedVector3Array()   # unit-sphere vertex directions
+var _faces := PackedInt32Array()     # 3 indices per face
+var _vert_elev := PackedFloat32Array()  # vertex height above sea level (m)
+var _face_biome := PackedByteArray()
+var _subdiv := 7
+var _fresh_score := PackedFloat32Array()  # per face, higher = more likely fresh
+var _fresh_thr := INF
+var _material: StandardMaterial3D
+
+
+## Gravity vector at a world position (planet centre is the origin).
+## Inverse-square outside the surface, shrinking linearly inside it.
+static func gravity_at(pos: Vector3) -> Vector3:
+	var r := pos.length()
+	if r < 0.001:
+		return Vector3.ZERO
+	var strength: float
+	if r >= radius:
+		strength = surface_gravity * (radius * radius) / (r * r)
+	else:
+		strength = surface_gravity * r / radius
+	return -pos / r * strength
+
+
+## "Up" at a world position: straight away from the planet centre.
+static func up_at(pos: Vector3) -> Vector3:
+	return pos.normalized() if pos.length() > 0.001 else Vector3.UP
+
+
+func generate(p_seed: int) -> void:
+	var t0 := Time.get_ticks_msec()
+	seed_used = p_seed
+	for c in get_children():
+		c.queue_free()
+
+	radius = Tuning.num("world", "radius_m", 1200.0)
+	surface_gravity = Tuning.num("world", "surface_gravity", 9.81)
+	_subdiv = clampi(Tuning.integer("world", "subdivisions", 7), 2, 8)
+
+	_material = StandardMaterial3D.new()
+	_material.vertex_color_use_as_albedo = true
+	_material.vertex_color_is_srgb = true
+	_material.roughness = 0.95
+
+	_build_icosphere(_subdiv)
+	_classify_and_shape(p_seed)
+	_build_terrain_mesh(p_seed)
+	_build_water_mesh()
+	_build_gravity()
+	_scatter_props(p_seed)
+	generation_ms = Time.get_ticks_msec() - t0
+
+
+# ---------------------------------------------------------------- sphere
+
+func _build_icosphere(levels: int) -> void:
+	var t := (1.0 + sqrt(5.0)) / 2.0
+	var v := PackedVector3Array([
+		Vector3(-1, t, 0), Vector3(1, t, 0), Vector3(-1, -t, 0), Vector3(1, -t, 0),
+		Vector3(0, -1, t), Vector3(0, 1, t), Vector3(0, -1, -t), Vector3(0, 1, -t),
+		Vector3(t, 0, -1), Vector3(t, 0, 1), Vector3(-t, 0, -1), Vector3(-t, 0, 1)])
+	for i in v.size():
+		v[i] = v[i].normalized()
+	var f := PackedInt32Array([
+		0, 11, 5, 0, 5, 1, 0, 1, 7, 0, 7, 10, 0, 10, 11,
+		1, 5, 9, 5, 11, 4, 11, 10, 2, 10, 7, 6, 7, 1, 8,
+		3, 9, 4, 3, 4, 2, 3, 2, 6, 3, 6, 8, 3, 8, 9,
+		4, 9, 5, 2, 4, 11, 6, 2, 10, 8, 6, 7, 9, 8, 1])
+	# Children of face i are faces 4i..4i+3, so the top-level face of any
+	# face is i >> (2 * levels). Used to group props into chunks.
+	for _l in levels:
+		var cache := {}
+		var nf := PackedInt32Array()
+		nf.resize(f.size() * 4)
+		for i in range(0, f.size(), 3):
+			var a := f[i]
+			var b := f[i + 1]
+			var c := f[i + 2]
+			var mids := PackedInt32Array([0, 0, 0])
+			var pairs := [[a, b], [b, c], [c, a]]
+			for k in 3:
+				var p: int = pairs[k][0]
+				var q: int = pairs[k][1]
+				var key := (mini(p, q) << 32) | maxi(p, q)
+				if cache.has(key):
+					mids[k] = cache[key]
+				else:
+					v.append(((v[p] + v[q]) * 0.5).normalized())
+					mids[k] = v.size() - 1
+					cache[key] = mids[k]
+			var ab := mids[0]
+			var bc := mids[1]
+			var ca := mids[2]
+			var o := i * 4
+			nf[o] = a; nf[o + 1] = ab; nf[o + 2] = ca
+			nf[o + 3] = b; nf[o + 4] = bc; nf[o + 5] = ab
+			nf[o + 6] = c; nf[o + 7] = ca; nf[o + 8] = bc
+			nf[o + 9] = ab; nf[o + 10] = bc; nf[o + 11] = ca
+		f = nf
+	_verts = v
+	_faces = f
+
+
+# ---------------------------------------------------------------- biomes
+
+func _make_noise(p_seed: int, freq: float, octaves: int, ridged := false) -> FastNoiseLite:
+	var n := FastNoiseLite.new()
+	n.seed = p_seed
+	n.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	n.frequency = freq
+	n.fractal_type = FastNoiseLite.FRACTAL_RIDGED if ridged else FastNoiseLite.FRACTAL_FBM
+	n.fractal_octaves = octaves
+	return n
+
+
+func _classify_and_shape(p_seed: int) -> void:
+	var continent := _make_noise(p_seed, Tuning.num("terrain", "continent_frequency", 1.1), 5)
+	var ridge := _make_noise(p_seed + 1, Tuning.num("terrain", "mountain_frequency", 2.4), 4, true)
+	var detail := _make_noise(p_seed + 2, Tuning.num("terrain", "detail_frequency", 9.0), 3)
+	var moist := _make_noise(p_seed + 3, Tuning.num("terrain", "moisture_frequency", 1.6), 4)
+	var freshn := _make_noise(p_seed + 4, Tuning.num("terrain", "fresh_water_frequency", 2.2), 3)
+	# Same continents but only the big shapes: high here = "inside a landmass".
+	var big_land := _make_noise(p_seed, Tuning.num("terrain", "continent_frequency", 1.1), 1)
+	var detail_k := Tuning.num("terrain", "detail_strength", 0.06)
+
+	# Raw height per vertex: continents, plus ridged mountain ranges on land.
+	var nv := _verts.size()
+	var vraw := PackedFloat32Array()
+	vraw.resize(nv)
+	for i in nv:
+		var p := _verts[i]
+		var c := continent.get_noise_3dv(p)
+		var m := ridge.get_noise_3dv(p) * 0.5 + 0.5
+		vraw[i] = c + 0.9 * maxf(c + 0.1, 0.0) * m * m + detail_k * detail.get_noise_3dv(p)
+
+	# Per-face values. Every share below is measured by area.
+	var nf := _faces.size() / 3
+	var raw := PackedFloat32Array(); raw.resize(nf)
+	var area := PackedFloat32Array(); area.resize(nf)
+	var lat := PackedFloat32Array(); lat.resize(nf)
+	var wet := PackedFloat32Array(); wet.resize(nf)
+	var fnoise := PackedFloat32Array(); fnoise.resize(nf)
+	var total_area := 0.0
+	for fi in nf:
+		var ia := _faces[fi * 3]
+		var ib := _faces[fi * 3 + 1]
+		var ic := _faces[fi * 3 + 2]
+		var a := _verts[ia]
+		var b := _verts[ib]
+		var c := _verts[ic]
+		var cen := (a + b + c) / 3.0
+		raw[fi] = (vraw[ia] + vraw[ib] + vraw[ic]) / 3.0
+		area[fi] = (b - a).cross(c - a).length() * 0.5
+		total_area += area[fi]
+		lat[fi] = absf(cen.normalized().y)
+		wet[fi] = moist.get_noise_3dv(cen)
+		fnoise[fi] = big_land.get_noise_3dv(cen) + 0.35 * freshn.get_noise_3dv(cen)
+
+	_face_biome = PackedByteArray(); _face_biome.resize(nf)
+	_face_biome.fill(255)  # 255 = not decided yet
+	var free := PackedByteArray(); free.resize(nf); free.fill(1)
+
+	var water_share := Tuning.num("surface", "water_share", 0.6)
+	var land_area := total_area * (1.0 - water_share)
+	var water_area := total_area * water_share
+
+	# 1. Water = the lowest 60% of the surface.
+	var neg_raw := PackedFloat32Array(); neg_raw.resize(nf)
+	for fi in nf:
+		neg_raw[fi] = -raw[fi]
+	var sea_thr := -_assign_top(neg_raw, free, area, water_area, Biome.OCEAN)
+	var raw_min := INF
+	var raw_max := -INF
+	for fi in nf:
+		raw_min = minf(raw_min, raw[fi])
+		raw_max = maxf(raw_max, raw[fi])
+
+	# 2. Fresh water: water sitting inside the big landmasses (lakes, inland
+	#    seas) and shallow, rather than open deep ocean.
+	var water_mask := PackedByteArray(); water_mask.resize(nf)
+	var fresh_score := PackedFloat32Array(); fresh_score.resize(nf)
+	for fi in nf:
+		water_mask[fi] = 1 if _face_biome[fi] == Biome.OCEAN else 0
+		var depth := clampf((sea_thr - raw[fi]) / maxf(sea_thr - raw_min, 0.0001), 0.0, 1.0)
+		fresh_score[fi] = fnoise[fi] - 0.25 * depth
+	var fresh_thr := _assign_top(fresh_score, water_mask, area,
+			water_area * Tuning.num("surface", "fresh_share_of_water", 0.3), Biome.FRESH_WATER)
+
+	# Everything left in `free` is land now.
+	var extreme := Tuning.num("surface", "poles_and_deserts_share_of_land", 0.1)
+	var pole_part := Tuning.num("surface", "pole_share", 0.5)
+
+	# 3. Frozen poles: the land closest to the poles.
+	_assign_top(lat, free, area, land_area * extreme * pole_part, Biome.ICE)
+
+	# 4. Mountains: the highest remaining land. Top part is bare rock.
+	var mtn_mask := PackedByteArray(); mtn_mask.resize(nf)
+	var mtn_thr := _assign_top(raw, free, area,
+			land_area * Tuning.num("surface", "mountain_share_of_land", 0.3), Biome.COLD_FOREST)
+	for fi in nf:
+		mtn_mask[fi] = 1 if _face_biome[fi] == Biome.COLD_FOREST else 0
+	var mtn_area := land_area * Tuning.num("surface", "mountain_share_of_land", 0.3)
+	_assign_top(raw, mtn_mask, area, mtn_area * Tuning.num("surface", "mountain_rock_share", 0.25), Biome.ROCK)
+
+	# 5. Deserts: the driest land near the equator.
+	var dry := PackedFloat32Array(); dry.resize(nf)
+	for fi in nf:
+		dry[fi] = -wet[fi] - 1.5 * lat[fi]
+	_assign_top(dry, free, area, land_area * extreme * (1.0 - pole_part), Biome.DESERT)
+
+	# 6. Forest: the wettest of what's left. The rest is grass with bushes.
+	_assign_top(wet, free, area, land_area * Tuning.num("surface", "forest_share_of_land", 0.3), Biome.FOREST)
+	for fi in nf:
+		if free[fi] == 1:
+			_face_biome[fi] = Biome.GRASS
+			free[fi] = 0
+
+	# Measure the real shares (shown in the HUD, checked by the test).
+	biome_share = PackedFloat32Array(); biome_share.resize(BIOME_NAMES.size())
+	for fi in nf:
+		biome_share[_face_biome[fi]] += area[fi] / total_area
+
+	# Heights in metres per vertex. Sea level = 0.
+	var low_h := Tuning.num("terrain", "lowland_height_m", 14.0)
+	var mtn_h := Tuning.num("terrain", "mountain_height_m", 120.0)
+	var depth_m := Tuning.num("terrain", "ocean_depth_m", 55.0)
+	_vert_elev = PackedFloat32Array(); _vert_elev.resize(nv)
+	for i in nv:
+		var r := vraw[i]
+		var e: float
+		if r < sea_thr:
+			e = -depth_m * pow((sea_thr - r) / maxf(sea_thr - raw_min, 0.0001), 0.7)
+		elif r < mtn_thr:
+			e = low_h * (r - sea_thr) / maxf(mtn_thr - sea_thr, 0.0001)
+		else:
+			e = low_h + mtn_h * pow(clampf((r - mtn_thr) / maxf(raw_max - mtn_thr, 0.0001), 0.0, 1.0), 0.8)
+		_vert_elev[i] = e
+	_fresh_thr = fresh_thr
+	_fresh_score = fresh_score
+
+
+## Gives `biome` to the eligible faces with the highest score until their
+## area reaches `target`. Uses a histogram so it stays fast on 300k faces.
+## Returns the score threshold that was used.
+func _assign_top(score: PackedFloat32Array, eligible: PackedByteArray,
+		area: PackedFloat32Array, target: float, biome: int) -> float:
+	var lo := INF
+	var hi := -INF
+	var n := score.size()
+	for i in n:
+		if eligible[i] == 1:
+			lo = minf(lo, score[i])
+			hi = maxf(hi, score[i])
+	if lo == INF or target <= 0.0:
+		return INF
+	const BINS := 16384
+	var hist := PackedFloat32Array(); hist.resize(BINS)
+	var span := maxf(hi - lo, 1e-9)
+	for i in n:
+		if eligible[i] == 1:
+			var bin := mini(int((score[i] - lo) / span * BINS), BINS - 1)
+			hist[bin] += area[i]
+	var acc := 0.0
+	var cut := 0
+	for b in range(BINS - 1, -1, -1):
+		acc += hist[b]
+		if acc >= target:
+			cut = b
+			break
+	var thr := lo + span * float(cut) / BINS
+	for i in n:
+		if eligible[i] == 1 and mini(int((score[i] - lo) / span * BINS), BINS - 1) >= cut:
+			_face_biome[i] = biome
+			eligible[i] = 0
+	return thr
+
+
+# ---------------------------------------------------------------- meshes
+
+func _vpos(i: int) -> Vector3:
+	return _verts[i] * (radius + _vert_elev[i])
+
+
+## Adds a triangle so it faces away from `inside` (Godot front faces are clockwise).
+static func add_tri(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, inside: Vector3, col: Color) -> void:
+	var n := (b - a).cross(c - a)
+	if n.dot((a + b + c) / 3.0 - inside) < 0.0:
+		n = -n
+		var tmp := b
+		b = c
+		c = tmp
+	n = n.normalized()
+	st.set_color(col)
+	st.set_normal(n)
+	st.add_vertex(a)
+	st.add_vertex(c)
+	st.add_vertex(b)
+
+
+func _build_terrain_mesh(p_seed: int) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = p_seed
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var collision_faces := PackedVector3Array()
+	var nf := _faces.size() / 3
+	collision_faces.resize(nf * 3)
+	for fi in nf:
+		var a := _vpos(_faces[fi * 3])
+		var b := _vpos(_faces[fi * 3 + 1])
+		var c := _vpos(_faces[fi * 3 + 2])
+		var col: Color = GROUND_COLORS[_face_biome[fi]]
+		# Snow caps on the highest rock, darker steep slopes, tiny random shade.
+		var up := ((a + b + c) / 3.0).normalized()
+		var steep := 1.0 - absf((b - a).cross(c - a).normalized().dot(up))
+		col = col.darkened(clampf(steep * 0.6, 0.0, 0.35))
+		var h := ((a + b + c) / 3.0).length() - radius
+		if _face_biome[fi] == Biome.ROCK and h > Tuning.num("terrain", "lowland_height_m", 14.0) + Tuning.num("terrain", "mountain_height_m", 120.0) * 0.55:
+			col = GROUND_COLORS[Biome.ICE]
+		col = col * rng.randf_range(0.95, 1.05)
+		col.a = 1.0
+		add_tri(st, a, b, c, Vector3.ZERO, col)
+		collision_faces[fi * 3] = a
+		collision_faces[fi * 3 + 1] = c
+		collision_faces[fi * 3 + 2] = b
+	var mi := MeshInstance3D.new()
+	mi.name = "Terrain"
+	mi.mesh = st.commit()
+	mi.material_override = _material
+	add_child(mi)
+
+	var body := StaticBody3D.new()
+	body.name = "TerrainCollision"
+	body.collision_layer = TERRAIN_LAYER
+	body.collision_mask = 0
+	var shape := ConcavePolygonShape3D.new()
+	shape.backface_collision = true
+	shape.set_faces(collision_faces)
+	var cs := CollisionShape3D.new()
+	cs.shape = shape
+	body.add_child(cs)
+	add_child(body)
+
+
+func _build_water_mesh() -> void:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var fresh_thr := _fresh_thr
+	var nf := _faces.size() / 3
+	for fi in nf:
+		var ia := _faces[fi * 3]
+		var ib := _faces[fi * 3 + 1]
+		var ic := _faces[fi * 3 + 2]
+		if minf(_vert_elev[ia], minf(_vert_elev[ib], _vert_elev[ic])) >= 0.0:
+			continue
+		var col := FRESH_COLOR if _fresh_score[fi] >= fresh_thr else OCEAN_COLOR
+		if _face_biome[fi] == Biome.OCEAN:
+			col = OCEAN_COLOR
+		elif _face_biome[fi] == Biome.FRESH_WATER:
+			col = FRESH_COLOR
+		add_tri(st, _verts[ia] * radius, _verts[ib] * radius, _verts[ic] * radius, Vector3.ZERO, col)
+	var mat := StandardMaterial3D.new()
+	mat.vertex_color_use_as_albedo = true
+	mat.vertex_color_is_srgb = true
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.roughness = 0.3
+	mat.metallic_specular = 0.35
+	var mi := MeshInstance3D.new()
+	mi.name = "Water"
+	mi.mesh = st.commit()
+	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(mi)
+
+
+func _build_gravity() -> void:
+	var area := Area3D.new()
+	area.name = "Gravity"
+	area.gravity_space_override = Area3D.SPACE_OVERRIDE_REPLACE
+	area.gravity_point = true
+	area.gravity_point_center = Vector3.ZERO
+	area.gravity_point_unit_distance = radius
+	area.gravity = surface_gravity
+	area.collision_layer = 0
+	area.collision_mask = 0xFFFFFFFF  # pull on everything
+	var cs := CollisionShape3D.new()
+	var sphere := SphereShape3D.new()
+	sphere.radius = radius * 4.0
+	cs.shape = sphere
+	area.add_child(cs)
+	add_child(area)
+
+
+# ---------------------------------------------------------------- props
+
+func _scatter_props(p_seed: int) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = p_seed + 99
+	var meshes := PlanetProps.build_all(p_seed)
+	# biome -> list of [prop name, density per 100 m2, upright-only]
+	var rules := {
+		Biome.FOREST: [["tree", Tuning.num("props", "forest_trees", 0.9), true],
+				["bush", Tuning.num("props", "forest_bushes", 0.3), true],
+				["rock", Tuning.num("props", "forest_rocks", 0.02), false]],
+		Biome.COLD_FOREST: [["pine", Tuning.num("props", "cold_forest_pines", 0.8), true],
+				["rock", Tuning.num("props", "cold_forest_rocks", 0.04), false]],
+		Biome.ROCK: [["rock", Tuning.num("props", "rock_rocks", 0.3), false]],
+		Biome.GRASS: [["bush", Tuning.num("props", "grass_bushes", 0.22), true],
+				["tree", Tuning.num("props", "grass_trees", 0.03), true],
+				["rock", Tuning.num("props", "grass_rocks", 0.02), false]],
+		Biome.DESERT: [["cactus", Tuning.num("props", "desert_cacti", 0.04), true],
+				["rock", Tuning.num("props", "desert_rocks", 0.05), false]],
+	}
+	var chunk_shift := 2 * (_subdiv - 1)  # 80 chunks, for frustum culling
+	var buckets := {}  # "name:chunk" -> Array[Transform3D]
+	var nf := _faces.size() / 3
+	prop_count = 0
+	for fi in nf:
+		var b := int(_face_biome[fi])
+		if not rules.has(b):
+			continue
+		var pa := _vpos(_faces[fi * 3])
+		var pb := _vpos(_faces[fi * 3 + 1])
+		var pc := _vpos(_faces[fi * 3 + 2])
+		var cross := (pb - pa).cross(pc - pa)
+		var area_m2 := cross.length() * 0.5
+		var flatness := absf(cross.normalized().dot(((pa + pb + pc) / 3.0).normalized()))
+		for rule in rules[b]:
+			if rule[2] and flatness < 0.8:
+				continue
+			var expected: float = area_m2 * rule[1] / 100.0
+			var count := int(expected)
+			if rng.randf() < expected - count:
+				count += 1
+			for _k in count:
+				var u := rng.randf()
+				var v := rng.randf()
+				if u + v > 1.0:
+					u = 1.0 - u
+					v = 1.0 - v
+				var pos := pa + (pb - pa) * u + (pc - pa) * v
+				if pos.length() < radius + 0.3:
+					continue  # never under water
+				var up := pos.normalized()
+				var side := up.cross(Vector3.UP if absf(up.y) < 0.9 else Vector3.RIGHT).normalized()
+				var fwd := side.cross(up)
+				var basis := Basis(side, up, fwd).rotated(up, rng.randf() * TAU)
+				var s := rng.randf_range(0.7, 1.35)
+				var key := "%s:%d" % [rule[0], fi >> chunk_shift]
+				if not buckets.has(key):
+					buckets[key] = []
+				buckets[key].append(Transform3D(basis.scaled_local(Vector3(s, s, s)), pos - up * 0.15))
+				prop_count += 1
+
+	var small_dist := Tuning.num("props", "small_prop_view_distance_m", 900.0)
+	var holder := Node3D.new()
+	holder.name = "Props"
+	add_child(holder)
+	for key in buckets:
+		var pname: String = key.split(":")[0]
+		var list: Array = buckets[key]
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = meshes[pname]
+		mm.instance_count = list.size()
+		for i in list.size():
+			mm.set_instance_transform(i, list[i])
+		var mmi := MultiMeshInstance3D.new()
+		mmi.name = key.replace(":", "_")
+		mmi.multimesh = mm
+		mmi.material_override = _material
+		if pname == "bush" or pname == "rock":
+			mmi.visibility_range_end = small_dist
+		holder.add_child(mmi)
+
+
+## The ground point right under a direction (found with a ray, so it matches
+## the mesh). With on_water, points under the sea are lifted to the water surface.
+func surface_point(dir: Vector3, on_water := true) -> Vector3:
+	var space := get_world_3d().direct_space_state
+	var from := dir.normalized() * (radius + 1000.0)
+	var q := PhysicsRayQueryParameters3D.create(from, Vector3.ZERO, TERRAIN_LAYER)
+	var hit := space.intersect_ray(q)
+	var p: Vector3 = hit.position if hit else dir.normalized() * radius
+	if on_water and p.length() < radius:
+		p = dir.normalized() * radius  # stand on the water surface
+	return p
