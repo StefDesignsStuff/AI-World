@@ -29,7 +29,7 @@ A low-poly 3D planet where 100 blank-brained AI agents live, evolve and build a 
 | R | Make a new random planet (the seed shows top left) |
 | B | Drop a test boulder where you look (checks gravity) |
 | H | Hide / show the text |
-| F9 | PC benchmark (takes ~2 minutes, see below) |
+| F9 | PC benchmark (takes ~2 minutes, see below). F9 again closes the results, Esc cancels |
 
 ## The tuning file
 
@@ -53,15 +53,17 @@ mountain heights, how many trees per 100 m², camera speeds. Edit it in any text
 - Gravity pulls toward the planet centre (Jolt physics); the ground has collision.
 - Overview camera from orbit to ground level.
 
-Not yet (later steps): full 150 km size (needs chunked terrain), rivers and waterfalls,
+Planet size: 2400 m radius (15 km around) by default; it builds in small steps with a
+progress line, so the game never freezes. Not yet (later steps): full 150 km size (needs chunked terrain), rivers and waterfalls,
 day/night, weather, the player body, agents.
 
 ## PC benchmark (F9)
 
-Press F9 in game and wait ~2 minutes. It drops 100 → 4000 lumpy boulders at once and
+Press F9 in game and wait ~2 minutes (live progress shows on screen, Esc cancels). It drops 100 → 4000 lumpy boulders at once and
 measures FPS and physics time, then builds 2x and 4x bigger planets and measures build time
 and FPS. The results show on screen, are copied to your clipboard and saved to
-`~/.local/share/godot/app_userdata/AI World/benchmark.txt`. Paste them in the chat.
+`~/.local/share/godot/app_userdata/AI World/benchmark.txt`, and printed line by line in
+Godot's Output panel. Paste them in the chat. Close other games first for honest numbers.
 
 ## Project layout
 

@@ -24,7 +24,7 @@ var _sens := 0.004
 
 func _ready() -> void:
 	_min_d = Tuning.num("camera", "min_distance_m", 3.0)
-	_max_d = Tuning.num("camera", "max_distance_m", 5000.0)
+	_max_d = Tuning.num("camera", "max_distance_m", 12000.0)
 	_speed = Tuning.num("camera", "move_speed", 1.2)
 	_zoom_step = Tuning.num("camera", "zoom_step", 1.15)
 	_sens = Tuning.num("camera", "mouse_sensitivity", 0.004)

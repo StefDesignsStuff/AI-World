@@ -32,14 +32,14 @@ func _ready() -> void:
 	# Let one frame draw so the window isn't frozen black while generating.
 	await get_tree().process_frame
 	await get_tree().process_frame
-	regenerate(Tuning.integer("world", "seed", 20261221))
+	await regenerate(Tuning.integer("world", "seed", 20261221))
 
 
 func regenerate(p_seed: int) -> void:
 	for b in boulders:
 		b.queue_free()
 	boulders.clear()
-	planet.generate(p_seed)
+	await planet.generate(p_seed)
 	camera.look_at_dir(Vector3(0.3, 0.5, 0.8), Planet.radius * 2.2)
 	_boulder_mesh = PlanetProps.boulder(p_seed + 7)
 	_boulder_shape = _boulder_mesh.create_convex_shape(true, false)
@@ -115,19 +115,37 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
 		match event.physical_keycode:
 			KEY_R:
-				hud.text = "Generating planet..."
-				await get_tree().process_frame
-				await get_tree().process_frame
-				regenerate(randi())
+				if not planet.building and not _benchmark_busy():
+					await regenerate(randi())
 			KEY_B:
 				drop_boulder()
 			KEY_H:
 				hud.visible = not hud.visible
 			KEY_F9:
-				if benchmark == null or not benchmark.running:
+				# One key: start the benchmark, or close its results when it's done.
+				if _benchmark_busy() or planet.building:
+					return
+				if is_instance_valid(benchmark):
+					benchmark.queue_free()
+					benchmark = null
+				else:
 					benchmark = Benchmark.new()
 					add_child(benchmark)
 					benchmark.run(self)
+			KEY_ESCAPE:
+				if _benchmark_busy():
+					benchmark.cancel()
+
+
+func _benchmark_busy() -> bool:
+	return is_instance_valid(benchmark) and benchmark.running
+
+
+func _process(_delta: float) -> void:
+	# Live progress while a planet is being built.
+	if planet and planet.building:
+		hud.visible = true
+		hud.text = "Building planet (seed %d)\n%s" % [planet.seed_used, planet.progress_text]
 
 
 ## Drops a lumpy boulder 25 m above the ground point the camera looks at.
