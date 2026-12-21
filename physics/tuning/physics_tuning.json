@@ -1,0 +1,181 @@
+{
+  "_comment": "Every physics number lives here. Edit numbers, not code. Temperatures are in degrees C, sizes in metres, masses in kg, forces in newtons.",
+
+  "world": {
+    "ambient_temp": 15.0,
+    "static_collision_mask": 1,
+    "object_collision_layer": 2,
+    "flex_collision_mask": 3
+  },
+
+  "lod": {
+    "_comment": "Detail only near agents. Anything further than detail_radius from every focus (agent, player, possessed body) goes dormant: frozen rigid bodies, paused ropes, slow heat ticks.",
+    "detail_radius": 40.0,
+    "wake_margin": 5.0,
+    "check_interval": 0.5,
+    "dormant_freeze_speed": 0.25
+  },
+
+  "heat": {
+    "_comment": "Each object has a bulk temperature and a tiny 'hotspot' where rubbing happens. Rubbing heats the hotspot fast; it leaks into the bulk and the air. Ignition is checked on the hotspot, so only hard, fast rubbing starts fire.",
+    "tick_interval": 0.1,
+    "dormant_tick_interval": 2.0,
+    "hotspot_heat_capacity": 0.4,
+    "hotspot_to_bulk_rate": 0.016,
+    "hotspot_to_air_rate": 0.008,
+    "bulk_to_air_rate": 0.02,
+    "contact_conduction_rate": 0.8,
+    "friction_heat_fraction": 0.9,
+    "min_slip_speed": 0.05,
+    "flame_radiation_radius": 1.2,
+    "flame_radiation_power": 900.0,
+    "flame_surface_fraction": 0.1,
+    "wet_blocks_burning_above": 0.35,
+    "drying_rate_per_degree": 0.0002,
+    "glow_start_temp": 250.0
+  },
+
+  "fire": {
+    "max_burn_time_scale": 1.0,
+    "ash_material": "ash",
+    "min_mass_left": 0.002,
+    "visual_max_lights": 12
+  },
+
+  "impact": {
+    "_comment": "A hit damages an object when the impulse beats its toughness. A harder hitter does more damage. Broken brittle stone makes sharp edges (knapping).",
+    "min_impulse": 1.5,
+    "damage_per_impulse": 0.3,
+    "sharp_bonus_on_break": 0.5,
+    "min_piece_size": 0.03
+  },
+
+  "abrasion": {
+    "_comment": "Hard things rubbing on softer things wear them down and make them pointier.",
+    "rate": 0.00004,
+    "max_sharpness": 1.0
+  },
+
+  "flex": {
+    "_comment": "Ropes, vines and thin bendy wood are chains of particles (Verlet).",
+    "substeps": 2,
+    "iterations": 8,
+    "damping": 0.995,
+    "particle_static_query_every": 1,
+    "self_collision": true,
+    "contact_memory": 0.15,
+    "grip_slip_force": 400.0,
+    "cord_stiffness": 0.3,
+    "axial_stiffness": 20000.0
+  },
+
+  "knot": {
+    "_comment": "Friction lock. When a rope wraps tight enough around things (capstan effect) the wrap locks and holds them together until the load beats the friction.",
+    "check_interval": 0.2,
+    "min_wrap_turns_single": 1.25,
+    "min_wrap_turns_bundle": 1.5,
+    "max_gap_particles": 6,
+    "settle_speed": 0.6,
+    "base_hold_force": 25.0,
+    "max_hold_force": 4000.0,
+    "crossing_bonus": 0.35,
+    "capstan_scale": 0.3,
+    "weld_stiffness": 0.35,
+    "slip_frames": 6
+  },
+
+  "hands": {
+    "_comment": "Hands pull held things with a spring that is capped by body strength. Too heavy = can't lift.",
+    "default_strength": 350.0,
+    "spring": 400.0,
+    "damping": 30.0,
+    "angular_spring": 400.0,
+    "angular_damping": 30.0,
+    "reach": 1.2,
+    "throw_impulse_per_strength": 0.03,
+    "push_force_fraction": 1.0,
+    "bare_hand_hit_impulse": 6.0,
+    "attach_contact_distance": 0.06,
+    "glue_force_per_stickiness": 150.0
+  },
+
+  "materials": {
+    "wood_dry": {
+      "color": [0.55, 0.40, 0.25], "density": 550.0, "hardness": 2.0, "friction": 0.55,
+      "flexibility": 0.15, "max_bend_deg": 25.0, "tensile_strength": 900.0,
+      "toughness": 3.0, "brittleness": 0.3,
+      "flammability": 0.8, "ignition_temp": 380.0, "burn_temp": 750.0, "burn_rate": 0.012,
+      "specific_heat": 1700.0, "absorbency": 0.4, "stickiness": 0.0
+    },
+    "wood_green": {
+      "color": [0.45, 0.50, 0.25], "density": 800.0, "hardness": 1.5, "friction": 0.6,
+      "flexibility": 0.55, "max_bend_deg": 110.0, "tensile_strength": 1200.0,
+      "toughness": 5.0, "brittleness": 0.05,
+      "flammability": 0.3, "ignition_temp": 520.0, "burn_temp": 650.0, "burn_rate": 0.006,
+      "specific_heat": 2400.0, "absorbency": 0.2, "stickiness": 0.0
+    },
+    "stone": {
+      "color": [0.50, 0.50, 0.52], "density": 2600.0, "hardness": 6.0, "friction": 0.65,
+      "flexibility": 0.0, "max_bend_deg": 0.0, "tensile_strength": 0.0,
+      "toughness": 18.0, "brittleness": 0.4,
+      "flammability": 0.0, "ignition_temp": 99999.0, "burn_temp": 0.0, "burn_rate": 0.0,
+      "specific_heat": 800.0, "absorbency": 0.02, "stickiness": 0.0
+    },
+    "flint": {
+      "color": [0.25, 0.27, 0.32], "density": 2600.0, "hardness": 7.0, "friction": 0.5,
+      "flexibility": 0.0, "max_bend_deg": 0.0, "tensile_strength": 0.0,
+      "toughness": 9.0, "brittleness": 0.95,
+      "flammability": 0.0, "ignition_temp": 99999.0, "burn_temp": 0.0, "burn_rate": 0.0,
+      "specific_heat": 750.0, "absorbency": 0.0, "stickiness": 0.0
+    },
+    "dry_grass": {
+      "color": [0.80, 0.72, 0.40], "density": 60.0, "hardness": 0.3, "friction": 0.6,
+      "flexibility": 0.9, "max_bend_deg": 180.0, "tensile_strength": 40.0,
+      "toughness": 0.3, "brittleness": 0.1,
+      "flammability": 1.0, "ignition_temp": 250.0, "burn_temp": 700.0, "burn_rate": 0.25,
+      "specific_heat": 1500.0, "absorbency": 0.9, "stickiness": 0.0
+    },
+    "leaf": {
+      "color": [0.30, 0.60, 0.25], "density": 300.0, "hardness": 0.2, "friction": 0.5,
+      "flexibility": 0.95, "max_bend_deg": 180.0, "tensile_strength": 20.0,
+      "toughness": 0.2, "brittleness": 0.0,
+      "flammability": 0.2, "ignition_temp": 450.0, "burn_temp": 550.0, "burn_rate": 0.05,
+      "specific_heat": 3000.0, "absorbency": 0.3, "stickiness": 0.0
+    },
+    "vine": {
+      "color": [0.30, 0.45, 0.20], "density": 700.0, "hardness": 0.8, "friction": 0.9,
+      "flexibility": 1.0, "max_bend_deg": 180.0, "tensile_strength": 700.0,
+      "toughness": 2.0, "brittleness": 0.0,
+      "flammability": 0.25, "ignition_temp": 480.0, "burn_temp": 600.0, "burn_rate": 0.02,
+      "specific_heat": 2600.0, "absorbency": 0.2, "stickiness": 0.0
+    },
+    "resin": {
+      "color": [0.85, 0.55, 0.10], "density": 1050.0, "hardness": 0.5, "friction": 1.2,
+      "flexibility": 0.6, "max_bend_deg": 180.0, "tensile_strength": 0.0,
+      "toughness": 0.5, "brittleness": 0.0,
+      "flammability": 0.9, "ignition_temp": 300.0, "burn_temp": 800.0, "burn_rate": 0.03,
+      "specific_heat": 1800.0, "absorbency": 0.0, "stickiness": 0.8
+    },
+    "mud": {
+      "color": [0.38, 0.27, 0.18], "density": 1700.0, "hardness": 0.4, "friction": 0.9,
+      "flexibility": 0.7, "max_bend_deg": 180.0, "tensile_strength": 0.0,
+      "toughness": 0.6, "brittleness": 0.0,
+      "flammability": 0.0, "ignition_temp": 99999.0, "burn_temp": 0.0, "burn_rate": 0.0,
+      "specific_heat": 2500.0, "absorbency": 1.0, "stickiness": 0.35
+    },
+    "bone": {
+      "color": [0.92, 0.90, 0.82], "density": 1900.0, "hardness": 3.5, "friction": 0.5,
+      "flexibility": 0.02, "max_bend_deg": 5.0, "tensile_strength": 0.0,
+      "toughness": 6.0, "brittleness": 0.6,
+      "flammability": 0.05, "ignition_temp": 700.0, "burn_temp": 600.0, "burn_rate": 0.002,
+      "specific_heat": 1300.0, "absorbency": 0.1, "stickiness": 0.0
+    },
+    "ash": {
+      "color": [0.30, 0.30, 0.30], "density": 400.0, "hardness": 0.1, "friction": 0.4,
+      "flexibility": 0.0, "max_bend_deg": 0.0, "tensile_strength": 0.0,
+      "toughness": 0.1, "brittleness": 0.0,
+      "flammability": 0.0, "ignition_temp": 99999.0, "burn_temp": 0.0, "burn_rate": 0.0,
+      "specific_heat": 800.0, "absorbency": 0.8, "stickiness": 0.0
+    }
+  }
+}

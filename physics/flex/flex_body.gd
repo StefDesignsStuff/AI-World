@@ -1,0 +1,842 @@
+class_name FlexBody
+extends Node3D
+## A rope, vine or thin bendy piece of wood, simulated as a chain of particles
+## (Verlet integration + distance constraints).
+##
+## - Low bend stiffness = rope/vine, high bend stiffness = green sapling or thin stick.
+## - Particles collide with SandboxObjects (analytic shapes), the static world
+##   (physics queries) and other flex bodies (spatial hash, done by FlexSystem).
+## - Pulls on rigid bodies it is tied to, both ways.
+## - Tears when pulled harder than the material can take; snaps when bent past its limit.
+## - Friction lock: when a settled wrap goes around things enough turns, the wrap
+##   locks (capstan effect) and holds the bundle together. See FrictionLock.
+
+signal torn(body: FlexBody, new_piece: FlexBody)
+signal locked(body: FlexBody, lock: FrictionLock)
+signal unlocked(body: FlexBody, lock: FrictionLock)
+
+var mat: SandboxMaterial
+var radius: float = 0.01
+var segment_length: float = 0.05
+var bend_stiffness: float = 0.0     ## 0..1
+var dormant: bool = false
+
+var pos := PackedVector3Array()
+var prev := PackedVector3Array()
+var inv_mass := PackedFloat32Array()   ## 0 = pinned
+var particle_mass: float = 0.01
+
+## Per particle: SandboxObject touched recently (or null) and time left in memory.
+var contact_body: Array = []
+var contact_timer := PackedFloat32Array()
+var self_contact_timer := PackedFloat32Array()
+
+## index -> {"node": Node3D or null, "local": Vector3, "world": Vector3}
+var pins: Dictionary = {}
+## index -> measured pull force on that pin last step (N). Hands read this.
+var pin_force: Dictionary = {}
+
+var locks: Array = []                  ## FrictionLock
+
+# thermal
+var temperature: float = 15.0
+var burning: bool = false
+var burn_progress: float = 0.0
+
+var segment_force := PackedFloat32Array()   ## rope tension per segment last step (N)
+var cord_tension: Array = []                  ## [pin_a, pin_b, tension N] per tight section
+
+var _bend_rest: float = 0.0
+var _body_impulses: Dictionary = {}    ## instance_id -> [body, impulse, point_sum, count]
+var _multimesh: MultiMeshInstance3D
+var _lock_cooldown: float = 0.0
+var _lock_check_accum: float = 0.0
+var _render_mat: StandardMaterial3D
+var _splitting := false
+var resting := false            ## asleep: lying still, skipped until disturbed
+var _still_frames := 0
+var _frame_start := PackedVector3Array()
+var _last_h: float = 1.0 / 120.0
+
+
+## Build a straight chain from a to b. Bend stiffness defaults to (1 - flexibility).
+static func create(material_name: String, a: Vector3, b: Vector3, thickness: float, segments: int = -1, stiffness: float = -1.0) -> FlexBody:
+	var fb := FlexBody.new()
+	fb.setup(material_name, a, b, thickness, segments, stiffness)
+	return fb
+
+
+## Build a chain through given points (e.g. a rope already wrapped around something).
+static func create_from_points(material_name: String, points: PackedVector3Array, thickness: float, stiffness: float = -1.0) -> FlexBody:
+	var fb := FlexBody.new()
+	fb.setup(material_name, points[0], points[points.size() - 1], thickness, points.size() - 1, stiffness)
+	var total := 0.0
+	for i in points.size() - 1:
+		total += points[i].distance_to(points[i + 1])
+	fb.segment_length = total / (points.size() - 1)
+	fb._bend_rest = fb.segment_length * 2.0
+	fb.particle_mass = max(0.0005, fb.mat.density * PI * fb.radius * fb.radius * fb.segment_length)
+	for i in points.size():
+		fb.pos[i] = points[i]
+		fb.prev[i] = points[i]
+		fb.inv_mass[i] = 1.0 / fb.particle_mass
+	return fb
+
+
+func setup(material_name: String, a: Vector3, b: Vector3, thickness: float, segments: int = -1, stiffness: float = -1.0) -> void:
+	mat = SandboxPhysics.material(material_name)
+	radius = thickness * 0.5
+	var length := a.distance_to(b)
+	if segments <= 0:
+		segments = clampi(int(round(length / max(thickness * 2.5, 0.02))), 2, 120)
+	segment_length = length / segments
+	bend_stiffness = stiffness if stiffness >= 0.0 else clampf(1.0 - mat.flexibility, 0.0, 1.0)
+	_bend_rest = segment_length * 2.0
+	particle_mass = max(0.0005, mat.density * PI * radius * radius * segment_length)
+	pos.resize(segments + 1)
+	prev.resize(segments + 1)
+	inv_mass.resize(segments + 1)
+	contact_timer.resize(segments + 1)
+	self_contact_timer.resize(segments + 1)
+	segment_force.resize(segments)
+	contact_body.resize(segments + 1)
+	for i in segments + 1:
+		var p := a.lerp(b, float(i) / segments)
+		pos[i] = p
+		prev[i] = p
+		inv_mass[i] = 1.0 / particle_mass
+		contact_timer[i] = 0.0
+		self_contact_timer[i] = 0.0
+		contact_body[i] = null
+	name = "%s_flex" % mat.name
+
+
+func _ready() -> void:
+	top_level = true
+	global_transform = Transform3D.IDENTITY
+	if not SandboxPhysics.flex_bodies.has(self):
+		SandboxPhysics.flex_bodies.append(self)
+	temperature = SandboxPhysics.ambient_temp_at(center())
+	_build_render()
+
+
+func _exit_tree() -> void:
+	SandboxPhysics.flex_bodies.erase(self)
+
+
+func count() -> int:
+	return pos.size()
+
+
+func center() -> Vector3:
+	if pos.is_empty():
+		return global_position
+	return (pos[0] + pos[pos.size() - 1] + pos[pos.size() / 2]) / 3.0
+
+
+func aabb() -> AABB:
+	var box := AABB(pos[0], Vector3.ZERO)
+	for p in pos:
+		box = box.expand(p)
+	return box.grow(radius)
+
+
+func distance_to_point(p: Vector3) -> float:
+	var best := INF
+	for i in range(0, pos.size(), 2):
+		best = min(best, pos[i].distance_to(p))
+	return best
+
+
+func nearest_particle(p: Vector3) -> int:
+	var best := INF
+	var idx := -1
+	for i in pos.size():
+		var d := pos[i].distance_squared_to(p)
+		if d < best:
+			best = d
+			idx = i
+	return idx
+
+
+func total_length() -> float:
+	return segment_length * (pos.size() - 1)
+
+
+# ---------------------------------------------------------------- pins
+
+## Pin particle i. node = null pins it to a fixed world point.
+## A SandboxObject node couples both ways; any other Node3D (a hand) is kinematic.
+func pin(i: int, node: Node3D = null, world_point: Vector3 = Vector3.INF) -> void:
+	if i < 0 or i >= pos.size():
+		return
+	wake()
+	var wp := pos[i] if world_point == Vector3.INF else world_point
+	var local := wp
+	if node != null:
+		local = node.global_transform.affine_inverse() * wp
+	pins[i] = {"node": node, "local": local, "world": wp}
+	inv_mass[i] = 0.0
+	pos[i] = wp
+	prev[i] = wp
+
+
+func unpin(i: int) -> void:
+	wake()
+	if pins.has(i):
+		pins.erase(i)
+		pin_force.erase(i)
+		inv_mass[i] = 1.0 / particle_mass
+
+
+func is_pinned_to(i: int, node: Node3D) -> bool:
+	return pins.has(i) and pins[i]["node"] == node
+
+
+func _pin_target(pin_data: Dictionary) -> Vector3:
+	var node = pin_data["node"]
+	if node == null:
+		return pin_data["world"]
+	if not is_instance_valid(node):
+		return pin_data["world"]
+	return node.global_transform * pin_data["local"]
+
+
+func _pin_dynamic_body(i: int) -> SandboxObject:
+	if not pins.has(i):
+		return null
+	var node = pins[i]["node"]
+	if node is SandboxObject and is_instance_valid(node) and not node.freeze:
+		return node
+	return null
+
+
+# ---------------------------------------------------------------- simulation (called by FlexSystem)
+
+## True when a hand or moving body holds one of our pins (keeps the rope awake).
+func has_moving_pins() -> bool:
+	for i in pins.keys():
+		var node = pins[i]["node"]
+		if node == null or not is_instance_valid(node):
+			continue
+		if node is RigidBody3D:
+			if not node.sleeping and node.linear_velocity.length_squared() > 0.0004:
+				return true
+		else:
+			return true   # hands etc.
+	return false
+
+
+## Rope-rope contacts are needed when wrapped (touching things) or near another rope.
+func wants_flex_contacts(others: Array) -> bool:
+	for i in contact_timer.size():
+		if contact_timer[i] > 0.0:
+			return true
+	var box := aabb()
+	for o in others:
+		if o != self and box.intersects(o.aabb()):
+			return true
+	return false
+
+
+func wake() -> void:
+	resting = false
+	_still_frames = 0
+
+
+func begin_substep(h: float) -> void:
+	_last_h = h
+	if _frame_start.size() != pos.size() or _frame_start.is_empty():
+		_frame_start = pos.duplicate()
+	var damping: float = SandboxPhysics.t("flex", "damping", 0.995)
+	var g := SandboxPhysics.gravity_at(center())
+	var gh2 := g * h * h
+	var dead: Array = []
+	for i in pins.keys():
+		var nd = pins[i]["node"]
+		if nd != null and not is_instance_valid(nd):
+			dead.append(i)
+	for i in dead:
+		unpin(i)
+	for i in pos.size():
+		if inv_mass[i] == 0.0:
+			var target := _pin_target(pins[i]) if pins.has(i) else pos[i]
+			prev[i] = pos[i]
+			pos[i] = target
+			continue
+		var v := (pos[i] - prev[i]) * damping
+		prev[i] = pos[i]
+		pos[i] += v + gh2
+
+
+func solve_constraints(h: float) -> void:
+	var n := pos.size()
+	for i in n - 1:
+		var j := i + 1
+		var wi := inv_mass[i]
+		var wj := inv_mass[j]
+		var ws := wi + wj
+		if ws <= 0.0:
+			continue
+		var d := pos[j] - pos[i]
+		var len := d.length()
+		if len < 1e-7:
+			continue
+		var corr := d * ((len - segment_length) / len)
+		pos[i] += corr * (wi / ws)
+		pos[j] -= corr * (wj / ws)
+	if bend_stiffness > 0.001:
+		# Straightness: each particle wants to continue the line of the previous two.
+		var k := bend_stiffness * 0.5
+		for i in range(1, n - 1):
+			var a := i - 1
+			var b := i + 1
+			var dir := pos[i] - pos[a]
+			var dl := dir.length()
+			if dl < 1e-7:
+				continue
+			var target := pos[i] + dir * (segment_length / dl)
+			var d := (target - pos[b]) * k
+			var wa := inv_mass[a]
+			var wb := inv_mass[b]
+			if wa > 0.0 and wb > 0.0:
+				pos[b] += d * 0.5
+				pos[a] -= d * 0.5
+			elif wb > 0.0:
+				pos[b] += d
+			elif wa > 0.0:
+				pos[a] -= d
+
+
+func _add_body_impulse(body: SandboxObject, impulse: Vector3, at: Vector3) -> void:
+	var id := body.get_instance_id()
+	if not _body_impulses.has(id):
+		_body_impulses[id] = [body, Vector3.ZERO, Vector3.ZERO, 0]
+	var e: Array = _body_impulses[id]
+	e[1] += impulse
+	e[2] += at
+	e[3] += 1
+
+
+func collide_objects(candidates: Array, h: float, push_bodies: bool) -> void:
+	var memory: float = SandboxPhysics.t("flex", "contact_memory", 0.15)
+	for i in pos.size():
+		if inv_mass[i] == 0.0:
+			continue
+		for o in candidates:
+			var hit := _penetration(pos[i], o)
+			if hit.is_empty():
+				continue
+			var n: Vector3 = hit[0]
+			var depth: float = hit[1]
+			var wp := inv_mass[i]
+			var wb: float = 0.0 if o.freeze else 1.0 / max(o.mass, 0.001)
+			var ws := wp + wb
+			pos[i] += n * depth * (wp / ws)
+			if wb > 0.0 and push_bodies:
+				_add_body_impulse(o, -n * depth / (ws * h), pos[i])
+			# Coulomb friction against the surface (this is what makes wraps grip).
+			var surf_v: Vector3 = o.linear_velocity + o.angular_velocity.cross(pos[i] - o.global_position)
+			var rel := (pos[i] - prev[i]) - surf_v * h
+			var tang := rel - n * rel.dot(n)
+			var tl := tang.length()
+			if tl > 1e-7:
+				var mu := sqrt(mat.friction * o.mat.friction)
+				var cut: float = min(tl, mu * depth * 2.0)
+				pos[i] -= tang * (cut / tl)
+				if wb > 0.0 and push_bodies:
+					_add_body_impulse(o, tang * (cut / tl) * particle_mass / h, pos[i])
+			contact_body[i] = o
+			contact_timer[i] = memory
+
+
+## Analytic shape test: returns [normal, depth] in world space, or [] if not touching.
+func _penetration(p: Vector3, o: SandboxObject) -> Array:
+	var xf := o.global_transform
+	var q := xf.affine_inverse() * p
+	var r := radius
+	var n_local := Vector3.ZERO
+	var depth := 0.0
+	match o.shape_kind:
+		SandboxObject.Shape.SPHERE:
+			var R := o.size.x * 0.5
+			var d := q.length()
+			if d >= R + r:
+				return []
+			n_local = q / d if d > 1e-6 else Vector3.UP
+			depth = R + r - d
+		SandboxObject.Shape.CYLINDER:
+			var R2 := o.size.x * 0.5
+			var H := o.size.y * 0.5
+			if absf(q.y) >= H + r:
+				return []
+			var radial := Vector3(q.x, 0.0, q.z)
+			var rl := radial.length()
+			if rl >= R2 + r:
+				return []
+			var pen_r := R2 + r - rl
+			var pen_c := H + r - absf(q.y)
+			if pen_r < pen_c:
+				n_local = radial / rl if rl > 1e-6 else Vector3.RIGHT
+				depth = pen_r
+			else:
+				n_local = Vector3(0.0, signf(q.y) if q.y != 0.0 else 1.0, 0.0)
+				depth = pen_c
+		_:
+			var hs := o.size * 0.5 + Vector3.ONE * r
+			if absf(q.x) >= hs.x or absf(q.y) >= hs.y or absf(q.z) >= hs.z:
+				return []
+			var pen := hs - q.abs()
+			if pen.x <= pen.y and pen.x <= pen.z:
+				n_local = Vector3(signf(q.x) if q.x != 0.0 else 1.0, 0, 0)
+				depth = pen.x
+			elif pen.y <= pen.z:
+				n_local = Vector3(0, signf(q.y) if q.y != 0.0 else 1.0, 0)
+				depth = pen.y
+			else:
+				n_local = Vector3(0, 0, signf(q.z) if q.z != 0.0 else 1.0)
+				depth = pen.z
+	return [(xf.basis * n_local).normalized(), depth]
+
+
+func collide_static(space: PhysicsDirectSpaceState3D, query: PhysicsShapeQueryParameters3D, h: float) -> void:
+	var sphere := query.shape as SphereShape3D
+	sphere.radius = radius
+	for i in pos.size():
+		if inv_mass[i] == 0.0:
+			continue
+		# Fast particles: ray from last position so they can't tunnel into the ground.
+		var step := pos[i] - prev[i]
+		if step.length() > radius:
+			var rq := PhysicsRayQueryParameters3D.create(prev[i], pos[i] + step.normalized() * radius, query.collision_mask)
+			var rh := space.intersect_ray(rq)
+			if not rh.is_empty():
+				pos[i] = rh["position"] + rh["normal"] * radius
+		query.transform = Transform3D(Basis.IDENTITY, pos[i])
+		var info := space.get_rest_info(query)
+		if info.is_empty():
+			continue
+		var n: Vector3 = info["normal"]
+		var cp: Vector3 = info["point"]
+		var depth := radius - (pos[i] - cp).dot(n)
+		if depth <= 0.0:
+			continue
+		pos[i] += n * depth
+		var rel := pos[i] - prev[i]
+		var tang := rel - n * rel.dot(n)
+		var tl := tang.length()
+		if tl > 1e-7:
+			var cut: float = min(tl, mat.friction * depth * 2.0)
+			pos[i] -= tang * (cut / tl)
+
+
+func end_step(dt: float) -> void:
+	_solve_cords(dt)
+	# Sleep check: barely moved for a while -> rest.
+	var moved := 0.0
+	if _frame_start.size() == pos.size():
+		for i in pos.size():
+			moved = max(moved, pos[i].distance_squared_to(_frame_start[i]))
+	_frame_start = PackedVector3Array()
+	if moved < 0.000001 and cord_tension.is_empty() and not has_moving_pins():
+		_still_frames += 1
+		if _still_frames > 30:
+			resting = true
+			for i in pos.size():
+				prev[i] = pos[i]
+	else:
+		_still_frames = 0
+	for e in _body_impulses.values():
+		var body: SandboxObject = e[0]
+		if not is_instance_valid(body) or body.freeze:
+			continue
+		var at: Vector3 = e[2] / max(e[3], 1)
+		if e[1].length() > 1e-5:
+			body.sleeping = false
+		body.apply_impulse(e[1], at - body.global_position)
+	_body_impulses.clear()
+	for i in contact_timer.size():
+		if contact_timer[i] > 0.0:
+			contact_timer[i] -= dt
+			if contact_timer[i] <= 0.0:
+				contact_body[i] = null
+		if self_contact_timer[i] > 0.0:
+			self_contact_timer[i] -= dt
+	_lock_cooldown = max(0.0, _lock_cooldown - dt)
+	_check_breaks()
+	_lock_check_accum += dt
+	if _lock_check_accum >= float(SandboxPhysics.t("knot", "check_interval", 0.2)):
+		_lock_check_accum = 0.0
+		_update_locks()
+	_update_render()
+
+
+## Rope tension between pins. Between two pins the rope acts like a cord with
+## slack: once the path is longer than the rope, an impulse pulls both ends in.
+## This is what lets a light rope drag a heavy log without stretching like gum.
+func _solve_cords(dt: float) -> void:
+	for i in segment_force.size():
+		segment_force[i] = 0.0
+	pin_force.clear()
+	cord_tension.clear()
+	if pins.size() < 2:
+		return
+	var keys: Array = pins.keys()
+	keys.sort()
+	var beta: float = SandboxPhysics.t("flex", "cord_stiffness", 0.3)
+	var axial: float = SandboxPhysics.t("flex", "axial_stiffness", 20000.0)
+	for k in keys.size() - 1:
+		var a: int = keys[k]
+		var b: int = keys[k + 1]
+		var na = pins[a]["node"]
+		var nb = pins[b]["node"]
+		if na != null and na == nb:
+			continue
+		var path := 0.0
+		for s in range(a, b):
+			path += pos[s].distance_to(pos[s + 1])
+		var rest := float(b - a) * segment_length
+		var stretch := path - rest
+		if stretch <= 0.0:
+			continue
+		var da := (pos[a + 1] - pos[a]).normalized()
+		var db := (pos[b - 1] - pos[b]).normalized()
+		var va := _pin_velocity(a)
+		var vb := _pin_velocity(b)
+		var ia := _pin_inv_mass(a)
+		var ib := _pin_inv_mass(b)
+		var tension := 0.0
+		if ia + ib <= 0.0:
+			tension = stretch / max(rest, 1e-4) * axial
+		else:
+			var rate := -va.dot(da) - vb.dot(db)
+			var lam: float = max(0.0, (rate + beta * stretch / dt) / (ia + ib))
+			tension = lam / dt
+			if ia > 0.0:
+				_add_body_impulse(na, da * lam, pos[a])
+			if ib > 0.0:
+				_add_body_impulse(nb, db * lam, pos[b])
+		cord_tension.append([a, b, tension])
+		pin_force[a] = max(pin_force.get(a, 0.0), tension)
+		pin_force[b] = max(pin_force.get(b, 0.0), tension)
+		for s in range(a, b):
+			segment_force[s] = max(segment_force[s], tension)
+
+
+func _pin_velocity(i: int) -> Vector3:
+	var node = pins[i]["node"]
+	if node == null or not is_instance_valid(node):
+		return Vector3.ZERO
+	if node is RigidBody3D:
+		return node.linear_velocity + node.angular_velocity.cross(pos[i] - node.global_position)
+	var v = node.get("linear_velocity")
+	return v if v is Vector3 else Vector3.ZERO
+
+
+func _pin_inv_mass(i: int) -> float:
+	var body := _pin_dynamic_body(i)
+	return 1.0 / max(body.mass, 0.001) if body != null else 0.0
+
+
+# ---------------------------------------------------------------- breaking
+
+func _check_breaks() -> void:
+	if _splitting:
+		return
+	if mat.tensile_strength > 0.0:
+		for c in cord_tension:
+			if c[2] > mat.tensile_strength and c[1] - c[0] >= 2:
+				_splitting = true
+				split_at.call_deferred((c[0] + c[1]) / 2)
+				return
+	if mat.flexibility < 0.9 and mat.max_bend_deg > 0.0 and mat.max_bend_deg < 179.0:
+		var limit := deg_to_rad(mat.max_bend_deg)
+		for i in range(1, pos.size() - 1):
+			var a := pos[i] - pos[i - 1]
+			var b := pos[i + 1] - pos[i]
+			if a.length() < 1e-6 or b.length() < 1e-6:
+				continue
+			if a.angle_to(b) > limit:
+				_splitting = true
+				split_at.call_deferred(i)
+				return
+
+
+## Cuts the chain between particle i and i+1. The second half becomes a new FlexBody.
+func split_at(i: int) -> void:
+	_splitting = false
+	if not is_inside_tree() or i < 0 or i >= pos.size() - 1:
+		return
+	for l in locks.duplicate():
+		_release_lock(l)
+	var tail_count := pos.size() - (i + 1)
+	var piece: FlexBody = null
+	if tail_count >= 2:
+		piece = FlexBody.new()
+		piece.mat = mat
+		piece.radius = radius
+		piece.segment_length = segment_length
+		piece.bend_stiffness = bend_stiffness
+		piece._bend_rest = _bend_rest
+		piece.particle_mass = particle_mass
+		piece.temperature = temperature
+		piece.pos = pos.slice(i + 1)
+		piece.prev = prev.slice(i + 1)
+		piece.inv_mass = inv_mass.slice(i + 1)
+		piece.contact_timer = contact_timer.slice(i + 1)
+		piece.self_contact_timer = self_contact_timer.slice(i + 1)
+		piece.contact_body = contact_body.slice(i + 1)
+		piece.segment_force.resize(tail_count - 1)
+		for k in pins.keys():
+			if k > i:
+				piece.pins[k - (i + 1)] = pins[k]
+		piece.name = name + "_piece"
+		get_parent().add_child(piece)
+	var keep := i + 1
+	for k in pins.keys():
+		if k >= keep:
+			pins.erase(k)
+	pos.resize(keep)
+	prev.resize(keep)
+	inv_mass.resize(keep)
+	contact_timer.resize(keep)
+	self_contact_timer.resize(keep)
+	contact_body.resize(keep)
+	segment_force.resize(max(keep - 1, 0))
+	torn.emit(self, piece)
+	if pos.size() < 2:
+		queue_free()
+
+
+# ---------------------------------------------------------------- friction lock
+
+func _contact_flag(i: int) -> bool:
+	return contact_body[i] != null or self_contact_timer[i] > 0.0
+
+
+func _update_locks() -> void:
+	# Existing locks: check slipping on single-body locks (tension at the boundary).
+	for l in locks.duplicate():
+		if not l.is_valid():
+			_release_lock(l)
+			continue
+		var load := 0.0
+		for bi in l.boundary_segments(pos.size()):
+			load = max(load, segment_force[bi])
+		if load > l.hold_force:
+			l.slip_frames += 1
+			if l.slip_frames > int(SandboxPhysics.t("knot", "slip_frames", 6)):
+				_release_lock(l)
+		else:
+			l.slip_frames = 0
+	if _lock_cooldown > 0.0:
+		return
+	for run in _contact_runs():
+		_try_lock(run)
+
+
+## Stretches of rope touching things. Short gaps are allowed: a wrap around two
+## pieces has bits of rope spanning the air between them.
+func _contact_runs() -> Array:
+	var max_gap: int = int(SandboxPhysics.t("knot", "max_gap_particles", 6))
+	var runs: Array = []
+	var cur: Array = []
+	var gap: Array = []
+	for i in pos.size():
+		var usable := not _is_locked_index(i) and not pins.has(i)
+		if usable and _contact_flag(i):
+			if not cur.is_empty():
+				cur.append_array(gap)
+			gap.clear()
+			cur.append(i)
+		elif usable and not cur.is_empty() and gap.size() < max_gap:
+			gap.append(i)
+		else:
+			if cur.size() >= 4:
+				runs.append(cur)
+			cur = []
+			gap.clear()
+	if cur.size() >= 4:
+		runs.append(cur)
+	return runs
+
+
+func _is_locked_index(i: int) -> bool:
+	for l in locks:
+		if l.indices.has(i):
+			return true
+	return false
+
+
+func _try_lock(run: Array) -> void:
+	var counts := {}
+	var bodies := {}
+	var crossings := 0
+	for i in run:
+		var b = contact_body[i]
+		if b != null and is_instance_valid(b):
+			var id: int = b.get_instance_id()
+			counts[id] = counts.get(id, 0) + 1
+			bodies[id] = b
+		if self_contact_timer[i] > 0.0:
+			crossings += 1
+	if bodies.is_empty():
+		return
+	var ref: SandboxObject = null
+	var best := -1
+	for id in counts.keys():
+		if counts[id] > best:
+			best = counts[id]
+			ref = bodies[id]
+	var members: Array = []
+	for id in counts.keys():
+		if counts[id] >= 2:
+			members.append(bodies[id])
+	if members.is_empty():
+		return
+	# Wrap angle around the bundle's long axis.
+	var axis := ref.long_axis_global()
+	var origin := Vector3.ZERO
+	for m in members:
+		origin += m.global_position
+	origin /= members.size()
+	var b1 := axis.cross(Vector3.UP if absf(axis.dot(Vector3.UP)) < 0.9 else Vector3.RIGHT).normalized()
+	var b2 := axis.cross(b1)
+	var total := 0.0
+	var last := NAN
+	var rel_speed := 0.0
+	for i in run:
+		var v := pos[i] - origin
+		var ang := atan2(v.dot(b2), v.dot(b1))
+		if not is_nan(last):
+			total += wrapf(ang - last, -PI, PI)
+		last = ang
+		var surf_v := ref.linear_velocity + ref.angular_velocity.cross(pos[i] - ref.global_position)
+		rel_speed += ((pos[i] - prev[i]) / _last_h - surf_v).length()
+	rel_speed /= run.size()
+	var turns := absf(total) / TAU
+	var need: float = SandboxPhysics.t("knot", "min_wrap_turns_bundle" if members.size() > 1 else "min_wrap_turns_single", 1.5)
+	if turns < need:
+		return
+	if rel_speed > float(SandboxPhysics.t("knot", "settle_speed", 0.6)):
+		return
+	var mu := sqrt(mat.friction * ref.mat.friction)
+	var base: float = SandboxPhysics.t("knot", "base_hold_force", 25.0)
+	var capstan: float = SandboxPhysics.t("knot", "capstan_scale", 0.3)
+	var hold := base * exp(mu * absf(total) * capstan)
+	hold *= 1.0 + float(SandboxPhysics.t("knot", "crossing_bonus", 0.35)) * min(crossings, 6)
+	hold = min(hold, float(SandboxPhysics.t("knot", "max_hold_force", 4000.0)))
+	if mat.tensile_strength > 0.0:
+		hold = min(hold, mat.tensile_strength * 2.0)
+	var l := FrictionLock.new()
+	l.flex = self
+	l.ref = ref
+	l.members = members
+	l.indices = PackedInt32Array(run)
+	l.turns = turns
+	l.hold_force = hold
+	l.capture()
+	for i in run:
+		pin(i, ref)
+	locks.append(l)
+	locked.emit(self, l)
+
+
+func _release_lock(l: FrictionLock) -> void:
+	for i in l.indices:
+		if i < pos.size() and pins.has(i) and pins[i]["node"] == l.ref:
+			unpin(i)
+	locks.erase(l)
+	_lock_cooldown = 1.0
+	unlocked.emit(self, l)
+
+
+## Pulling at a knotted spot loosens it (untying).
+func loosen_at(i: int) -> void:
+	for l in locks.duplicate():
+		if l.indices.has(i):
+			_release_lock(l)
+
+
+func apply_lock_welds(dt: float) -> void:
+	for l in locks.duplicate():
+		if not l.is_valid():
+			_release_lock(l)
+			continue
+		if not l.apply_weld(dt):
+			_release_lock(l)
+
+
+# ---------------------------------------------------------------- thermal
+
+func thermal_tick(dt: float, ambient: float, flame_heat: float) -> void:
+	if flame_heat > 0.0:
+		temperature += (flame_heat - temperature) * clampf(0.4 * dt, 0.0, 1.0)
+	temperature += (ambient - temperature) * clampf(0.05 * dt, 0.0, 1.0)
+	if not burning and mat.can_burn() and temperature >= mat.ignition_temp:
+		burning = true
+	if burning:
+		burn_progress += mat.burn_rate * dt * 5.0
+		if burn_progress >= 1.0:
+			# Burnt through in the middle: falls apart.
+			if pos.size() > 3:
+				split_at(pos.size() / 2)
+				burn_progress = 0.6
+			else:
+				queue_free()
+	if _render_mat:
+		var c := mat.color.lerp(Color(0.1, 0.07, 0.05), clampf(burn_progress, 0.0, 0.9))
+		_render_mat.albedo_color = c
+		_render_mat.emission_enabled = burning
+		if burning:
+			_render_mat.emission = Color(1.0, 0.45, 0.1)
+			_render_mat.emission_energy_multiplier = 1.5
+
+
+# ---------------------------------------------------------------- LOD / render
+
+func set_dormant(on: bool) -> void:
+	dormant = on
+	if on:
+		for i in pos.size():
+			prev[i] = pos[i]
+
+
+func _build_render() -> void:
+	_multimesh = MultiMeshInstance3D.new()
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	var cyl := CylinderMesh.new()
+	cyl.top_radius = 1.0
+	cyl.bottom_radius = 1.0
+	cyl.height = 1.0
+	cyl.radial_segments = 5
+	cyl.rings = 1
+	mm.mesh = cyl
+	mm.instance_count = max(pos.size() - 1, 0)
+	_multimesh.multimesh = mm
+	_render_mat = StandardMaterial3D.new()
+	_render_mat.albedo_color = mat.color
+	_render_mat.roughness = 0.95
+	_multimesh.material_override = _render_mat
+	add_child(_multimesh)
+	_update_render()
+
+
+func _update_render() -> void:
+	if _multimesh == null:
+		return
+	var mm := _multimesh.multimesh
+	var segs := pos.size() - 1
+	if mm.instance_count != segs:
+		mm.instance_count = max(segs, 0)
+	for i in segs:
+		var a := pos[i]
+		var b := pos[i + 1]
+		var d := b - a
+		var l := d.length()
+		var y := d / l if l > 1e-6 else Vector3.UP
+		var x := y.cross(Vector3.FORWARD if absf(y.dot(Vector3.FORWARD)) < 0.9 else Vector3.RIGHT).normalized()
+		var z := x.cross(y)
+		var basis := Basis(x * radius * 1.15, y * (l + radius), z * radius * 1.15)
+		mm.set_instance_transform(i, Transform3D(basis, (a + b) * 0.5))
