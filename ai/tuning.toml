@@ -1,0 +1,117 @@
+# AI tuning file: every number the agent core uses lives here.
+# Balancing = edit numbers, not code. Units are sim-time unless said otherwise.
+# (The world side may keep its own tuning file; these can be merged into one later.)
+
+[time]
+tick_seconds = 0.5            # sim seconds per brain "think" step
+day_hours = 8.0               # 4h light / 4h dark (Earth scaled 3x down)
+year_days = 100
+adult_years = 6.5
+max_age_years = 30.0
+pregnancy_days = 25.0
+
+[population]
+capacity = 160                # hard slot cap (soft safety cap so the PC stays smooth)
+start_agents = 100
+seed_species = 3
+mate_cooldown_hours = 8.0     # one sim day between matings that feel good
+
+[brain]
+# Fixed max sizes so everyone batches together; genes switch units off (design item 14).
+max_hidden = 48               # encoder neurons
+max_memory = 24               # GRU memory cells
+min_hidden = 8
+min_memory = 4
+window = 16                   # learning window (truncated backprop through time), in ticks
+gamma = 0.97
+gae_lambda = 0.9
+value_coef = 0.5
+forward_coef = 1.0            # world-model (prediction) loss weight -> feeds curiosity
+entropy_coef = 0.002
+base_lr = 0.003
+grad_clip = 1.0
+init_weight_scale = 1.0       # scale of random birth wiring for seed agents
+min_log_std = -2.5
+max_log_std = 0.5
+
+[brain.cost]                  # food energy per sim-second (fraction of a full stomach)
+per_hidden = 0.0000004
+per_memory = 0.0000006
+
+[genome]
+polygenic_loci = 6            # small genes per sliding trait
+neutral_markers = 16          # drift-only loci used for species distance
+scalar_mutation_rate = 0.004  # per locus per birth
+scalar_mutation_sd = 0.25
+wiring_mutation_rate = 0.002  # per brain weight per birth
+wiring_mutation_sd = 0.05
+mendelian_mutation_rate = 0.0005
+crossovers_per_chromosome = 1.0
+scalar_chromosomes = 8
+species_fertility_scale = 0.6 # bigger = species stay fertile further apart
+
+[replay]
+windows_per_agent = 24        # day memories kept for sleep replay
+replay_every_ticks = 4        # while asleep, one replay update every N ticks
+replay_batch = 2              # windows replayed per update
+cleanup_decay = 0.0005        # sleep tidies weights a little (pulls tiny noise toward 0)
+
+[drives]
+hunger_per_sec = 0.000035     # stomach empties in ~1 sim-day when idle (scaled by metabolism)
+thirst_per_sec = 0.00005
+fat_store_rate = 0.25         # how much surplus food turns into fat
+sleep_pressure_per_sec = 0.0000521   # ~16 of 24 human hours awake, scaled -> ~5.3 sim h
+sleep_recovery_per_sec = 0.000104
+sleepy_threshold = 0.55
+wake_threshold = 0.1
+dark_sleepiness = 0.25
+comfort_temp = 37.0
+cold_damage_temp = 35.0
+hot_damage_temp = 40.0
+curiosity_fast = 0.05
+curiosity_slow = 0.005
+curiosity_novelty = 0.15      # small raw-surprise part (capped)
+boredom_rate = 0.00005
+loneliness_rate = 0.00002
+social_cap = 0.3              # cuddle piles can't beat eating
+rest_fade_per_sec = 0.002     # lying down stops feeling nice quickly
+guilt_decay_per_sec = 0.0000005
+grief_decay_per_sec = 0.000002
+startle_volume_jump = 0.5
+startle_pitch = 0.6
+startle_habituation = 0.1
+
+[drives.weights]              # base volume of each feeling (genes multiply these)
+food = 1.0
+drink = 1.0
+hunger = 1.0
+thirst = 1.0
+pain = 2.0
+cold = 0.5
+exhaustion = 0.5
+rest = 0.3
+curiosity = 0.5
+boredom = 0.2
+social = 0.3
+loneliness = 0.3
+empathy = 0.5
+guilt = 2.0
+grief = 1.0
+pride = 0.5
+imitation = 0.4
+parent_bond = 0.5
+sleep_deprivation = 0.5
+
+[body]
+base_metabolism = 1.0
+heal_per_sec = 0.000002
+aging_start_years = 20.0
+aging_rate_per_sec = 0.00000002
+starve_damage_per_sec = 0.00002
+thirst_damage_per_sec = 0.00004
+temp_damage_per_sec = 0.00002
+min_fat_for_pregnancy = 0.35
+
+[skills]
+practice_gain = 0.02
+decay_per_sec = 0.0000002

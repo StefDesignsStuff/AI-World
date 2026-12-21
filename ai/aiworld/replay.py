@@ -1,0 +1,78 @@
+"""Short-term experience (the current learning window) and the day's memories that get
+replayed during sleep."""
+from __future__ import annotations
+
+import numpy as np
+
+
+class Window:
+    """Collects T ticks for everyone, then hands them to the learner."""
+
+    def __init__(self, T: int, capacity: int, D: int, A: int, M: int):
+        self.T = T
+        self.X = np.zeros((T + 1, capacity, D), np.float32)
+        self.A = np.zeros((T, capacity, A), np.float32)
+        self.R = np.zeros((T, capacity), np.float32)
+        self.reset = np.zeros((T + 1, capacity), np.float32)
+        self.active = np.zeros((T, capacity), np.float32)
+        self.logp = np.zeros((T, capacity), np.float32)
+        self.m0 = np.zeros((capacity, M), np.float32)
+        self.k = 0          # how many actions are stored so far
+
+    def restart(self, memory: np.ndarray):
+        """Last observation becomes the first of the next window."""
+        self.X[0] = self.X[self.T]
+        self.reset[0] = self.reset[self.T]
+        self.reset[1:] = 0.0
+        self.active[:] = 0.0
+        self.R[:] = 0.0
+        self.m0[:] = memory
+        self.k = 0
+
+
+class ReplayBuffer:
+    """Per-agent ring of stored windows ("the day"), replayed while asleep."""
+
+    def __init__(self, K: int, T: int, capacity: int, D: int, A: int, M: int):
+        self.K, self.T = K, T
+        self.X = np.zeros((capacity, K, T + 1, D), np.float16)
+        self.A = np.zeros((capacity, K, T, A), np.float16)
+        self.R = np.zeros((capacity, K, T), np.float32)
+        self.reset = np.zeros((capacity, K, T + 1), np.float32)
+        self.active = np.zeros((capacity, K, T), np.float32)
+        self.logp = np.zeros((capacity, K, T), np.float32)
+        self.m0 = np.zeros((capacity, K, M), np.float32)
+        self.count = np.zeros(capacity, np.int32)
+        self.ptr = np.zeros(capacity, np.int32)
+
+    def clear(self, slot: int):
+        self.count[slot] = 0
+        self.ptr[slot] = 0
+
+    def store(self, w: Window, agents: np.ndarray):
+        for n in np.flatnonzero(agents):
+            p = self.ptr[n]
+            self.X[n, p] = w.X[:, n]
+            self.A[n, p] = w.A[:, n]
+            self.R[n, p] = w.R[:, n]
+            self.reset[n, p] = w.reset[:, n]
+            self.active[n, p] = w.active[:, n]
+            self.logp[n, p] = w.logp[:, n]
+            self.m0[n, p] = w.m0[n]
+            self.ptr[n] = (p + 1) % self.K
+            self.count[n] = min(self.K, self.count[n] + 1)
+
+    def sample(self, agents: np.ndarray, rng: np.random.Generator):
+        """One random stored window per selected agent, batched as [T, N, ...]."""
+        N = self.count.shape[0]
+        ok = agents & (self.count > 0)
+        idx = np.where(ok, (rng.random(N) * np.maximum(self.count, 1)).astype(int), 0)
+        ar = np.arange(N)
+        X = self.X[ar, idx].astype(np.float32).transpose(1, 0, 2)
+        A = self.A[ar, idx].astype(np.float32).transpose(1, 0, 2)
+        R = self.R[ar, idx].T
+        reset = self.reset[ar, idx].T
+        active = self.active[ar, idx].T * ok[None, :]
+        logp = self.logp[ar, idx].T
+        m0 = self.m0[ar, idx]
+        return ok, X, A, R, reset, active, logp, m0
