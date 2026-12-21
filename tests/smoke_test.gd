@@ -12,19 +12,29 @@ func _check(ok: bool, what: String) -> bool:
 
 
 func _run() -> void:
+	# Always test a freshly generated planet, never the saved world file.
+	Tuning.num("world", "seed", 0)
+	Tuning._cfg.set_value("world", "use_saved_world", 0)
 	var main: Node3D = load("res://main.tscn").instantiate()
 	root.add_child(main)
 	while main.planet == null or main.planet.generation_ms == 0:
 		await process_frame
 	var p: Planet = main.planet
-	var s := p.biome_share
+	var s := p.climate_share  # shares before rivers were carved
 	var water := s[Planet.Biome.OCEAN] + s[Planet.Biome.FRESH_WATER]
 	var land := 1.0 - water
 	var mtn := s[Planet.Biome.COLD_FOREST] + s[Planet.Biome.ROCK]
 	print("generated in %d ms, %d props" % [p.generation_ms, p.prop_count])
 	var ok := true
-	ok = _check(absf(water - 0.60) < 0.01, "water %.3f ~ 0.60" % water) and ok
-	ok = _check(absf(s[Planet.Biome.FRESH_WATER] / water - 0.30) < 0.01, "fresh %.3f of water ~ 0.30" % (s[Planet.Biome.FRESH_WATER] / water)) and ok
+	var want_w := Tuning.num("surface", "water_share", 0.45)
+	var want_f := Tuning.num("surface", "fresh_share_of_water", 0.25)
+	ok = _check(absf(water - want_w) < 0.01, "water %.3f ~ %.2f" % [water, want_w]) and ok
+	ok = _check(absf(s[Planet.Biome.FRESH_WATER] / water - want_f) < 0.01, "fresh %.3f of water ~ %.2f" % [s[Planet.Biome.FRESH_WATER] / water, want_f]) and ok
+	ok = _check(p.river_share > 0.003, "rivers carved (%.2f%% of the surface)" % (p.river_share * 100.0)) and ok
+	# Bare rock peaks must stand well above the forested mountain slopes.
+	var h_rock := p.mean_height([Planet.Biome.ROCK])
+	var h_pine := p.mean_height([Planet.Biome.COLD_FOREST])
+	ok = _check(h_rock > h_pine + 30.0, "rock peaks %.0f m above sea vs pine slopes %.0f m" % [h_rock, h_pine]) and ok
 	var want := {
 		"forest": [s[Planet.Biome.FOREST], Tuning.num("surface", "forest_share_of_land", 0.23)],
 		"mountains": [mtn, Tuning.num("surface", "mountain_share_of_land", 0.3)],
@@ -65,6 +75,25 @@ func _run() -> void:
 		var h: float = b.global_position.length() - ground
 		ok = _check(h < 4.0 and h > -1.0 and b.global_position.length() < start_h[i] - 15.0,
 				"boulder %d fell and rests on the ground or seabed (%.2f m above it)" % [i, h]) and ok
+	# Editing: raise the ground at a land spot.
+	var spot := p.surface_point(dirs[2], false)
+	var before := spot.length()
+	p.edit_height(spot, 20.0, 5.0, "raise")
+	await physics_frame
+	await physics_frame
+	var after := p.surface_point(dirs[2], false).length()
+	ok = _check(after > before + 3.0, "raise brush lifted the ground %.1f m" % (after - before)) and ok
+	# Save + load round trip.
+	var props_before := p.prop_count
+	var err := p.save_world("user://smoke_test.world")
+	ok = _check(err == OK, "world saved") and ok
+	var loaded: bool = await p.load_world("user://smoke_test.world")
+	await physics_frame
+	await physics_frame
+	var after_load := p.surface_point(dirs[2], false).length()
+	ok = _check(loaded and p.prop_count == props_before and absf(after_load - after) < 0.01,
+			"world loaded back identical (%d props, height %.2f vs %.2f)" % [p.prop_count, after_load, after]) and ok
+	DirAccess.remove_absolute(ProjectSettings.globalize_path("user://smoke_test.world"))
 	var g := Planet.gravity_at(Vector3(0, Planet.radius, 0))
 	ok = _check(g.is_equal_approx(Vector3(0, -9.81, 0)), "gravity_at surface = %s" % g) and ok
 	print("ALL PASS" if ok else "SOME CHECKS FAILED")

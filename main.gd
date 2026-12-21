@@ -1,7 +1,10 @@
 extends Node3D
-## Step 1: the tiny planet. Builds the world, the camera and the HUD.
+## The planet. Loads the saved world (res://world/planet.world) or, if there is
+## none yet, generates one from the seed. Builds the camera and the HUD.
 ##
-##   R .... new random planet (the HUD shows its seed, copy it into tuning.cfg)
+##   Tab .. edit mode (sculpt, paint biomes, plant, rivers - see world_editor.gd)
+##   Ctrl+S save the world (this is THE planet the agents will live on)
+##   R .... new random planet (not saved until you press Ctrl+S)
 ##   B .... drop a test boulder where you look (checks gravity + ground)
 ##   H .... hide / show the HUD
 ##   F9 ... run the PC benchmark (physics objects + bigger planets)
@@ -15,6 +18,9 @@ var _boulder_shape: Shape3D
 var _boulder_material: StandardMaterial3D
 var _boulder_physics: PhysicsMaterial
 var benchmark: Benchmark
+var editor: WorldEditor
+var _note := ""        # short message shown in the HUD (e.g. "Saved")
+var _note_until := 0
 
 
 func _ready() -> void:
@@ -28,18 +34,44 @@ func _ready() -> void:
 	add_child(camera)
 	camera.make_current()
 	_build_hud()
-	hud.text = "Generating planet..."
+	editor = WorldEditor.new()
+	editor.name = "WorldEditor"
+	add_child(editor)
+	editor.setup(self)
+	hud.text = "Loading planet..."
 	# Let one frame draw so the window isn't frozen black while generating.
 	await get_tree().process_frame
 	await get_tree().process_frame
-	await regenerate(Tuning.integer("world", "seed", 20261221))
+	await load_or_generate()
+
+
+## Loads the saved world if there is one (and tuning.cfg allows it),
+## otherwise generates from the seed in tuning.cfg.
+func load_or_generate(path := Planet.WORLD_PATH) -> void:
+	_clear_boulders()
+	var ok := false
+	if Tuning.integer("world", "use_saved_world", 1) == 1:
+		ok = await planet.load_world(path)
+	if not ok:
+		await planet.generate(Tuning.integer("world", "seed", 20261221))
+	_after_planet_built()
 
 
 func regenerate(p_seed: int) -> void:
-	for b in boulders:
-		b.queue_free()
-	boulders.clear()
+	_clear_boulders()
 	await planet.generate(p_seed)
+	_after_planet_built()
+
+
+func _clear_boulders() -> void:
+	for b in boulders:
+		if is_instance_valid(b):
+			b.queue_free()
+	boulders.clear()
+
+
+func _after_planet_built() -> void:
+	var p_seed := planet.seed_used
 	camera.look_at_dir(Vector3(0.3, 0.5, 0.8), Planet.radius * 2.2)
 	_boulder_mesh = PlanetProps.boulder(p_seed + 7)
 	_boulder_shape = _boulder_mesh.create_convex_shape(true, false)
@@ -88,16 +120,26 @@ func _build_hud() -> void:
 	layer.add_child(hud)
 
 
+func show_note(text: String, seconds := 3.0) -> void:
+	_note = text
+	_note_until = Time.get_ticks_msec() + int(seconds * 1000.0)
+	_update_hud()
+
+
 func _update_hud() -> void:
 	var lines := PackedStringArray()
-	lines.append("AI World - step 1: tiny planet")
+	var source := "saved world file" if planet.from_file else "freshly generated, NOT saved (Ctrl+S)"
+	if planet.from_file and planet.dirty:
+		source = "saved world + unsaved edits (Ctrl+S)"
+	lines.append("AI World planet   [%s]" % source)
 	lines.append("Seed %d   radius %.0f m   (%.1f km around)   built in %.1f s   %d props" % [
 			planet.seed_used, Planet.radius, TAU * Planet.radius / 1000.0,
 			planet.generation_ms / 1000.0, planet.prop_count])
 	var water := planet.biome_share[Planet.Biome.OCEAN] + planet.biome_share[Planet.Biome.FRESH_WATER]
 	var land := 1.0 - water
-	lines.append("Water %.0f%% (fresh %.0f%% of it)   Land %.0f%%" % [
-			water * 100.0, planet.biome_share[Planet.Biome.FRESH_WATER] / maxf(water, 0.001) * 100.0, land * 100.0])
+	lines.append("Water %.0f%% (ocean %.0f%%, lakes + rivers %.0f%%, of which rivers %.1f%%)   Land %.0f%%" % [
+			water * 100.0, planet.biome_share[Planet.Biome.OCEAN] * 100.0,
+			planet.biome_share[Planet.Biome.FRESH_WATER] * 100.0, planet.river_share * 100.0, land * 100.0])
 	var sh := planet.biome_share
 	var mtn := sh[Planet.Biome.COLD_FOREST] + sh[Planet.Biome.ROCK]
 	lines.append("Land: mountains %.0f%% (rock %.0f%% of them)  forest %.0f%%  grass %.0f%%  jungle %.0f%%  desert %.0f%%  poles %.0f%%" % [
@@ -107,7 +149,13 @@ func _update_hud() -> void:
 			sh[Planet.Biome.ICE] / land * 100.0])
 	lines.append("")
 	lines.append("Wheel zoom | Left drag move | Right drag turn+tilt | WASD move (Shift fast) | Q/E turn")
-	lines.append("R new random planet | B drop test boulder | H hide this text | F9 PC benchmark")
+	lines.append("Tab edit mode | Ctrl+S save world | R new random planet | B boulder | H hide | F9 benchmark")
+	if editor and editor.active:
+		lines.append("")
+		lines.append_array(editor.help_lines())
+	if _note != "" and Time.get_ticks_msec() < _note_until:
+		lines.append("")
+		lines.append(">> " + _note)
 	hud.text = "\n".join(lines)
 
 
@@ -115,8 +163,13 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
 		match event.physical_keycode:
 			KEY_R:
-				if not planet.building and not _benchmark_busy():
+				if not planet.building and not _benchmark_busy() and not event.ctrl_pressed:
 					await regenerate(randi())
+					show_note("New random planet. Press Ctrl+S to keep it (replaces the saved one).", 6.0)
+			KEY_S:
+				if event.ctrl_pressed and not planet.building:
+					var err := planet.save_world()
+					show_note("Saved to %s" % Planet.WORLD_PATH if err == OK else "Could not save (error %d)" % err, 4.0)
 			KEY_B:
 				drop_boulder()
 			KEY_H:
@@ -146,6 +199,9 @@ func _process(_delta: float) -> void:
 	if planet and planet.building:
 		hud.visible = true
 		hud.text = "Building planet (seed %d)\n%s" % [planet.seed_used, planet.progress_text]
+	elif _note != "" and Time.get_ticks_msec() >= _note_until:
+		_note = ""
+		_update_hud()
 
 
 ## Drops a lumpy boulder 25 m above the ground point the camera looks at.
