@@ -275,7 +275,6 @@ func _hold_object(delta: float) -> void:
 		release()
 		return
 	var r := grab_world - o.global_position
-	var v_point := o.linear_velocity + o.angular_velocity.cross(r)
 	# Things tied/glued to what we hold count too (holding an axe = stick + head).
 	var bundle := FrictionLock.bundle_of(o)
 	var m := 0.0
@@ -285,15 +284,24 @@ func _hold_object(delta: float) -> void:
 		if b != o:
 			extra_i += b.mass * b.global_position.distance_squared_to(o.global_position)
 	# Spring scales with mass so light and heavy things feel the same until strength caps it.
-	var f := (global_position - grab_world) * k * m - (v_point - linear_velocity) * c * m
+	# The spring pulls at the grip point, but the damping acts on the centre of
+	# mass. Damping at the grip point too made a stick held by its end wobble
+	# faster and faster (the lever arm turns the damping into a kick every step)
+	# until it spun at the engine's speed cap and flung any rope off it.
+	var f_spring := (global_position - grab_world) * k * m
+	var v_point := o.linear_velocity + o.angular_velocity.cross(r)
+	var f_damp := -(v_point - linear_velocity) * c * m
 	for b in bundle:
-		f -= SandboxPhysics.gravity_at(b.global_position) * b.mass
-	f += _press
+		f_damp -= SandboxPhysics.gravity_at(b.global_position) * b.mass
+	f_damp += _press
 	_press = Vector3.ZERO
-	if f.length() > strength:
-		f = f.normalized() * strength
+	var total := (f_spring + f_damp).length()
+	if total > strength:
+		f_spring *= strength / total
+		f_damp *= strength / total
 	o.sleeping = false
-	o.apply_force(f, r)
+	o.apply_force(f_spring, r)
+	o.apply_central_force(f_damp)
 	# Keep the grip orientation.
 	var target_basis := global_transform.basis * _rel_basis
 	var q := (target_basis * o.global_transform.basis.inverse()).get_rotation_quaternion()

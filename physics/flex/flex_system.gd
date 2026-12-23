@@ -80,6 +80,7 @@ func step(dt: float, space: PhysicsDirectSpaceState3D) -> void:
 			for fb in active:
 				fb.solve_constraints(h)
 				fb.collide_objects(candidates[fb], h, last and last_sub)
+				fb.collide_segments(candidates[fb])
 			if not flex_contact.is_empty() and (it % 3 == 0 or last):
 				_solve_flex_contacts(flex_contact)
 		if last_sub:

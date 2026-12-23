@@ -44,7 +44,7 @@ func _run() -> void:
 	main.leave_body()   # stop the keyboard from writing controls; the test drives the body
 	b = main.body
 	await secs(2.0)
-	for t in ["stand", "walk", "grab", "eat", "fire", "knot", "swim"]:
+	for t in ["stand", "walk", "tree", "grab", "eat", "fire", "knot", "swim"]:
 		if only == "" or only == t:
 			await call("test_" + t)
 			b.controls.reset()
@@ -83,6 +83,38 @@ func test_walk() -> void:
 	check(b.global_position.length() - r0 > 0.3, "jumped (%.2f m up)" % (b.global_position.length() - r0))
 	await secs(1.5)
 	check(b.is_on_floor(), "landed again")
+
+
+## Walk straight at a tree: the trunk stops you.
+func test_tree() -> void:
+	var pl: Planet = main.planet
+	var best := -1
+	var best_d := INF
+	for i in pl._prop_type.size():
+		var t := int(pl._prop_type[i])
+		if t > 2:
+			continue   # trees only (tree, pine, jungle)
+		var d := pl._prop_position(i).distance_to(b.global_position)
+		if d < best_d:
+			best_d = d
+			best = i
+	check(best >= 0, "found a tree (%.0f m away)" % best_d)
+	var trunk := pl._prop_position(best)
+	var info: Dictionary = pl._collider_for(int(pl._prop_type[best]))
+	print("      trunk radius %.2f m, collision height %.1f m" % [info["r"], info["h"]])
+	var up := Planet.up_at(trunk)
+	var side := up.cross(Vector3.RIGHT if absf(up.x) < 0.9 else Vector3.FORWARD).normalized()
+	var start: Vector3 = pl.surface_point((trunk + side * 3.0).normalized(), false)
+	b.place_at(start, trunk - start)
+	await secs(0.5)
+	b.controls.move = Vector2(0, 1)
+	await secs(3.0)
+	b.controls.move = Vector2.ZERO
+	var rel := b.global_position - trunk
+	var flat := (rel - up * rel.dot(up)).length()
+	check(flat > info["r"] + 0.15, "walking into a tree stops at the trunk (%.2f m from its centre)" % flat)
+	main.move_body_to_new_spot()
+	await secs(1.0)
 
 
 ## Kneel, reach to a stick on the ground, grab it, carry it, throw it.
@@ -208,7 +240,6 @@ func test_knot() -> void:
 	b.controls.grab[1] = true
 	await frames(2)
 	check(b.right.held_object == stick, "holding a green stick")
-	await secs(0.5)
 	var a: Vector3 = b.left.global_position
 	var vine := FlexBody.create("vine", a, a - up * 1.4, 0.012, 80)
 	main.physics_world.add_child(vine)
@@ -236,11 +267,7 @@ func test_knot() -> void:
 	b.controls.drop[0] = true
 	await secs(1.5)
 	print("      knot after %.1f s of winding: %d locks" % [t, vine.locks.size()])
-	# KNOWN ISSUE (not counted as a failure yet): the hand pulls the rope end with a
-	# hard pin, which drags rope bits straight through a thin stick, so wraps made
-	# by hand don't build up. The physics test test_wrap_lock_holds_bundle shows
-	# the knot itself works when the wrap is in place.
-	print(("PASS  " if vine.locks.size() > 0 else "WARN  ") + "winding a vine by hand made a friction knot (known issue, see comment)")
+	check(vine.locks.size() > 0, "winding a vine by hand made a friction knot, and it stays after letting go")
 	b.controls.drop[1] = true
 
 

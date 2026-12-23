@@ -36,6 +36,7 @@ var _k_angle := 0.0
 
 func _ready() -> void:
 	SandboxPhysics.reset_registries()
+	SandboxPhysics.use_flat_gravity(get_world_3d())
 	_build_environment()
 	world = PhysicsSandboxWorld.new()
 	add_child(world)

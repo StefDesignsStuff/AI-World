@@ -47,8 +47,10 @@ Things to try:
 - **Throwing:** pick up a stone, hold E for a second, let go.
 - **Eat:** grab a berry, press T. The HUD counts the kcal.
 - **Swim:** walk into a lake or the sea, you float with your head out.
-- **Rope:** hold the green stick in the right hand, grab a vine end with the left hand, hold K.
-  Honest status: this does **not** make a knot yet (see "Known gaps").
+- **Rope:** hold the green stick in the right hand (in front of your chest), grab a vine end
+  with the left hand, hold **K** for a few seconds. The log says "KNOT!" when the wrap
+  locks by friction; it stays tied when you let go.
+- **Trees are solid:** walk into one. Bushes are not (you push through them).
 
 ## Overview camera controls (Enter leaves the body)
 
@@ -155,11 +157,8 @@ tests/smoke_test.gd        automatic check (see below)
 
 ## Known gaps (step 2)
 
-- **Tying by hand doesn't lock yet.** The hand pulls the vine end with a hard grip, and that
-  drags rope bits straight through a thin stick, so the wrap never builds up. Knots themselves
-  work (see `physics/test/physics_tests.gd`); the fix is a softer grip pin plus
-  segment-vs-stick collision in the rope solver.
-- No collision with trees and props yet (you walk through them).
+- Tying a stone *onto* a stick by hand (two things in one wrap) is untested: both hands are
+  busy, so the stone has to lie on the stick on the ground while you wind.
 - Rubbing (R) and winding (K) are helper paths for the mouse. The agent action list in
   `ai/aiworld/interface.py` still needs hand-position actions so brains can move each hand.
 - No drinking yet (needs fresh vs salt water lookup), no hunger/thirst on the body yet
