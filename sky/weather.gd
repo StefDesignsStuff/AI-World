@@ -118,9 +118,12 @@ static func _t(key: String, default: float) -> float:
 
 
 func _enter_tree() -> void:
+	if not on:
+		return   # switched off: everyone gets calm, dry and clear
 	now = self
 	SandboxPhysics.wetness_provider = _wetness_for_things
 	SandboxPhysics.wind_provider = Weather.wind_at
+	_tell_climate(Weather.wind_at, Weather.rain_at, Weather.sun_at)
 
 
 func _exit_tree() -> void:
@@ -128,6 +131,16 @@ func _exit_tree() -> void:
 		now = null
 		SandboxPhysics.wetness_provider = Callable()
 		SandboxPhysics.wind_provider = Callable()
+		_tell_climate(Callable(), Callable(), Callable())
+
+
+## The air temperature (sky/climate.gd) and the bodies' cold and wet use these.
+static func _tell_climate(wind: Callable, rain: Callable, sun: Callable) -> void:
+	if ResourceLoader.exists("res://sky/climate.gd"):
+		var c: Object = load("res://sky/climate.gd")
+		c.set("wind_provider", wind)
+		c.set("rain_provider", rain)
+		c.set("sun_provider", sun)
 
 
 # ================================================================ asking
@@ -185,7 +198,7 @@ static func clear_share_at(pos: Vector3) -> float:
 
 ## Starlight reaching the ground: 0 at night, 1 on a clear day.
 static func sun_at(pos: Vector3) -> float:
-	return smoothstep(-0.08, 0.35, SkySystem.star_now.dot(Planet.up_at(pos))) * clear_share_at(pos)
+	return clampf(SkySystem.star_now.dot(Planet.up_at(pos)) * 1.5, 0.0, 1.0) * clear_share_at(pos)
 
 
 ## How much higher (+) or lower (-) than normal a river is here (m). `level` = the

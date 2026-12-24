@@ -4,12 +4,14 @@ extends SceneTree
 ## The world waits while the brain thinks. Python side: ai/aiworld/godot_link.py.
 ## Run:  godot --headless --fixed-fps 60 --script res://tools/brain_link_server.gd
 ## Options after `--`:  --port=8765 --spot=0 (which landing spot) --bare (no starter pile)
+##   --no-plants (no grabbable branches and vines: much faster in forests)
 
 const TICK := 0.5
 
 var main: Node3D
 var spot := 0
 var port := 8765
+var plants := true
 
 
 func _initialize() -> void:
@@ -18,6 +20,8 @@ func _initialize() -> void:
 			port = int(a.substr(7))
 		elif a.begins_with("--spot="):
 			spot = int(a.substr(7))
+		elif a == "--no-plants":
+			plants = false
 		elif a == "--bare":
 			Tuning._load()
 			Tuning._cfg.set_value("player", "starter_items", 0)
@@ -27,6 +31,7 @@ func _initialize() -> void:
 func _run() -> void:
 	main = load("res://main.tscn").instantiate()
 	root.add_child(main)
+	main.physics_world.spawn_plants = plants
 	while main.body == null or main.planet.building:
 		await process_frame
 	main.leave_body()   # the keyboard stops writing controls
@@ -36,6 +41,7 @@ func _run() -> void:
 		main.move_body_to_new_spot()
 	var body: AgentBody = main.body
 	var senses := AgentSenses.new(body, main.planet)
+	senses.berries = main.berries
 	var link := BrainLink.new(body, senses)
 	var server := TCPServer.new()
 	if server.listen(port, "127.0.0.1") != OK:

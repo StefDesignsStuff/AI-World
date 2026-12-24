@@ -6,7 +6,7 @@ extends RefCounted
 
 const KINDS := [
 	"stick", "green_stick", "log", "stone", "flint", "grass_bundle",
-	"leaf", "resin", "mud", "bone", "vine", "sapling", "board", "berry",
+	"leaf", "resin", "mud", "bone", "vine", "sapling", "board", "berry", "berry_bunch",
 	"branch",
 ]
 
@@ -43,6 +43,11 @@ static func make(kind: String, at: Vector3 = Vector3.ZERO, up: Vector3 = Vector3
 			return SandboxObject.create("wood_dry", SandboxObject.Shape.BOX, Vector3(0.6, 0.04, 0.15))
 		"berry":
 			return SandboxObject.create("berry", SandboxObject.Shape.SPHERE, Vector3.ONE * 0.025)
+		"berry_bunch":
+			# Like a bunch of grapes: ~0.4 kg, ~200 kcal, eaten in bites.
+			var bunch := SandboxObject.create("berry", SandboxObject.Shape.SPHERE, Vector3.ONE * 0.09)
+			bunch.set_look(PlanetProps.berry_bunch())
+			return bunch
 		"vine":
 			var side := up.cross(Vector3.FORWARD if absf(up.dot(Vector3.FORWARD)) < 0.9 else Vector3.RIGHT).normalized()
 			return FlexBody.create("vine", at - side * 0.9, at + side * 0.9, 0.012, 50)

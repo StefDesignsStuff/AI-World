@@ -46,6 +46,10 @@ func _run() -> void:
 	w.planet = planet
 	root.add_child(w)
 	w.set_process(false)
+	if ResourceLoader.exists("res://sky/climate.gd"):
+		var c: Object = load("res://sky/climate.gd")
+		_check((c.get("wind_provider") as Callable).is_valid() and (c.get("sun_provider") as Callable).is_valid(),
+				"the climate hears about wind and sun")
 	_go(10.0)
 	var t0 := Time.get_ticks_usec()
 	w.fit_planet(1234)

@@ -12,13 +12,15 @@ import numpy as np
 from . import tuning as tuning_mod
 from .body import Bodies
 from .brain import BrainBatch
-from .drives import Drives
+from .drives import COLLAPSE, Drives
 from .genome import SEX_X, SEX_Y, Genome, GenomeSpec, fertility_between, genetic_distance
 from .interface import (ACTION_DIM, MAX_RAYS, RAY_DIM, SENSOR_DIM, VISION_SLICE, ActionFrame,
                         SensorFrame, WorldEvents, action_index)
 from .replay import ReplayBuffer, Window
 from .species import SEED_SPECIES, starter_instincts
 from .traits import Phenotypes
+
+STIR = 0.3   # a possessed sleeper wakes when told to do anything stronger than this
 
 
 class Population:
@@ -132,7 +134,8 @@ class Population:
     def tick(self, sensors: SensorFrame | np.ndarray, events: WorldEvents | None = None,
              time_of_day: float | None = None, forced_actions: dict[int, np.ndarray] | None = None):
         """Advance one brain tick. `forced_actions` = possession: those slots do what Stef
-        does, and the agent remembers it as its own choice and learns from it."""
+        does, and the agent remembers it as its own choice and learns from it. It still gets
+        tired and falls asleep; moving wakes it up again."""
         t = self.t
         dt = t.time.tick_seconds
         ev = events or WorldEvents()
@@ -164,11 +167,20 @@ class Population:
             for s, k, amt in np.asarray(ev.practice, np.float32).reshape(-1, 3):
                 self.body.practice(int(s), int(k), float(amt))
         # ---------------- reflexes and sleep
+        forced = np.zeros((self.capacity, self.A), np.float32)
+        possessed = np.zeros(self.capacity, bool)
+        for slot, act in (forced_actions or {}).items():
+            if alive[slot]:
+                forced[slot] = np.asarray(act, np.float32)
+                possessed[slot] = True
         startled = self.drives.startle(x, self.ph, alive)
         self.drives.settle_startle(dt, self.body.pain)
         prev_actions = self.window.A[self.window.k - 1] if self.window.k > 0 else np.zeros((self.capacity, self.A), np.float32)
         want_sleep = prev_actions[:, action_index("sleep")] > 0.5
         sleepy = self.drives.update_sleep(dt, time_of_day, self.ph, alive, want_sleep, startled, self.body.pain)
+        # a sleeper who is moved by whoever possesses it wakes up
+        stir = np.abs(np.delete(forced, action_index("sleep"), axis=1)).max(axis=1) > STIR
+        self.drives.wake(possessed & stir & (sleepy < COLLAPSE))
         # ---------------- mating (both want it, close, opposite sexes, adults)
         matings = self._mating(prev_actions, pairs, alive)
         # ---------------- curiosity: how wrong was last tick's guess of these senses?
@@ -196,21 +208,10 @@ class Population:
             w.restart(self.brain.memory)
         # ---------------- act
         lr_scale, noise = self.drives.deprivation_effects()
-        actions, info = self.brain.act(x, self.rng, noise_scale=noise)
         awake = self.alive & ~self.drives.asleep
-        if forced_actions:
-            for slot, act in forced_actions.items():
-                if self.alive[slot]:
-                    actions[slot] = np.asarray(act, np.float32)
-                    awake[slot] = True
-                    self.drives.asleep[slot] = False
-            # possessed moves count as the agent's own choice: same log-prob as the policy
-            mu = info["mu"]
-            std = np.exp(np.clip(self.brain.view("logstd"), self.brain.min_log_std, self.brain.max_log_std))
-            for slot in forced_actions:
-                d_ = (actions[slot] - mu[slot]) / std[slot]
-                info["logp"][slot] = -0.5 * (d_**2 + 2 * np.log(std[slot]) + np.log(2 * np.pi)).sum()
-        actions[~awake] = 0.0
+        # Possessed moves count as the agent's own choice; sleepers lie still.
+        actions, info = self.brain.act(x, self.rng, noise_scale=noise,
+                                       override=forced * awake[:, None], override_mask=possessed | ~awake)
         self.brain.memory[~self.alive] = 0.0
         # startle overrides whatever the brain wanted: flinch and jump away
         st = startled > 0

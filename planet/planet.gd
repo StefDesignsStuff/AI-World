@@ -2232,6 +2232,75 @@ func is_in_desert(pos: Vector3) -> bool:
 	return pos.normalized().angle_to(_desert_centre) < deg_to_rad(Tuning.num("desert", "continent_radius_deg", 21.0))
 
 
+## The face under a direction. Children of face i are 4i..4i+3 (see icosphere), so
+## this walks down from the 20 big ones. `hint` = the face from last time (quick).
+func face_at(dir: Vector3, hint := -1) -> int:
+	if _faces.is_empty():
+		return -1
+	if hint >= 0 and hint * 3 + 2 < _faces.size():
+		var ha := _verts[_faces[hint * 3]]
+		var hb := _verts[_faces[hint * 3 + 1]]
+		var hc := _verts[_faces[hint * 3 + 2]]
+		var turn := signf(ha.cross(hb).dot(hc))
+		if ha.cross(hb).dot(dir) * turn >= 0.0 and hb.cross(hc).dot(dir) * turn >= 0.0 and hc.cross(ha).dot(dir) * turn >= 0.0:
+			return hint
+	if _base.is_empty():
+		_base = icosphere(0)
+	var v: PackedVector3Array = _base[0]
+	var f: PackedInt32Array = _base[1]
+	var fi := 0
+	var best := -INF
+	for i in 20:
+		var d := (v[f[i * 3]] + v[f[i * 3 + 1]] + v[f[i * 3 + 2]]).dot(dir)
+		if d > best:
+			best = d
+			fi = i
+	var a := v[f[fi * 3]]
+	var b := v[f[fi * 3 + 1]]
+	var c := v[f[fi * 3 + 2]]
+	var n := _faces.size() / 60
+	while n > 1:
+		n /= 4
+		var ab := ((a + b) * 0.5).normalized()
+		var bc := ((b + c) * 0.5).normalized()
+		var ca := ((c + a) * 0.5).normalized()
+		fi *= 4
+		if _same_side(ab, ca, a, dir):
+			b = ab; c = ca
+		elif _same_side(bc, ab, b, dir):
+			fi += 1; a = b; b = bc; c = ab
+		elif _same_side(ca, bc, c, dir):
+			fi += 2; a = c; b = ca; c = bc
+		else:
+			fi += 3; a = ab; b = bc; c = ca
+	return fi
+
+
+var _base := []
+
+
+static func _same_side(p: Vector3, q: Vector3, corner: Vector3, dir: Vector3) -> bool:
+	var n := p.cross(q)
+	return n.dot(corner) * n.dot(dir) > 0.0
+
+
+## Water at a place: {"depth": how far the surface is above pos (m, negative = below),
+## "fresh": can you drink it, "face": pass back as `hint`}. Sea (with tide), lakes and
+## rivers alike. No water there = depth -INF.
+func water_at(pos: Vector3, hint := -1) -> Dictionary:
+	var fi := face_at(pos.normalized(), hint)
+	if fi < 0:
+		return {"depth": -INF, "fresh": false, "face": -1}
+	var level := _face_wlevel[fi]
+	if level == NO_WATER and _tide_reach[fi] == 0:
+		return {"depth": -INF, "fresh": false, "face": fi}
+	if level <= 0.0:
+		level = SkySystem.tide_at(pos)
+	else:
+		level += Weather.river_rise_at(pos, level)   # rain
+	return {"depth": radius + level - pos.length(), "fresh": _face_wkind[fi] == 2, "face": fi}
+
+
 ## The ground point right under a direction (found with a ray, so it matches
 ## the mesh). With on_water, points under the sea are lifted to the water surface.
 func surface_point(dir: Vector3, on_water := true) -> Vector3:
