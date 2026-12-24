@@ -85,6 +85,7 @@ func _radiate_flames(active: Array) -> void:
 	var radius: float = SandboxPhysics.t("heat", "flame_radiation_radius", 1.2)
 	var power: float = SandboxPhysics.t("heat", "flame_radiation_power", 900.0)
 	var surface_frac: float = SandboxPhysics.t("heat", "flame_surface_fraction", 0.1)
+	var in_flame: float = SandboxPhysics.t("heat", "in_flame_power", 2000.0)
 	var cap_h: float = SandboxPhysics.t("heat", "hotspot_heat_capacity", 0.4)
 	var burners: Array = []
 	for pair in active:
@@ -118,6 +119,11 @@ func _radiate_flames(active: Array) -> void:
 							continue
 						var falloff := pow(1.0 - d / reach, 2.0)
 						var energy: float = power * flame_size * falloff * op[1]
+						# Right in the flames (within a hand's breadth of the burning
+						# thing) it heats through, touching or not: a pot nestled
+						# among burning sticks, meat on the embers.
+						if d < b.max_dimension() * 0.5 + o.max_dimension() * 0.5 + 0.05:
+							energy += in_flame * flame_size * op[1] * 0.5
 						o.temperature += energy / o.heat_capacity()
 						# A little goes into the surface so small tinder lights first.
 						o.hotspot_temp += energy * surface_frac / cap_h

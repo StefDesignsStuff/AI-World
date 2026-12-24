@@ -277,7 +277,7 @@
       "food_kcal_per_kg": 1500.0, "germs": 1.0,
       "changes": {
         "cook": {"above": 55.0, "per": 45.0, "dose": 30.0, "kcal_bonus": 0.3},
-        "char": {"to": "charcoal", "above": 150.0, "per": 50.0, "dose": 25.0}
+        "char": {"to": "charcoal", "above": 150.0, "per": 50.0, "dose": 40.0}
       }
     },
     "charcoal": {

@@ -12,7 +12,7 @@ extends RefCounted
 ##                 seconds x (temperature - above) / per it must collect
 ##   "cook":      {"above": 55, "per": 45, "dose": 30, "kcal_bonus": 0.3}
 ##                 same dose idea; done = germs gone, more energy
-##   "char":      {"to": "charcoal", "above": 150, "per": 50, "dose": 25}
+##   "char":      {"to": "charcoal", "above": 150, "per": 50, "dose": 40}
 ##                 cooked too long once the water is gone
 
 
