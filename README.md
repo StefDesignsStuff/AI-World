@@ -147,8 +147,22 @@ Modelled on Hestia, the "superhabitable" planet from Kurzgesagt's video (our own
   islands 8%, fungi forests on flat high plateaus 8%, cool ice-free poles 7%
   (temperate forest + tundra), and ONE big flat desert (4%) in the middle of one
   continent.
-- **Mountains come in long ranges**, never lone lumps.
-- **Heat ladder:** every land type has a heat value (tundra 0, mountains 1, forest and
+- **Mountains come in long ranges**, never lone lumps, and climb in stages like the
+  Alps: rolling foothills, then forested slopes cut by ridges and valleys, then alpine
+  meadows above the treeline, then bare rock, scree and snow on top. Loose rock slides
+  until no slope is steeper than about 38°, so there are no summit-to-base walls; a few
+  spots keep real cliffs.
+- **Realistic forests:** the rainforest has layers like the Amazon (giant trees with
+  buttress roots and hanging lianas above the canopy, smaller trees, big ferns, fallen
+  logs). Cold forests are taiga (narrow dark spruce, patches of pale birch, moss).
+  Tundra is Iceland-style: treeless rolling moss and grass with rocks.
+- **One volcano** in the rainforest, far from the desert and the great range: a cone
+  with a crater, rich dark soil around it where plants grow thicker, and patches of
+  sharp black obsidian on its slopes. No eruptions (yet).
+- **Small ground plants** (grass tufts, flowers, pebbles, small ferns, moss) only grow
+  in around the camera and the agents (`[detail]` in `tuning.cfg`). They aren't saved
+  and aren't solid.
+- **Heat ladder:** every land type has a heat value (tundra 0, mountains and alpine meadow 1, forest and
   fungi 2, coast and rainforest 3, cactus and desert 4). Neighbours may differ by at
   most 2, so a desert never sits next to mountains.
 - **Every island looks a bit different:** its plants get their own colour, size and lean.
@@ -157,7 +171,15 @@ Modelled on Hestia, the "superhabitable" planet from Kurzgesagt's video (our own
 - Size: 1560 m radius (9.8 km around) for now. The 150 km planet needs terrain that
   loads in pieces near you and the agents; that's the next step.
 
-Older saved worlds (`world/planet.world` from before Hestia) are not loaded: the game
+Realism pass, before and after (same spots, same seed):
+
+![Great range](docs/realism_range.jpg)
+![Mountain slope](docs/realism_slope.jpg)
+![Taiga](docs/realism_taiga.jpg)
+![Tundra](docs/realism_tundra.jpg)
+![Volcano](docs/realism_volcano.jpg)
+
+Older saved worlds (`world/planet.world` from an older generator) are not loaded: the game
 makes a new planet and tells you. Press Ctrl+S to save the new one.
 
 ## PC benchmark (F9)

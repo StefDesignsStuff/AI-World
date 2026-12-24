@@ -13,6 +13,12 @@ Drop a model here and it replaces the built-in (code-made) one. No code changes.
 | `fungus.glb` / `fungus_far.glb` | giant fungus (fungi plateaus); pale colours, the game tints them |
 | `coral.glb` | coral clump (shallow sea); light colours, the game tints them |
 | `kelp.glb` | kelp, about 4 m tall (scaled to the water depth) |
+| `emergent.glb` | rainforest giant, about 19 m, wide flat crown, buttress roots |
+| `fern.glb` | big rainforest fern, about 1 m |
+| `log.glb` | fallen log, 4 m long, lying along X |
+| `spruce.glb` | taiga spruce, about 9.5 m, narrow and dark |
+| `birch.glb` | birch, about 7.5 m, pale trunk (not darkened by the Hestia tint) |
+| `moss.glb` | moss hummock, about 1.8 m wide, 0.35 m high |
 
 The `_far` versions are drawn beyond 300 m. Keep them very simple (under ~50 triangles),
 because there are tens of thousands of them. If you only make the near one, the built-in
