@@ -365,22 +365,24 @@ func test_dry_stick_snaps() -> void:
 func test_sapling_springs_back() -> void:
 	var sap: FlexBody = ObjectFactory.make("sapling", Vector3.ZERO)
 	_root.add_child(sap)
-	var snapped := [false]
-	sap.torn.connect(func(_a, _b): snapped[0] = true)
 	await seconds(0.5)
 	var tip := sap.count() - 1
 	var rest_tip: Vector3 = sap.pos[tip]
 	var h := make_hand(rest_tip)
 	h.grab_flex(sap, tip)
 	for i in 90:
-		# Down as well as sideways: wood does not stretch, so the tip has to
-		# swing on an arc round the root.
-		h.global_position = rest_tip + Vector3(0.8 * i / 90.0, -0.5 * i / 90.0, 0)
+		# Down as well as sideways: wood does not stretch, so the tip moves on
+		# the curve a bent 1.6 m stick really makes (0.8 m over, ~0.3 m down;
+		# pulling it lower than that curls it until it kinks and snaps).
+		h.global_position = rest_tip + Vector3(0.8 * i / 90.0, -0.3 * pow(i / 90.0, 2.0), 0)
 		await physics_frame
+	var whole := sap.count() - 1 == tip
+	check(whole, "green sapling bends without snapping")
+	if not whole:
+		return
 	var bent: Vector3 = sap.pos[tip]
 	h.release()
 	await seconds(2.0)
-	check(not snapped[0], "green sapling bends without snapping")
 	check(bent.x > 0.5, "it really bent (tip moved %.2f m)" % bent.x)
 	check(absf(sap.pos[tip].x) < 0.25, "it springs back when let go (tip x=%.2f)" % sap.pos[tip].x)
 

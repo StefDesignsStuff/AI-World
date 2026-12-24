@@ -765,7 +765,14 @@ func lift_clear(up: Vector3 = Vector3.UP, max_lift: float = 1.5) -> void:
 		return
 	var space := get_world_3d().direct_space_state
 	var q := PhysicsShapeQueryParameters3D.new()
-	q.shape = (get_child(0) as CollisionShape3D).shape
+	var cs: CollisionShape3D = null
+	for c in get_children():
+		if c is CollisionShape3D and not c.is_queued_for_deletion():
+			cs = c
+			break
+	if cs == null:
+		return
+	q.shape = cs.shape
 	q.exclude = [get_rid()]
 	q.collision_mask = collision_mask
 	q.margin = 0.0
