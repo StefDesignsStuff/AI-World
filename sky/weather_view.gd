@@ -266,14 +266,17 @@ func _show_bolt(at: Vector3, _tree: bool) -> void:
 		var t := float(i) / n
 		var wild := 22.0 * sin(PI * t)
 		pts.append(top.lerp(at, t) + (side * randf_range(-1, 1) + fwd * randf_range(-1, 1)) * wild * 0.6)
-	_bolt_piece(im, pts, 0.7, side, fwd)
+	# Far bolts are drawn thicker, or they would be thinner than a pixel.
+	var cam := get_viewport().get_camera_3d()
+	var wide := maxf(0.7, (cam.global_position.distance_to(at) if cam else 0.0) * 0.005)
+	_bolt_piece(im, pts, wide, side, fwd)
 	for _k in 4:   # side branches that end in the air
 		var from := randi_range(3, n - 6)
 		var br := PackedVector3Array([pts[from]])
 		var dir := (side * randf_range(-1, 1) + fwd * randf_range(-1, 1) - up * 0.8).normalized()
 		for j in 6:
 			br.append(br[-1] + dir * 11.0 + (side * randf_range(-1, 1) + fwd * randf_range(-1, 1)) * 5.0)
-		_bolt_piece(im, br, 0.3, side, fwd)
+		_bolt_piece(im, br, wide * 0.45, side, fwd)
 	im.surface_end()
 	_bolt.mesh = im
 	_bolt.visible = true
@@ -291,7 +294,7 @@ func _bolt_piece(im: ImmediateMesh, pts: PackedVector3Array, width: float, side:
 func _fade_flash(delta: float) -> void:
 	if _flash <= 0.0:
 		return
-	_flash = maxf(0.0, _flash - delta * 2.2)
+	_flash = maxf(0.0, _flash - minf(delta, 0.05) * 2.2)   # seen even at a low frame rate
 	# It flickers: real lightning strikes a few times along the same path.
 	var flicker := _flash * (0.6 + 0.4 * signf(sin(_flash * 40.0)))
 	_flash_light.visible = _flash > 0.0
