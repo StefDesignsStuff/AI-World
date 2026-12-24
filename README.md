@@ -89,6 +89,28 @@ Test: `godot --headless --script res://tests/sky_test.gd`
 
 ![Moonrise at night](docs/moons.jpg)
 
+## Editing the world
+
+There is ONE planet. First run generates it from the seed; press **Ctrl+S** to save it to
+`world/planet.world`. From then on the game loads that file, and you shape it by hand.
+Commit the file to git so every change can be undone.
+
+Press **Tab** for edit mode. Hold left mouse to use the tool (a yellow ring shows the brush):
+
+| Key | Tool |
+|---|---|
+| 1 / 2 | Raise / lower ground |
+| 3 | Flatten (to the height under the brush centre) |
+| 4 | Smooth |
+| 5 | Paint biome (C cycles which one) |
+| 6 / 7 | Plant / remove trees, bushes and rocks |
+| 8 | River: click a high spot, it flows downhill to the sea or a lake |
+| [ / ] | Brush smaller / bigger |
+| - / = | Weaker / stronger |
+
+The top-left text says if the world is saved, unsaved, or has unsaved edits.
+To start over from the seed, delete `world/planet.world` (or set `use_saved_world=0`).
+
 ## The weather
 
 Wind, clouds, rain, wet ground, rivers that rise and fall, fog and thunderstorms
@@ -118,28 +140,6 @@ Tests: `godot --headless --script res://tests/weather_test.gd` and
 ![Thunderstorm](docs/storm.jpg)
 ![Total eclipse](docs/eclipse.jpg)
 ![Fungi glowing at night](docs/glow.jpg)
-
-## Editing the world
-
-There is ONE planet. First run generates it from the seed; press **Ctrl+S** to save it to
-`world/planet.world`. From then on the game loads that file, and you shape it by hand.
-Commit the file to git so every change can be undone.
-
-Press **Tab** for edit mode. Hold left mouse to use the tool (a yellow ring shows the brush):
-
-| Key | Tool |
-|---|---|
-| 1 / 2 | Raise / lower ground |
-| 3 | Flatten (to the height under the brush centre) |
-| 4 | Smooth |
-| 5 | Paint biome (C cycles which one) |
-| 6 / 7 | Plant / remove trees, bushes and rocks |
-| 8 | River: click a high spot, it flows downhill to the sea or a lake |
-| [ / ] | Brush smaller / bigger |
-| - / = | Weaker / stronger |
-
-The top-left text says if the world is saved, unsaved, or has unsaved edits.
-To start over from the seed, delete `world/planet.world` (or set `use_saved_world=0`).
 
 ## Your own Blender models
 
