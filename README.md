@@ -171,6 +171,14 @@ Modelled on Hestia, the "superhabitable" planet from Kurzgesagt's video (our own
 - Size: 1560 m radius (9.8 km around) for now. The 150 km planet needs terrain that
   loads in pieces near you and the agents; that's the next step.
 
+Realism pass, before and after (same spots, same seed):
+
+![Great range](docs/realism_range.jpg)
+![Mountain slope](docs/realism_slope.jpg)
+![Taiga](docs/realism_taiga.jpg)
+![Tundra](docs/realism_tundra.jpg)
+![Volcano](docs/realism_volcano.jpg)
+
 Older saved worlds (`world/planet.world` from an older generator) are not loaded: the game
 makes a new planet and tells you. Press Ctrl+S to save the new one.
 

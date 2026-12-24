@@ -542,11 +542,11 @@ static func spruce_tree() -> ArrayMesh:
 	for w in whorls:
 		var k := float(w) / (whorls - 1)
 		var y := lerpf(0.9, h - 0.5, k)
-		var length := lerpf(1.25, 0.3, pow(k, 0.8))
+		var length := lerpf(1.7, 0.35, pow(k, 0.8))
 		var twist := rng.randf() * TAU
-		for b in 5:
-			var a := twist + TAU * b / 5.0
-			_blade(st, Vector3(0, y, 0), Vector3(cos(a), 0, sin(a)), length, length * 0.5, 0.55, 0.0, SPRUCE_LEAF, rng)
+		for b in 6:
+			var a := twist + TAU * b / 6.0
+			_blade(st, Vector3(0, y, 0), Vector3(cos(a), 0, sin(a)), length, length * 0.62, 0.55, 0.0, SPRUCE_LEAF, rng)
 	for i in 3:
 		var a := TAU * i / 3.0
 		_blade(st, Vector3(0, h - 0.2, 0), Vector3(cos(a), 0, sin(a)), 0.35, 0.2, -0.8, 0.7, SPRUCE_LEAF, rng)
@@ -555,7 +555,7 @@ static func spruce_tree() -> ArrayMesh:
 
 static func spruce_tree_far() -> ArrayMesh:
 	var st := _begin()
-	_frustum(st, 1.3, 0.8, 0.0, 9.8, 5, SPRUCE_LEAF[0], SPRUCE_LEAF[1])
+	_frustum(st, 1.7, 0.8, 0.0, 9.8, 5, SPRUCE_LEAF[0], SPRUCE_LEAF[1])
 	return st.commit()
 
 

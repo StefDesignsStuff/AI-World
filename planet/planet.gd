@@ -1395,7 +1395,7 @@ func _rebuild_terrain_chunk(ch: int) -> void:
 	var f0 := ch << _chunk_shift
 	var f1 := (ch + 1) << _chunk_shift
 	var count := f1 - f0
-	var snow_h := Tuning.num("terrain", "snow_line_m", 75.0)
+	var snow_h := Tuning.num("terrain", "snow_line_m", 92.0)
 	var verts := PackedVector3Array(); verts.resize(count * 3)
 	var norms := PackedVector3Array(); norms.resize(count * 3)
 	var cols := PackedColorArray(); cols.resize(count * 3)
@@ -1514,7 +1514,7 @@ func _rules() -> Dictionary:
 				["bush", Tuning.num("props", "forest_bushes", 0.3), true],
 				["rock", Tuning.num("props", "forest_rocks", 0.02), false]],
 		# Taiga: narrow dark spruce, some pine, pale birch patches, mossy rocks.
-		Biome.COLD_FOREST: [["spruce", Tuning.num("props", "taiga_spruces", 0.9), true],
+		Biome.COLD_FOREST: [["spruce", Tuning.num("props", "taiga_spruces", 1.6), true],
 				["pine", Tuning.num("props", "mountain_pines", 0.2), true],
 				["birch", Tuning.num("props", "taiga_birches", 0.15), true],
 				["moss", Tuning.num("props", "taiga_moss", 0.1), false],
@@ -1533,9 +1533,9 @@ func _rules() -> Dictionary:
 		Biome.DESERT: [["cactus", Tuning.num("props", "desert_cacti", 0.03), true],
 				["rock", Tuning.num("props", "desert_rocks", 0.04), false]],
 		# Amazon layers: emergent giants > canopy > understorey > ferns + logs.
-		Biome.JUNGLE: [["emergent", Tuning.num("props", "rainforest_giants", 0.05), true],
-				["jungle", Tuning.num("props", "rainforest_trees", 0.9), true],
-				["fern", Tuning.num("props", "rainforest_ferns", 0.5), false],
+		Biome.JUNGLE: [["emergent", Tuning.num("props", "rainforest_giants", 0.08), true],
+				["jungle", Tuning.num("props", "rainforest_trees", 1.5), true],
+				["fern", Tuning.num("props", "rainforest_ferns", 0.8), false],
 				["log", Tuning.num("props", "rainforest_logs", 0.03), true],
 				["tree", Tuning.num("props", "rainforest_small_trees", 0.3), true],
 				["bush", Tuning.num("props", "rainforest_bushes", 0.5), true]],
