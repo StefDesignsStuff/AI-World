@@ -140,6 +140,8 @@ func _run() -> void:
 	watcher.queue_free()
 	for n in others:
 		n.add_to_group("detail_watchers")
+	var pn := p.props_near(p.surface_point(land_dir, false), 100.0)
+	ok = _check(pn.size() > 0 and pn[0].has("xf"), "props_near finds %d props within 100 m" % pn.size()) and ok
 	ok = _check(near_n > 2000 and far_n == 0, "ground detail near watchers only (%d near, %d far away)" % [near_n, far_n]) and ok
 
 	# Gravity: drop boulders at a few spots (incl. the south pole side), they must land.

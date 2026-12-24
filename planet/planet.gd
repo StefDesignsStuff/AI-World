@@ -1555,6 +1555,7 @@ func _rules() -> Dictionary:
 
 
 func _clear_props_data() -> void:
+	_chunk_props = {}
 	_prop_type = PackedByteArray()
 	_prop_face = PackedInt32Array()
 	_prop_data = PackedFloat32Array()
@@ -1680,6 +1681,31 @@ func _props_by_chunk() -> Dictionary:
 			out[ch] = PackedInt32Array()
 		out[ch].append(i)
 	prop_count = _prop_type.size()
+	_chunk_props = out
+	return out
+
+
+var _chunk_props := {}   # prop chunk -> prop indices (kept by _props_by_chunk)
+
+
+## Trees, rocks, ferns... standing within r metres of pos, for code that adds
+## life to the props near agents (e.g. physics vines on jungle trees).
+## Each entry: {"type": "jungle", "xf": Transform3D (planet space), "index": i}.
+## `types` = only these prop names (empty = all).
+func props_near(pos: Vector3, r: float, types: Array = []) -> Array:
+	var out := []
+	if building:
+		return out
+	if _chunk_props.is_empty() and not _prop_type.is_empty():
+		_props_by_chunk()
+	var tree_scale := Tuning.num("props", "tree_scale", 1.0)
+	for c in detail_cells_near(pos, r):
+		for i in _chunk_props.get(c, PackedInt32Array()):
+			var pname: String = PROP_TYPES[_prop_type[i]]
+			if not types.is_empty() and not types.has(pname):
+				continue
+			if _prop_position(i).distance_to(pos) <= r:
+				out.append({"type": pname, "xf": _prop_transform(i, tree_scale), "index": i})
 	return out
 
 

@@ -156,6 +156,9 @@ Modelled on Hestia, the "superhabitable" planet from Kurzgesagt's video (our own
   buttress roots and hanging lianas above the canopy, smaller trees, big ferns, fallen
   logs). Cold forests are taiga (narrow dark spruce, patches of pale birch, moss).
   Tundra is Iceland-style: treeless rolling moss and grass with rocks.
+- **One volcano** in the rainforest, far from the desert and the great range: a cone
+  with a crater, rich dark soil around it where plants grow thicker, and patches of
+  sharp black obsidian on its slopes. No eruptions (yet).
 - **Small ground plants** (grass tufts, flowers, pebbles, small ferns, moss) only grow
   in around the camera and the agents (`[detail]` in `tuning.cfg`). They aren't saved
   and aren't solid.
