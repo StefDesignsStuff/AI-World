@@ -108,6 +108,7 @@ func grab_object(o: SandboxObject, at_point: Vector3) -> bool:
 	if is_holding() or o == null:
 		return false
 	held_object = o
+	o.hands_holding += 1
 	_grab_local = o.global_transform.affine_inverse() * _closest_surface_point(o, at_point)
 	_rel_basis = global_transform.basis.inverse() * o.global_transform.basis
 	o.sleeping = false
@@ -133,6 +134,8 @@ func release() -> void:
 	var what := held()
 	if held_flex and is_instance_valid(held_flex) and held_flex.is_pinned_to(held_index, self):
 		held_flex.unpin(held_index)
+	if held_object and is_instance_valid(held_object):
+		held_object.hands_holding = maxi(0, held_object.hands_holding - 1)
 	held_object = null
 	held_flex = null
 	held_index = -1

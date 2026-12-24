@@ -323,15 +323,42 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 ## energy. The engine has no such loss: stones rolled forever on flat ground and
 ## a stick on a stone see-sawed for ages. While touching something, spin is
 ## damped (the engine does it, so things still fall asleep normally).
-func _rolling_resistance(_state: PhysicsDirectBodyState3D, pairs: Dictionary, _dt: float) -> void:
+func _rolling_resistance(state: PhysicsDirectBodyState3D, pairs: Dictionary, dt: float) -> void:
 	var want: float = SandboxPhysics.t("contact", "rolling_damping", 2.0) if not pairs.is_empty() else _air_angular_damp
 	# A foot or leg shoving it: let it roll away (a log under a foot rolls).
+	var pushed := false
 	for id in pairs:
 		if instance_from_id(id) is CharacterBody3D:
 			want = minf(want, SandboxPhysics.t("contact", "rolling_damping_pushed", 0.3))
+			pushed = true
 			break
 	if want != angular_damp:
 		angular_damp = want
+	# The damping above brakes in proportion to spin, which hardly touches a
+	# thin round stick: its spin is fast but it has almost no inertia, so it
+	# kept rolling for metres down a 2 degree slope. Real rolling resistance is
+	# a steady brake (squashing the soil and bark), so a round thing on a
+	# gentler slope than about crr stops. Only while it is rolling, so it can
+	# still fall asleep once stopped.
+	if pairs.is_empty() or pushed or shape_kind == Shape.BOX or hands_holding > 0:
+		return
+	var w := state.angular_velocity
+	var spin := w.length()
+	if spin < 0.05:
+		return
+	var crr: float = SandboxPhysics.t("contact", "rolling_resistance", 0.05)
+	var r := minf(size.x, size.z) * 0.5 if shape_kind == Shape.CYLINDER else size.x * 0.5
+	var g := SandboxPhysics.gravity_at(state.transform.origin).length()
+	var dw := crr * g / maxf(r, 0.005) * dt
+	if spin <= dw:
+		state.angular_velocity = Vector3.ZERO
+		# Rolling and sliding are tied together by friction; stop the roll's
+		# share of the motion too, or it just slides on.
+		var v := state.linear_velocity
+		if v.length() < spin * r * 1.5:
+			state.linear_velocity = Vector3.ZERO
+	else:
+		state.angular_velocity = w * (1.0 - dw / spin)
 
 
 ## Air pushes back on big light things (a leaf flutters down, a stone doesn't).
@@ -646,6 +673,8 @@ func _process(_delta: float) -> void:
 ## would drop out of the world. While (and shortly after) that happens, check it
 ## hasn't ended up under the ground and put it back on top.
 var _stood_on_frames := 0
+## How many hands hold it now (set by Hand).
+var hands_holding := 0
 
 func _unsquash_from_ground(state: PhysicsDirectBodyState3D) -> void:
 	for id in touching:
