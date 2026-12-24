@@ -93,6 +93,11 @@ func _run() -> void:
 		var clear := PhysicsRayQueryParameters3D.create(eye.origin, at, Planet.TERRAIN_LAYER)
 		if not space.intersect_ray(clear).is_empty() or absf(asin((eye.affine_inverse() * at).normalized().y)) > 0.8:
 			continue
+		# Plants you can walk through (ferns, logs in the rainforest) hide it too.
+		senses._find_near_props(eye.origin, 15.0)
+		var leaf := senses._cast_props(eye.origin, (at - eye.origin).normalized(), eye.origin.distance_to(at), senses._near_props)
+		if not leaf.is_empty():
+			continue
 		lit += 1
 		var pebble: SandboxObject = main.physics_world.spawn("berry", at, null, b.up_dir())
 		pebble.freeze = true

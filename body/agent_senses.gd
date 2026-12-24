@@ -104,7 +104,11 @@ func see(n_rays: int, sight: float) -> Array:
 				best = _nearer(best, p)
 		for t in things[i]:   # nearest first
 			if not best.is_empty() and best["distance"] <= t["distance"]:
-				break
+				# A plant is nearer somewhere in this slice; the thing still shows
+				# if nothing grows right in the line to it (dense undergrowth).
+				var to: Vector3 = t["at"] - eye.origin
+				if not _cast_props(eye.origin, to.normalized(), to.length() - 0.05, plants[i]).is_empty():
+					continue
 			var q := PhysicsRayQueryParameters3D.create(eye.origin, t["at"], Planet.TERRAIN_LAYER)
 			var r := space.intersect_ray(q)
 			if r.is_empty() or eye.origin.distance_to(r["position"]) > t["distance"] - 0.12:

@@ -2278,6 +2278,22 @@ func _setup_fine() -> void:
 	_phong = Tuning.num("fine", "curve", 0.55)
 	_snow_line = Tuning.num("terrain", "snow_line_m", 92.0) * _height_k()
 	_macro_edge = (_verts[_faces[0]] * radius).distance_to(_verts[_faces[1]] * radius)
+	# Colour and rockiness of every vertex up front (cheap, one pass over the
+	# faces): the far ground blends with them too.
+	var cnt := PackedFloat32Array(); cnt.resize(nv)
+	for fi in _faces.size() / 3:
+		var col := _face_base_color(fi)
+		var b := int(_face_biome[fi])
+		var rk := 1.0 if b == Biome.ROCK or b == Biome.VOLCANO else 0.0
+		for k in 3:
+			var v := _faces[fi * 3 + k]
+			_vcol[v] += col
+			_vrock[v] += rk
+			cnt[v] += 1.0
+	for v in nv:
+		var c := maxf(cnt[v], 1.0)
+		_vcol[v] = _vcol[v] / c
+		_vrock[v] = _vrock[v] / c
 
 
 ## Forget the fine data of these vertices and their neighbours (after edits).
@@ -2288,6 +2304,10 @@ func _invalidate_fine(vs: PackedInt32Array) -> void:
 		_vfine_ok[v] = 0
 		for j in range(_v_face_start[v] * 2, _v_face_start[v + 1] * 2):
 			_vfine_ok[_v_adj[j]] = 0
+	for v in vs:
+		_fine_vertex(v)
+		for j in range(_v_face_start[v] * 2, _v_face_start[v + 1] * 2):
+			_fine_vertex(_v_adj[j])
 
 
 func _fine_vertex(v: int) -> void:

@@ -279,9 +279,9 @@ func _update_hud() -> void:
 	if planet.from_file and planet.dirty:
 		source = "saved world + unsaved edits (Ctrl+S)"
 	lines.append("AI World planet   [%s]" % source)
-	lines.append("Seed %d   radius %.0f m   (%.1f km around)   built in %.1f s   %d props" % [
+	lines.append("Seed %d   radius %.0f m   (%.1f km around)   built in %.1f s" % [
 			planet.seed_used, Planet.radius, TAU * Planet.radius / 1000.0,
-			planet.generation_ms / 1000.0, planet.prop_count])
+			planet.generation_ms / 1000.0])
 	var water := planet.biome_share[Planet.Biome.OCEAN] + planet.biome_share[Planet.Biome.FRESH_WATER]
 	var land := 1.0 - water
 	lines.append("Water %.0f%% (ocean %.0f%%, lakes + rivers %.0f%%, of which rivers %.1f%%)   Land %.0f%%" % [
