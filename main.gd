@@ -56,6 +56,7 @@ func _ready() -> void:
 	camera.sky = sky
 	add_child(camera)
 	camera.make_current()
+	Climate.start(planet, sky)
 	camera.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	player = HumanPlayer.new()
 	player.name = "HumanPlayer"
@@ -186,6 +187,7 @@ func move_body_to_new_spot() -> void:
 	if best == Vector3.ZERO:
 		best = planet.surface_point(Vector3(0.3, 0.5, 0.8), true)
 	var up2 := Planet.up_at(best)
+	body.condition.reset()   # a new spot is a fresh start, also for broken legs
 	body.place_at(best, up2.cross(Vector3.UP if absf(up2.y) < 0.9 else Vector3.RIGHT))
 	if Tuning.integer("player", "starter_items", 1) == 1:
 		_lay_out_starter_items()

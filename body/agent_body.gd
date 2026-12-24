@@ -22,6 +22,7 @@ const FIRST_PERSON_HIDE_LAYER := 2  ## render layer 2: head, hidden in the eyes 
 const PARTS := ["head", "torso", "left_hand", "right_hand", "feet"]
 
 var controls := BodyControls.new()
+var condition := BodyCondition.new()   ## body heat, wet skin, hurt limbs
 var hands: Array = []        ## [left Hand, right Hand]
 var left: Hand
 var right: Hand
@@ -54,6 +55,7 @@ var _capsule: CapsuleShape3D
 var step_height := 0.3
 var _shape: CollisionShape3D
 var _hurt_cool := [0.0, 0.0]
+var _condition_wait := 0.0
 
 # Visual parts.
 var _vis: Node3D
@@ -257,6 +259,7 @@ func _move_body(delta: float, up: Vector3) -> void:
 	# feet below the sea right now, tide included (m)
 	var depth := Planet.radius + SkySystem.tide_at(global_position) - global_position.length()
 	in_water = depth > height * 0.55
+	_update_condition(delta, depth)
 	var v := velocity
 	var v_up := up * v.dot(up)
 	var v_flat := v - v_up
@@ -265,9 +268,10 @@ func _move_body(delta: float, up: Vector3) -> void:
 	var speed := run_speed if c.run else walk_speed
 	if crouching:
 		speed = walk_speed * 0.5
+	speed *= condition.leg_power()
 	var g := SkySystem.gravity_at(global_position)
 	if in_water:
-		speed = swim_speed * (1.6 if c.run else 1.0)
+		speed = swim_speed * (1.6 if c.run else 1.0) * condition.swim_power()
 		v_flat = v_flat.move_toward(wish * speed, 3.0 * delta)
 		# Float: buoyancy grows as more of the body is under water.
 		var under := clampf((depth - height * 0.45) / (height * 0.5), 0.0, 1.5)
@@ -278,14 +282,16 @@ func _move_body(delta: float, up: Vector3) -> void:
 	elif is_on_floor():
 		v_flat = v_flat.move_toward(wish * speed, 25.0 * delta)
 		if c.jump and not crouching:
-			v_up = up * jump_speed
+			v_up = up * jump_speed * condition.jump_power()
 		else:
 			v_up += g * delta
 	else:
 		v_flat = v_flat.move_toward(wish * speed, 3.0 * delta)
 		v_up += g * delta
 	velocity = v_flat + v_up
+	var before := velocity
 	move_and_slide()
+	_feel_impact(before, up)
 	if is_on_floor() and is_on_wall() and wish.length() > 0.3 and not in_water:
 		_step_over(wish.normalized(), up)
 	var flat_speed := (velocity - up * velocity.dot(up)).length()
@@ -346,7 +352,7 @@ func _update_hands(delta: float) -> void:
 			goal = _action_goal(i, a)
 			speed = a.get("speed", hand_speed)
 		goal = _clamped_local(i, goal)
-		_hand_local[i] = (_hand_local[i] as Vector3).move_toward(goal, speed * delta)
+		_hand_local[i] = (_hand_local[i] as Vector3).move_toward(goal, speed * condition.hand_power(i) * delta)
 	_place_hands()
 
 
@@ -430,6 +436,8 @@ func _run_action(i: int, _delta: float) -> void:
 					var p := clampf(j * t.mat.hardness / 60.0, 0.0, 1.0)
 					if p > 0.05:
 						_add_pain(PARTS[2 + i], p)
+					if p > 0.4:
+						condition.injure(BodyCondition.PARTS[2 + i], p * 0.15)
 			if a["t"] > 0.3:
 				_action[i] = {}
 		"swing":
@@ -533,16 +541,63 @@ func _update_exceptions() -> void:
 			_excepted.erase(o)
 
 
+# ---------------------------------------------------------------- body heat, falls, hurt limbs
+
+## How hurt a part is: 0 fine .. 1 useless. Names: BodyCondition.PARTS.
+func injury(part: String) -> float:
+	return condition.injury[part]
+
+
+## Body heat, wetness and healing change slowly, so twice a second is enough.
+func _update_condition(delta: float, depth: float) -> void:
+	_condition_wait += delta
+	if _condition_wait < 0.5:
+		return
+	var effort := clampf(velocity.length() / maxf(run_speed, 0.1), 0.0, 1.0)
+	var tall := maxf(_capsule.height, 0.1)
+	condition.pass_time(_condition_wait, global_position, clampf(depth / tall, 0.0, 1.0), effort)
+	_condition_wait = 0.0
+	for i in 2:
+		hands[i].strength = strength * condition.hand_power(i)
+
+
+## Falls and hard bumps: what counts is the speed straight into whatever we hit.
+func _feel_impact(before: Vector3, up: Vector3) -> void:
+	var worst := 0.0
+	var on_feet := true
+	for i in get_slide_collision_count():
+		var n := get_slide_collision(i).get_normal()
+		var speed := -before.dot(n)
+		if speed > worst:
+			worst = speed
+			on_feet = n.dot(up) > 0.5
+	var harm := condition.hit_ground(worst, on_feet, crouching)
+	if harm.is_empty():
+		return
+	event.emit("Hit %s at %.0f m/s" % ["the ground" if on_feet else "something", worst])
+	for part in harm:
+		_add_pain("feet" if part.ends_with("_leg") else part, 0.3 + harm[part])
+
+
 # ---------------------------------------------------------------- touch
 
 func _feel(delta: float) -> void:
 	for part in pain.keys():
-		pain[part] = maxf(0.0, pain[part] - delta * 0.25)
+		var use := 0.0
+		if part == "feet":
+			use = clampf(velocity.length() / maxf(walk_speed, 0.1), 0.0, 1.0) if is_on_floor() else 0.0
+		elif part == "left_hand" or part == "right_hand":
+			use = 1.0 if hands[PARTS.find(part) - 2].is_holding() else 0.0
+		pain[part] = maxf(condition.soreness(part, use), pain[part] - delta * 0.25)
 	for i in 2:
 		_hurt_cool[i] = maxf(0.0, _hurt_cool[i] - delta)
 		var t: float = hands[i].felt_temperature()
 		if t > 45.0:
 			_add_pain(PARTS[2 + i], clampf((t - 45.0) / 40.0, 0.0, 1.0) * delta * 3.0, i)
+		# Burns last. Uses the whole thing's heat: a glowing tip far from the hand doesn't burn it.
+		var o: SandboxObject = hands[i].held_object
+		if o and is_instance_valid(o) and o.temperature > 60.0:
+			condition.injure(BodyCondition.PARTS[2 + i], clampf((o.temperature - 60.0) / 200.0, 0.0, 1.0) * delta * 0.3)
 
 
 func _add_pain(part: String, amount: float, hand_i := -1) -> void:
@@ -558,7 +613,7 @@ func _add_pain(part: String, amount: float, hand_i := -1) -> void:
 ## per part, same order as ai/aiworld/interface.py BODY_PARTS / TOUCH_FEATURES.
 func touch() -> Dictionary:
 	var out := {}
-	var air := SandboxPhysics.ambient_temp_at(global_position)
+	var air := condition.felt_temp   # skin feels wind, wet, sun and fire, not just the air
 	var g := Planet.gravity_at(global_position).length()
 	out["head"] = [0.0, 0.0, air, pain["head"]]
 	out["torso"] = [1.0 if get_slide_collision_count() > 0 and not is_on_floor() else 0.0, 0.0, air, pain["torso"]]
@@ -568,7 +623,7 @@ func touch() -> Dictionary:
 		var pressure := 0.0
 		if h.held_object and is_instance_valid(h.held_object):
 			pressure = clampf(h.held_object.mass * g / maxf(strength, 1.0), 0.0, 1.0)
-		out[PARTS[2 + i]] = [holding, pressure, h.felt_temperature(), pain[PARTS[2 + i]]]
+		out[PARTS[2 + i]] = [holding, pressure, h.felt_temperature() if h.is_holding() else air, pain[PARTS[2 + i]]]
 	out["feet"] = [1.0 if is_on_floor() else 0.0, 1.0 if is_on_floor() else 0.0, air, pain["feet"]]
 	return out
 
