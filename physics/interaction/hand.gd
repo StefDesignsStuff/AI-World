@@ -83,6 +83,20 @@ func grab(point: Vector3 = Vector3.INF) -> bool:
 			best_d = d2
 			best = fb
 			best_i = i
+	# A leaf on a branch, closer than anything else: pluck it.
+	var leaf_fb: FlexBody = null
+	var leaf_k := -1
+	for fb in SandboxPhysics.flex_bodies:
+		if not is_instance_valid(fb) or fb.dormant or fb.leaves == null:
+			continue
+		var k: int = fb.leaves.nearest(p, best_d)
+		if k >= 0:
+			best_d = fb.leaves.world_transform(k).origin.distance_to(p)
+			leaf_fb = fb
+			leaf_k = k
+	if leaf_fb != null:
+		var leaf: SandboxObject = leaf_fb.leaves.detach(leaf_k)
+		return leaf != null and grab_object(leaf, leaf.global_position)
 	if best is SandboxObject:
 		return grab_object(best, p)
 	if best is FlexBody:
@@ -94,6 +108,7 @@ func grab_object(o: SandboxObject, at_point: Vector3) -> bool:
 	if is_holding() or o == null:
 		return false
 	held_object = o
+	o.hands_holding += 1
 	_grab_local = o.global_transform.affine_inverse() * _closest_surface_point(o, at_point)
 	_rel_basis = global_transform.basis.inverse() * o.global_transform.basis
 	o.sleeping = false
@@ -119,6 +134,8 @@ func release() -> void:
 	var what := held()
 	if held_flex and is_instance_valid(held_flex) and held_flex.is_pinned_to(held_index, self):
 		held_flex.unpin(held_index)
+	if held_object and is_instance_valid(held_object):
+		held_object.hands_holding = maxi(0, held_object.hands_holding - 1)
 	held_object = null
 	held_flex = null
 	held_index = -1
@@ -264,17 +281,21 @@ func _physics_process(delta: float) -> void:
 				release()   # yanked out of the hand
 
 
+## Holding works on velocities, not springs: each step the held thing gets the
+## push it needs to reach the hand's pose in a few steps (`hold_response_steps`),
+## capped by `strength`. This can't overshoot or start shaking, whatever the
+## object weighs, so a light stick is held as firmly as a heavy one and rubbing
+## really drags the tip across the board. (Spring grips either flopped or shook
+## themselves loose, and were very sensitive to tiny position errors far from
+## the world origin.)
 func _hold_object(delta: float) -> void:
 	var o := held_object
-	var k: float = SandboxPhysics.t("hands", "spring", 900.0)
-	var c: float = SandboxPhysics.t("hands", "damping", 60.0)
-	var ka: float = SandboxPhysics.t("hands", "angular_spring", 40.0)
-	var ca: float = SandboxPhysics.t("hands", "angular_damping", 6.0)
 	var grab_world := o.global_transform * _grab_local
 	if grab_world.distance_to(global_position) > reach * 1.5:
 		release()
 		return
-	var r := grab_world - o.global_position
+	var steps: float = SandboxPhysics.t("hands", "hold_response_steps", 4.0)
+	var tau: float = max(steps * delta, 1e-3)
 	# Things tied/glued to what we hold count too (holding an axe = stick + head).
 	var bundle := FrictionLock.bundle_of(o)
 	var m := 0.0
@@ -283,44 +304,66 @@ func _hold_object(delta: float) -> void:
 		m += b.mass
 		if b != o:
 			extra_i += b.mass * b.global_position.distance_squared_to(o.global_position)
-	# Spring scales with mass so light and heavy things feel the same until strength caps it.
-	# The spring pulls at the grip point, but the damping acts on the centre of
-	# mass. Damping at the grip point too made a stick held by its end wobble
-	# faster and faster (the lever arm turns the damping into a kick every step)
-	# until it spun at the engine's speed cap and flung any rope off it.
-	var f_spring := (global_position - grab_world) * k * m
-	var v_point := o.linear_velocity + o.angular_velocity.cross(r)
-	var f_damp := -(v_point - linear_velocity) * c * m
-	for b in bundle:
-		f_damp -= SandboxPhysics.gravity_at(b.global_position) * b.mass
-	f_damp += _press
-	_press = Vector3.ZERO
-	var total := (f_spring + f_damp).length()
-	if total > strength:
-		f_spring *= strength / total
-		f_damp *= strength / total
-	o.sleeping = false
-	o.apply_force(f_spring, r)
-	o.apply_central_force(f_damp)
-	# Keep the grip orientation.
 	var target_basis := global_transform.basis * _rel_basis
+	# Where the centre should be so the grip point sits in the hand.
+	var target_centre := global_position - target_basis * _grab_local
+	var dv := (target_centre - o.global_position) / tau + linear_velocity - o.linear_velocity
+	# Pressing: the hand gives way along the press, so it doesn't pull back
+	# against its own push (the thing it presses on does the stopping).
+	# Only a little: past press_give metres the hand pulls back (a stick that
+	# slipped off the board's edge must not stay jammed in the ground).
+	if _press != Vector3.ZERO:
+		var pd := _press.normalized()
+		var give: float = SandboxPhysics.t("hands", "press_give", 0.03)
+		var along := dv.dot(pd)
+		if along < 0.0 and (o.global_position - target_centre).dot(pd) < give:
+			dv -= pd * along
+	var j := dv * m
+	for b in bundle:
+		j -= SandboxPhysics.gravity_at(b.global_position) * b.mass * delta
+	j += _press * delta
+	_press = Vector3.ZERO
+	var jmax := strength * delta
+	if j.length() > jmax:
+		j = j * (jmax / j.length())
+	# A tied or glued bundle moves as one: each piece gets its share of the push
+	# (the ties only have to hold the pieces' relative pose, plus any hits).
+	for b in bundle:
+		b.sleeping = false
+		b.apply_central_impulse(j * (b.mass / m))
+	# Keep the grip orientation.
 	var q := (target_basis * o.global_transform.basis.inverse()).get_rotation_quaternion()
 	var ang := q.get_angle()
 	if ang > PI:
 		ang -= TAU
 	var err := q.get_axis() * ang if absf(ang) > 1e-5 else Vector3.ZERO
 	var st := PhysicsServer3D.body_get_direct_state(o.get_rid())
-	var torque := Vector3.ZERO
-	if st:
-		var inv_i: Basis = st.inverse_inertia_tensor
-		if absf(inv_i.determinant()) > 1e-12:
-			var inertia := inv_i.inverse()
-			inertia = Basis(inertia.x + Vector3(extra_i, 0, 0), inertia.y + Vector3(0, extra_i, 0), inertia.z + Vector3(0, 0, extra_i))
-			torque = inertia * (err * ka - o.angular_velocity * ca)
-	var tmax: float = strength * max(o.max_dimension(), 0.1) * 0.5
-	if torque.length() > tmax:
-		torque = torque.normalized() * tmax
-	o.apply_torque(torque)
+	if st == null:
+		return
+	var inv_i: Basis = st.inverse_inertia_tensor
+	if absf(inv_i.determinant()) <= 1e-12:
+		return
+	var inertia := inv_i.inverse()
+	inertia = Basis(inertia.x + Vector3(extra_i, 0, 0), inertia.y + Vector3(0, extra_i, 0), inertia.z + Vector3(0, 0, extra_i))
+	var turn_steps: float = SandboxPhysics.t("hands", "turn_response_steps", 4.0)
+	var dw: Vector3 = err / maxf(turn_steps * delta, 1e-3) - o.angular_velocity
+	var l := inertia * dw
+	var lmax: float = strength * max(o.max_dimension(), 0.1) * 0.5 * delta
+	if l.length() > lmax:
+		dw *= lmax / l.length()
+	if bundle.size() == 1:
+		o.apply_torque_impulse(inertia * dw)
+		return
+	# Turn the whole bundle as one rigid thing about the held piece.
+	for b in bundle:
+		var bst := PhysicsServer3D.body_get_direct_state(b.get_rid())
+		if bst == null:
+			continue
+		var bi: Basis = bst.inverse_inertia_tensor
+		if absf(bi.determinant()) > 1e-12:
+			b.apply_torque_impulse(bi.inverse() * dw)
+		if b != o:
+			b.apply_central_impulse(dw.cross(b.global_position - o.global_position) * b.mass)
 
 
 func _distance_to_object(o: SandboxObject, p: Vector3) -> float:

@@ -30,11 +30,17 @@ var dormant: bool = false
 
 # --- filled during physics, read by thermal / flex / hands ---
 var pending_friction_heat: float = 0.0   ## joules waiting for the thermal tick
+var friction_heat_total: float = 0.0     ## all rubbing heat ever made here (J), for tests/debug
+var _v_hist: Array = [Vector3.ZERO, Vector3.ZERO, Vector3.ZERO]
+var _w_hist: Array = [Vector3.ZERO, Vector3.ZERO, Vector3.ZERO]
+var _v_idx := 0
+var _pair_hist: Dictionary = {}          ## other id -> [f0, f1, f2] pressing force (N), last 3 steps
 var touching: Dictionary = {}            ## instance_id -> Node currently in contact
 var last_max_impulse: float = 0.0
 var prev_velocity := Vector3.ZERO        ## velocity at the previous physics step
 var _older_velocity := Vector3.ZERO
 var _vel_frame := -1
+const _air_angular_damp := 0.1
 
 var _mesh_instance: MeshInstance3D
 var _render_mat: StandardMaterial3D
@@ -64,10 +70,15 @@ func setup(material_name: String, kind: Shape, obj_size: Vector3) -> void:
 	physics_material_override = pm
 	contact_monitor = true
 	max_contacts_reported = 6
-	continuous_cd = min_dimension() < 0.06
+	# Jolt only sweeps when something moves more than a part of its size in one
+	# step, so this costs nothing for things lying still. Without it a stone
+	# thrown hard went through tree trunks and the ground.
+	continuous_cd = true
 	collision_layer = int(SandboxPhysics.t("world", "object_collision_layer", 2))
 	collision_mask = 3
 	can_sleep = true
+	angular_damp_mode = RigidBody3D.DAMP_MODE_REPLACE
+	angular_damp = _air_angular_damp
 
 
 func _ready() -> void:
@@ -199,36 +210,85 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		return
 	var heat_fraction: float = SandboxPhysics.t("heat", "friction_heat_fraction", 0.9)
 	var min_slip: float = SandboxPhysics.t("heat", "min_slip_speed", 0.05)
+	var origin := state.transform.origin
+	# Gather contacts per touching body first. Friction heat is worked out per pair
+	# from smoothed body velocities and the pair's total pressing force, not per
+	# contact point: far from the world origin (a 150 km planet) positions snap to
+	# millimetre steps, contacts flicker and velocities buzz, and per-point
+	# "force x slip" turned that buzz into fake heat (or lost real heat).
+	var pairs := {}
 	for i in state.get_contact_count():
 		var other := state.get_contact_collider_object(i)
 		if other == null:
 			continue
-		touching[other.get_instance_id()] = other
+		var id := other.get_instance_id()
+		touching[id] = other
 		var impulse: Vector3 = state.get_contact_impulse(i)
 		var n: Vector3 = state.get_contact_local_normal(i)
-		var imp_len := impulse.length()
-		last_max_impulse = max(last_max_impulse, imp_len)
-		var rel: Vector3 = state.get_contact_local_velocity_at_position(i) - state.get_contact_collider_velocity_at_position(i)
-		var slip := (rel - n * rel.dot(n)).length()
+		last_max_impulse = max(last_max_impulse, impulse.length())
+		if not pairs.has(id):
+			pairs[id] = [other, 0.0, Vector3.ZERO, Vector3.ZERO, 0]
+		var e: Array = pairs[id]
+		e[1] += absf(impulse.dot(n)) if absf(impulse.dot(n)) > 1e-9 else impulse.length()
+		e[2] += n
+		e[3] += state.get_contact_local_position(i)
+		e[4] += 1
+	_age_pair_forces(pairs, dt)
+	_unsquash_from_ground(state)
+	var v_self := _avg_velocity()
+	var w_self := _avg_angular()
+	for id in pairs.keys():
+		var e: Array = pairs[id]
+		var other: Object = e[0]
 		var other_mat := _material_of(other)
-		var normal_force := absf(impulse.dot(n)) / dt
-		if normal_force < 0.0001:
-			normal_force = imp_len / dt
-		if slip > min_slip:
+		var n: Vector3 = (e[2] as Vector3).normalized()
+		var cp: Vector3 = e[3] / float(e[4])
+		var r: Vector3 = cp - origin
+		if r.length() > max_dimension() * 2.0 + 0.5:
+			r = cp   # engine gave a body-relative point
+		var normal_force: float = _pair_force(id) 
+		var v_other := Vector3.ZERO
+		var w_other := Vector3.ZERO
+		var other_origin := cp
+		if other is SandboxObject:
+			v_other = other._avg_velocity()
+			w_other = other._avg_angular()
+			other_origin = other.global_position
+		elif other is RigidBody3D:
+			v_other = other.linear_velocity
+			w_other = other.angular_velocity
+			other_origin = other.global_position
+		var world_cp := origin + r
+		var rel: Vector3 = (v_self + w_self.cross(r)) - (v_other + w_other.cross(world_cp - other_origin))
+		var slip := (rel - n * rel.dot(n)).length()
+		if slip > min_slip and normal_force > 0.0:
 			var mu := sqrt(mat.friction * other_mat.friction)
 			# Half the rubbing heat goes into each side of the contact.
-			pending_friction_heat += mu * normal_force * slip * dt * heat_fraction * 0.5
+			var q := mu * normal_force * slip * dt * heat_fraction * 0.5
+			pending_friction_heat += q
+			friction_heat_total += q
 			if other_mat.hardness > mat.hardness:
 				_abrade(normal_force * slip * dt * (other_mat.hardness - mat.hardness))
+		var imp_len: float = e[1]
 		# New contacts: estimate the hit from closing speed too (the engine's
 		# impulse report is split over contact points and frames).
-		if not was_touching.has(other.get_instance_id()):
+		# "New" means not touching for the last few steps: far from the origin
+		# contacts flicker for a single step, and that is not a fresh hit.
+		var hist: Array = _pair_hist.get(id, [0.0, 0.0, 0.0])
+		var recent: bool = was_touching.has(id) or hist[0] > 0.0 or hist[1] > 0.0
+		if not recent:
+			# Closing speed from velocities averaged over the last 3 steps: far from
+			# the origin single steps spike to ~10 m/s while nothing really moves.
 			var other_prev := Vector3.ZERO
 			if other is SandboxObject:
-				other_prev = other.velocity_before(_frame)
+				other_prev = other._avg_velocity()
 			elif other is RigidBody3D:
 				other_prev = other.linear_velocity
-			var vn := absf((prev_velocity - other_prev).dot(n))
+			var vn := absf((v_self - other_prev).dot(n))
+			# Slow touches aren't hits (a pressed stick chattering on a board).
+			if vn < float(SandboxPhysics.t("impact", "min_hit_speed", 1.5)):
+				vn = 0.0
+				imp_len = 0.0
 			var other_mass := 0.0
 			if other is RigidBody3D and not other.freeze:
 				other_mass = other.mass
@@ -238,10 +298,121 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 				m_eff = other_mass
 			imp_len = max(imp_len, m_eff * vn)
 			last_max_impulse = max(last_max_impulse, imp_len)
+		else:
+			# Ongoing contact: only a real closing speed counts as a hit. The
+			# engine's impulse alone spikes 3-4x while something is just pressed
+			# (worse far from the origin), which used to wear sticks out by rubbing.
+			var other_v := Vector3.ZERO
+			if other is SandboxObject:
+				other_v = other._avg_velocity()
+			elif other is RigidBody3D:
+				other_v = other.linear_velocity
+			var closing := absf((v_self - other_v).dot(n))
+			if closing < float(SandboxPhysics.t("impact", "min_hit_speed", 1.5)):
+				imp_len = 0.0
 		_check_impact(imp_len, other, other_mat)
+	_rolling_resistance(state, pairs, dt)
+	_air_drag(state, dt)
+	_push_velocity(state.linear_velocity, state.angular_velocity)
 	_older_velocity = prev_velocity
 	prev_velocity = state.linear_velocity
 	_vel_frame = _frame
+
+
+## Real things squash a little where they touch, so rolling and rocking cost
+## energy. The engine has no such loss: stones rolled forever on flat ground and
+## a stick on a stone see-sawed for ages. While touching something, spin is
+## damped (the engine does it, so things still fall asleep normally).
+func _rolling_resistance(state: PhysicsDirectBodyState3D, pairs: Dictionary, dt: float) -> void:
+	var want: float = SandboxPhysics.t("contact", "rolling_damping", 2.0) if not pairs.is_empty() else _air_angular_damp
+	# A foot or leg shoving it: let it roll away (a log under a foot rolls).
+	var pushed := false
+	for id in pairs:
+		if instance_from_id(id) is CharacterBody3D:
+			want = minf(want, SandboxPhysics.t("contact", "rolling_damping_pushed", 0.3))
+			pushed = true
+			break
+	if want != angular_damp:
+		angular_damp = want
+	# The damping above brakes in proportion to spin, which hardly touches a
+	# thin round stick: its spin is fast but it has almost no inertia, so it
+	# kept rolling for metres down a 2 degree slope. Real rolling resistance is
+	# a steady brake (squashing the soil and bark), so a round thing on a
+	# gentler slope than about crr stops. Only while it is rolling, so it can
+	# still fall asleep once stopped.
+	if pairs.is_empty() or pushed or shape_kind == Shape.BOX or hands_holding > 0:
+		return
+	var w := state.angular_velocity
+	var spin := w.length()
+	if spin < 0.05:
+		return
+	var crr: float = SandboxPhysics.t("contact", "rolling_resistance", 0.05)
+	var r := minf(size.x, size.z) * 0.5 if shape_kind == Shape.CYLINDER else size.x * 0.5
+	var g := SandboxPhysics.gravity_at(state.transform.origin).length()
+	var dw := crr * g / maxf(r, 0.005) * dt
+	if spin <= dw:
+		state.angular_velocity = Vector3.ZERO
+		# Rolling and sliding are tied together by friction; stop the roll's
+		# share of the motion too, or it just slides on.
+		var v := state.linear_velocity
+		if v.length() < spin * r * 1.5:
+			state.linear_velocity = Vector3.ZERO
+	else:
+		state.angular_velocity = w * (1.0 - dw / spin)
+
+
+## Air pushes back on big light things (a leaf flutters down, a stone doesn't).
+## Uses the area facing the wind; never more than stops it.
+func _air_drag(state: PhysicsDirectBodyState3D, dt: float) -> void:
+	var v := state.linear_velocity
+	var sp := v.length()
+	if sp < 0.3:
+		return
+	var local := state.transform.basis.inverse() * (v / sp)
+	var area: float
+	match shape_kind:
+		Shape.SPHERE:
+			area = PI * size.x * size.x * 0.25
+		Shape.CYLINDER:
+			area = absf(local.y) * PI * size.x * size.x * 0.25 + sqrt(maxf(0.0, 1.0 - local.y * local.y)) * size.x * size.y
+		_:
+			area = absf(local.x) * size.y * size.z + absf(local.y) * size.x * size.z + absf(local.z) * size.x * size.y
+	var k: float = 0.5 * float(SandboxPhysics.t("air", "density", 1.8)) * float(SandboxPhysics.t("air", "drag", 1.0)) * area
+	var dv := minf(k * sp * sp / maxf(mass, 1e-4) * dt, sp)
+	state.linear_velocity = v - v / sp * dv
+
+
+func _push_velocity(v: Vector3, w: Vector3) -> void:
+	_v_hist[_v_idx] = v
+	_w_hist[_v_idx] = w
+	_v_idx = (_v_idx + 1) % 3
+
+
+## Average over the last 3 steps. Jitter flips sign every step and cancels out;
+## real rubbing (a few strokes per second) passes almost untouched.
+func _avg_velocity() -> Vector3:
+	return (_v_hist[0] + _v_hist[1] + _v_hist[2]) / 3.0
+
+
+func _avg_angular() -> Vector3:
+	return (_w_hist[0] + _w_hist[1] + _w_hist[2]) / 3.0
+
+
+func _age_pair_forces(pairs: Dictionary, dt: float) -> void:
+	for id in _pair_hist.keys():
+		var h: Array = _pair_hist[id]
+		h.push_back((pairs[id][1] / dt) if pairs.has(id) else 0.0)
+		h.pop_front()
+		if h[0] == 0.0 and h[1] == 0.0 and h[2] == 0.0:
+			_pair_hist.erase(id)
+	for id in pairs.keys():
+		if not _pair_hist.has(id):
+			_pair_hist[id] = [0.0, 0.0, pairs[id][1] / dt]
+
+
+func _pair_force(id: int) -> float:
+	var h: Array = _pair_hist.get(id, [0.0, 0.0, 0.0])
+	return (h[0] + h[1] + h[2]) / 3.0
 
 
 func _is_supported(contacts: Dictionary) -> bool:
@@ -298,12 +469,19 @@ func take_impact(from_id: int, impulse: float, other_mat: SandboxMaterial, other
 	if impulse <= already:
 		return
 	_hits[from_id] = impulse
-	apply_damage(_impact_damage(impulse, other_mat, other_sharp) - _impact_damage(already, other_mat, other_sharp))
+	var dmg := _impact_damage(impulse, other_mat, other_sharp) - _impact_damage(already, other_mat, other_sharp)
+	# Lying on the ground, a tough or bendy thing can't bend round the hit, so
+	# it squashes instead of snapping (a log dropped on a board or a leaf). Brittle
+	# things still crack on an anvil: that is how knapping works.
+	if mat.brittleness < 0.35 and _is_supported(touching):
+		dmg *= float(SandboxPhysics.t("impact", "supported_damage_factor", 0.15))
+	apply_damage(dmg)
 
 
 func _impact_damage(impulse: float, other_mat: SandboxMaterial, other_sharp: float) -> float:
 	var min_imp: float = SandboxPhysics.t("impact", "min_impulse", 1.5)
 	var threshold: float = max(min_imp, mat.toughness * pow(max(mass, 0.01), 0.33))
+	threshold = maxf(threshold, mass * float(SandboxPhysics.t("impact", "safe_drop_speed", 3.5)))
 	if impulse <= threshold:
 		return 0.0
 	var hardness_factor := clampf((other_mat.hardness + 0.5) / (mat.hardness + 0.5), 0.3, 3.0)
@@ -341,9 +519,12 @@ func break_apart() -> void:
 	var piece_min: float = piece_size.x if shape_kind != Shape.BOX else min(piece_size.x, min(piece_size.y, piece_size.z))
 	if piece_min >= min_piece:
 		var sharp_gain: float = mat.brittleness * float(SandboxPhysics.t("impact", "sharp_bonus_on_break", 0.5))
-		var offset := global_transform.basis * (axis * max_dimension() * 0.25)
+		# Pieces must not start inside each other: overlapping halves were shot
+		# apart by the engine at hundreds of m/s.
+		var gap: float = 0.003
+		var offset := global_transform.basis * (axis * (max_dimension() * 0.25 + gap))
 		if shape_kind == Shape.SPHERE:
-			offset = global_transform.basis * Vector3(piece_size.x * 0.5, 0, 0)
+			offset = global_transform.basis * Vector3(piece_size.x * 0.5 + gap, 0, 0)
 		for side in [-1.0, 1.0]:
 			var p := SandboxObject.create(mat.name, shape_kind, piece_size)
 			get_parent().add_child(p)
@@ -481,6 +662,78 @@ func _process(_delta: float) -> void:
 		if up == Vector3.ZERO:
 			up = Vector3.UP
 		_flame.global_transform = Transform3D(Basis(Quaternion(Vector3.UP, up)), global_position)
+
+
+## Moves a freshly spawned thing up until it doesn't stick into the ground or
+## anything else. Spawned half inside a slope, the engine shoved it out at speed:
+## items jumped up by themselves and the hit could break them.
+## Something much heavier rolling over a small thing (a log over a resin ball,
+## a body standing on it, which counts as endlessly heavy) can squash it halfway
+## into the ground, and the one-sided terrain can't push back from there, so it
+## would drop out of the world. While (and shortly after) that happens, check it
+## hasn't ended up under the ground and put it back on top.
+var _stood_on_frames := 0
+## How many hands hold it now (set by Hand).
+var hands_holding := 0
+
+func _unsquash_from_ground(state: PhysicsDirectBodyState3D) -> void:
+	for id in touching:
+		var other: Object = touching[id]
+		if other is CharacterBody3D or (other is RigidBody3D and (other as RigidBody3D).mass > mass * 3.0):
+			_stood_on_frames = 30
+			break
+	if _stood_on_frames <= 0:
+		return
+	_stood_on_frames -= 1
+	var o := state.transform.origin
+	var g := SandboxPhysics.gravity_at(o)
+	var up := -g.normalized() if g.length() > 0.01 else Vector3.UP
+	var q := PhysicsRayQueryParameters3D.create(o + up * 1.0, o, 1)
+	var hit := state.get_space_state().intersect_ray(q)
+	if hit.is_empty() or (hit["normal"] as Vector3).dot(up) < 0.3:
+		return
+	var col: Object = hit["collider"]
+	if not col is CollisionObject3D:
+		return
+	var owner_id: int = (col as CollisionObject3D).shape_find_owner(int(hit["shape"]))
+	var shp: Shape3D = (col as CollisionObject3D).shape_owner_get_shape(owner_id, 0)
+	if not shp is ConcavePolygonShape3D:
+		return   # under a log or a rock, not under the ground
+	var t := state.transform
+	t.origin = (hit["position"] as Vector3) + up * (max_dimension() * 0.5 + 0.005)
+	state.transform = t
+	var v := state.linear_velocity
+	if v.dot(up) < 0.0:
+		state.linear_velocity = v - up * v.dot(up)
+
+
+func lift_clear(up: Vector3 = Vector3.UP, max_lift: float = 1.5) -> void:
+	if not is_inside_tree():
+		return
+	var space := get_world_3d().direct_space_state
+	var q := PhysicsShapeQueryParameters3D.new()
+	q.shape = (get_child(0) as CollisionShape3D).shape
+	q.exclude = [get_rid()]
+	q.collision_mask = collision_mask
+	q.margin = 0.0
+	var lifted := 0.0
+	while lifted <= max_lift:
+		q.transform = global_transform
+		var pts := space.collide_shape(q, 8)
+		var deepest := 0.0
+		var i := 0
+		while i + 1 < pts.size():
+			deepest = maxf(deepest, (pts[i] as Vector3).distance_to(pts[i + 1]))
+			i += 2
+		if deepest < 0.003:
+			break
+		var dz := maxf(deepest, 0.01)
+		global_position += up * dz
+		lifted += dz
+	if lifted > 0.0:
+		reset_physics_interpolation()
+		linear_velocity = Vector3.ZERO
+		angular_velocity = Vector3.ZERO
 
 
 # ---------------------------------------------------------------- LOD

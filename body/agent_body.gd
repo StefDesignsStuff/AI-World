@@ -51,6 +51,7 @@ var _action: Array = [{}, {}]      ## running hand motion per hand (punch / swin
 var _excepted: Array = []          ## objects we don't collide with (held, or just let go)
 var _stance := 0.0                 ## 0 standing .. 1 kneeling (smoothed)
 var _capsule: CapsuleShape3D
+var step_height := 0.3
 var _shape: CollisionShape3D
 var _hurt_cool := [0.0, 0.0]
 
@@ -81,7 +82,12 @@ func _ready() -> void:
 	floor_snap_length = 0.35
 	floor_stop_on_slope = true
 	floor_block_on_wall = true
+	# Loose items are not moving platforms: stepping off a log that rolls
+	# under the foot must not hand the body the log's spin as a jump.
+	platform_on_leave = CharacterBody3D.PLATFORM_ON_LEAVE_DO_NOTHING
+	platform_floor_layers = Planet.TERRAIN_LAYER
 	safe_margin = 0.02
+	step_height = Tuning.num("body", "step_height", step_height)
 	_shape = CollisionShape3D.new()
 	_capsule = CapsuleShape3D.new()
 	_capsule.radius = 0.24
@@ -279,8 +285,24 @@ func _move_body(delta: float, up: Vector3) -> void:
 		v_up += g * delta
 	velocity = v_flat + v_up
 	move_and_slide()
+	if is_on_floor() and is_on_wall() and wish.length() > 0.3 and not in_water:
+		_step_over(wish.normalized(), up)
 	var flat_speed := (velocity - up * velocity.dot(up)).length()
 	walk_phase += flat_speed * delta * 3.2
+
+
+## Something knee-high in the way (a log, a stone, a ledge): lift the foot over
+## it if there is room above and beyond, the way people step over things.
+func _step_over(dir: Vector3, up: Vector3) -> void:
+	var lift := up * step_height
+	var t := global_transform
+	if test_move(t, lift):
+		return
+	var over := t.translated(lift)
+	if test_move(over, dir * 0.12):
+		return
+	global_position += lift + dir * 0.12
+	apply_floor_snap()
 
 
 ## A kinematic body does not shove loose things by itself; do it by hand so

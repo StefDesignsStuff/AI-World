@@ -9,6 +9,10 @@ var _world: PhysicsSandboxWorld
 var _failures: Array = []
 var _passes := 0
 var _only := ""
+## Tests whose name ends in "_far" run 23.9 km from the world origin (the surface
+## of the 150 km planet), where positions snap to ~2 mm steps.
+const FAR_ORIGIN := Vector3(16900.0, 16900.0, 0.0)
+var _origin := Vector3.ZERO
 
 
 func _initialize() -> void:
@@ -20,15 +24,17 @@ func _initialize() -> void:
 
 func _run_all() -> void:
 	var tests := [
-		"test_materials", "test_friction_fire", "test_gentle_rub_no_fire",
+		"test_materials", "test_friction_fire", "test_friction_fire_far", "test_gentle_rub_no_fire", "test_gentle_rub_no_fire_far",
 		"test_fire_spreads_wet_resists", "test_rope_hangs_stone", "test_weak_rope_tears",
 		"test_wrap_lock_holds_bundle", "test_lod_dormant", "test_hand_strength",
 		"test_throw", "test_knapping", "test_dry_stick_snaps", "test_sapling_springs_back",
-		"test_sticky_attach",
+		"test_sticky_attach", "test_sapling_stands", "test_branch_springs_back", "test_thick_branch_snaps_first",
+		"test_leaves_shake_off", "test_pluck_leaf", "test_vine_pulled_down", "test_plant_spawner",
 	]
 	for t in tests:
-		if _only != "" and t != _only:
+		if _only != "" and not (t in _only.split(",")):
 			continue
+		_origin = FAR_ORIGIN if t.ends_with("_far") else Vector3.ZERO
 		_setup_scene()
 		print("--- ", t)
 		await call(t)
@@ -52,11 +58,11 @@ func _setup_scene() -> void:
 	box.size = Vector3(400, 1, 400)
 	cs.shape = box
 	ground.add_child(cs)
-	ground.position = Vector3(0, -0.5, 0)
+	ground.position = _origin + Vector3(0, -0.5, 0)
 	ground.collision_layer = 1
 	_root.add_child(ground)
 	_world = PhysicsSandboxWorld.new()
-	_world.lod.focus_override = [Vector3.ZERO]
+	_world.lod.focus_override = [_origin]
 	_root.add_child(_world)
 
 
@@ -120,23 +126,37 @@ func test_friction_fire() -> void:
 	check(result[0], "hard fast rubbing lights a fire (hotspot peak %.0f C after %.1f s)" % [result[1], result[2]])
 
 
+func test_friction_fire_far() -> void:
+	var result := await _rub(0.12, 3.0, 0.15, 60.0)
+	check(result[0], "23.9 km from the origin: hard rubbing still lights a fire (peak %.0f C after %.1f s)" % [result[1], result[2]])
+
+
+func test_gentle_rub_no_fire_far() -> void:
+	var result := await _rub(0.05, 1.0, 0.03, 30.0)
+	check(not result[0], "23.9 km from the origin: gentle rubbing still makes no fire (peak %.0f C)" % result[1])
+
+
 func test_gentle_rub_no_fire() -> void:
 	var result := await _rub(0.05, 1.0, 0.03, 30.0)
 	check(not result[0], "gentle slow rubbing does not light a fire (hotspot peak %.0f C)" % result[1])
 
 
 func _rub(amplitude: float, hz: float, press: float, max_time: float) -> Array:
-	var board := obj("wood_dry", SandboxObject.Shape.BOX, Vector3(0.6, 0.04, 0.15), Vector3(0, 0.02, 0))
-	var stick: SandboxObject = spawn("stick", Vector3(0, 0.04 + 0.35, 0))
-	var hand := make_hand(Vector3(0, 0.04 + 0.6, 0))
-	hand.grab_object(stick, Vector3(0, 0.04 + 0.6, 0))
+	var board := obj("wood_dry", SandboxObject.Shape.BOX, Vector3(0.6, 0.04, 0.15), _origin + Vector3(0, 0.02, 0))
+	var stick: SandboxObject = spawn("stick", _origin + Vector3(0, 0.04 + 0.35, 0))
+	var hand := make_hand(_origin + Vector3(0, 0.04 + 0.6, 0))
+	# The other hand holds the board still (an agent would kneel on it).
+	var hold := make_hand(board.global_position + Vector3(0.25, 0.02, 0))
+	hold.grab_object(board, hold.global_position)
+	hand.grab_object(stick, _origin + Vector3(0, 0.04 + 0.6, 0))
 	var t := 0.0
 	var lit := false
 	var peak := 0.0
 	var top_y := 0.04 + 0.6
 	while t < max_time:
-		hand.global_position = Vector3(sin(t * TAU * hz) * amplitude, top_y, 0)
+		hand.global_position = _origin + Vector3(sin(t * TAU * hz) * amplitude, top_y, 0)
 		hand.push_held(Vector3.DOWN, press)
+		hold.push_held(Vector3.DOWN, 0.1)
 		await physics_frame
 		t += 1.0 / 60.0
 		if not is_instance_valid(stick) or not is_instance_valid(board):
@@ -349,7 +369,9 @@ func test_sapling_springs_back() -> void:
 	var h := make_hand(rest_tip)
 	h.grab_flex(sap, tip)
 	for i in 90:
-		h.global_position = rest_tip + Vector3(0.8 * i / 90.0, -0.3 * i / 90.0, 0)
+		# Down as well as sideways: wood does not stretch, so the tip has to
+		# swing on an arc round the root.
+		h.global_position = rest_tip + Vector3(0.8 * i / 90.0, -0.5 * i / 90.0, 0)
 		await physics_frame
 	var bent: Vector3 = sap.pos[tip]
 	h.release()
@@ -384,3 +406,195 @@ func test_sticky_attach() -> void:
 	await seconds(0.5)
 	check(a.global_position.y > 0.25, "the glued stone comes along (y=%.2f)" % a.global_position.y)
 	check(plain.global_position.y < 0.1, "the plain one stays put")
+
+
+# ---------------------------------------------------------------- plants
+
+## A sapling planted a little crooked, in Hestia's 1.2x gravity, stays up and
+## doesn't snap under its own weight (it used to lose its top).
+func test_sapling_stands() -> void:
+	SandboxPhysics.use_flat_gravity(root.get_world_3d(), 11.77)
+	var up := Vector3(sin(deg_to_rad(8.0)), cos(deg_to_rad(8.0)), 0)
+	var sap := _world.plant_sapling(Vector3(0, -0.05, 0), up, 1.6, _root)
+	var snapped := [false]
+	sap.torn.connect(func(_a, _b): snapped[0] = true)
+	await seconds(4.0)
+	var tip: Vector3 = sap.pos[sap.count() - 1]
+	check(not snapped[0], "a crooked sapling doesn't snap under its own weight")
+	check(tip.y > 1.4, "it stays standing (tip %.2f m up)" % tip.y)
+
+
+func _pull(fb: FlexBody, idx: int, by: Vector3, secs: float) -> Hand:
+	var h := make_hand(fb.pos[idx])
+	h.grab_flex(fb, idx)
+	var start := h.global_position
+	var n := int(secs * 60.0)
+	for i in n:
+		h.global_position = start + by * float(i + 1) / n
+		await physics_frame
+	return h
+
+
+## Swings bit `idx` round bit 1 (the last fixed one) by `deg` about `axis`, the
+## way a hand pulling a branch down has to move: wood doesn't stretch.
+func _swing(fb: FlexBody, idx: int, deg: float, axis: Vector3, secs: float, strength: float = 350.0) -> Hand:
+	var h := make_hand(fb.pos[idx])
+	h.strength = strength
+	h.grab_flex(fb, idx)
+	var pivot: Vector3 = fb.pos[1]
+	var r: Vector3 = fb.pos[idx] - pivot
+	var n := int(secs * 60.0)
+	for i in n:
+		h.global_position = pivot + r.rotated(axis, deg_to_rad(deg) * float(i + 1) / n)
+		await physics_frame
+	return h
+
+
+func test_branch_springs_back() -> void:
+	var br := _world.grow_branch(Vector3(0, 1.8, 0), Vector3.RIGHT, 1.2, 0.02, 0, _root)
+	await seconds(1.0)
+	var tip := br.count() - 1
+	var rest: Vector3 = br.pos[tip]
+	var snapped := [false]
+	br.torn.connect(func(_a, _b): snapped[0] = true)
+	var h := await _swing(br, tip, -18.0, Vector3.BACK, 1.0)
+	var bent: Vector3 = br.pos[tip]
+	h.release()
+	await seconds(3.0)
+	check(not snapped[0], "a thin branch pulled down 35 cm doesn't snap")
+	check(bent.distance_to(rest) > 0.25, "it bends (tip moved %.2f m)" % bent.distance_to(rest))
+	check(br.pos[tip].distance_to(rest) < 0.08, "it springs back (%.2f m from where it grew)" % br.pos[tip].distance_to(rest))
+
+
+func _swing_two(a: FlexBody, b: FlexBody, deg: float) -> void:
+	var hs: Array = []
+	var piv: Array = []
+	var rs: Array = []
+	for fb in [a, b]:
+		var h := make_hand(fb.pos[fb.count() - 1])
+		h.strength = 1000.0
+		h.grab_flex(fb, fb.count() - 1)
+		hs.append(h)
+		piv.append(fb.pos[1])
+		rs.append(fb.pos[fb.count() - 1] - fb.pos[1])
+	for i in 60:
+		for k in 2:
+			hs[k].global_position = piv[k] + (rs[k] as Vector3).rotated(Vector3.BACK, deg_to_rad(deg) * (i + 1) / 60.0)
+		await physics_frame
+
+
+## Same bend, thick and thin: the thick one snaps, the twig just bends.
+func test_thick_branch_snaps_first() -> void:
+	var thin := _world.grow_branch(Vector3(0, 1.8, 0), Vector3.RIGHT, 1.0, 0.012, 0, _root)
+	var thick := _world.grow_branch(Vector3(0, 1.8, 2), Vector3.RIGHT, 1.0, 0.05, 0, _root)
+	var snap := {thin: false, thick: false}
+	thin.torn.connect(func(_a, _b): snap[thin] = true)
+	thick.torn.connect(func(_a, _b): snap[thick] = true)
+	await seconds(0.5)
+	await _swing_two(thin, thick, -35.0)
+	await frames(3)
+	check(snap[thick], "a thick branch bent hard snaps")
+	check(not snap[thin], "a thin twig bent just as far doesn't")
+
+
+func test_leaves_shake_off() -> void:
+	var br := _world.grow_branch(Vector3(0, 2.0, 0), Vector3.RIGHT, 1.2, 0.02, 12, _root)
+	var dropped: Array = []
+	br.leaf_dropped.connect(func(_b, leaf): dropped.append(leaf))
+	await seconds(1.0)
+	check(dropped.is_empty(), "leaves stay on a still branch")
+	var tip := br.count() - 1
+	var h := make_hand(br.pos[tip])
+	h.grab_flex(br, tip)
+	var start := h.global_position
+	for i in 120:
+		h.global_position = start + Vector3(0, sin(i / 60.0 * TAU * 4.0) * 0.25, 0)
+		await physics_frame
+	h.release()
+	check(dropped.size() >= 3, "shaking the branch knocks leaves off (%d of 12)" % dropped.size())
+	# A loose leaf drifts down much slower than a stone.
+	var leaf: SandboxObject = ObjectFactory.make("leaf")
+	_root.add_child(leaf)
+	leaf.global_position = Vector3(5, 3.0, 0)
+	var stone: SandboxObject = spawn("stone", Vector3(6, 3.0, 0))
+	var t_leaf := -1.0
+	var t_stone := -1.0
+	for i in 600:
+		await physics_frame
+		if t_stone < 0.0 and stone.global_position.y < 0.2:
+			t_stone = i / 60.0
+		if t_leaf < 0.0 and leaf.global_position.y < 0.2:
+			t_leaf = i / 60.0
+	if t_leaf < 0.0:
+		t_leaf = 10.0
+	check(t_leaf > t_stone * 2.0, "a leaf floats down slower than a stone (%.1f s vs %.1f s)" % [t_leaf, t_stone])
+
+
+func test_pluck_leaf() -> void:
+	var br := _world.grow_branch(Vector3(0, 1.8, 0), Vector3.RIGHT, 1.0, 0.02, 6, _root)
+	await seconds(0.5)
+	var at: Vector3 = br.leaves.world_transform(0).origin
+	var h := make_hand(at)
+	check(h.grab(), "the hand grabs at a leaf")
+	check(h.held_object != null and h.held_object.mat.name == "leaf", "and holds a plucked leaf")
+	check(br.leaves.items.size() == 5, "the branch has one leaf fewer (%d)" % br.leaves.items.size())
+
+
+func test_vine_pulled_down() -> void:
+	var v := _world.hang_vine(Vector3(0, 3.0, 0), 2.0, _root)
+	var loose := [false]
+	v.pulled_loose.connect(func(_b, _i): loose[0] = true)
+	await seconds(1.5)
+	# Holding on: it holds.
+	var h := await _pull(v, v.count() - 1, Vector3.ZERO, 0.5)
+	await seconds(0.5)
+	check(not loose[0], "a hanging vine holds while you hold on to it")
+	# Pull hard downwards: it tears off its branch.
+	h.strength = 2000.0
+	var start := h.global_position
+	for i in 60:
+		h.global_position = start + Vector3(0, -0.6 * (i + 1) / 60.0, 0)
+		await physics_frame
+		if loose[0]:
+			break
+	check(loose[0], "pulling hard tears the vine down")
+
+
+class FakeForest:
+	var trees: Array = []
+	func props_near(pos: Vector3, r: float, types: Array = []) -> Array:
+		var out := []
+		for t in trees:
+			if (t["xf"] as Transform3D).origin.distance_to(pos) <= r and (types.is_empty() or types.has(t["type"])):
+				out.append(t)
+		return out
+
+
+func test_plant_spawner() -> void:
+	var forest := FakeForest.new()
+	for i in 4:
+		var at := Vector3(8.0 + i * 3.0, 0.0, 0.0) if i < 3 else Vector3(70, 0, 0)
+		forest.trees.append({"type": "jungle", "xf": Transform3D(Basis(), at), "index": i})
+	var sp := PlantSpawner.new()
+	sp.world = _world
+	sp.source = forest
+	_root.add_child(sp)
+	sp.set_physics_process(false)   # the test moves the "agent" by hand
+	sp.update_near([Vector3.ZERO])
+	check(sp.live_count() == 3, "plants grow on the 3 trees near the agent, not the far one (%d)" % sp.live_count())
+	var vines := 0
+	var lowest := INF
+	for i in 3:
+		for fb in sp.parts_of(i):
+			if fb.mat.name == "vine":
+				vines += 1
+	await seconds(2.0)
+	for i in 3:
+		for fb in sp.parts_of(i):
+			if fb.mat.name == "vine":
+				lowest = minf(lowest, fb.pos[fb.count() - 1].y)
+	check(vines >= 6, "jungle trees get hanging vines (%d)" % vines)
+	check(lowest < 2.0, "a vine hangs low enough to grab from the ground (end %.1f m up)" % lowest)
+	sp.update_near([Vector3(500, 0, 0)])
+	await frames(2)
+	check(sp.live_count() == 0, "they go away when the agent leaves")

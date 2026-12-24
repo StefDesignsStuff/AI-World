@@ -9,10 +9,28 @@ extends Node3D
 var thermal := ThermalSystem.new()
 var flex := FlexSystem.new()
 var lod := PhysicsLOD.new()
+var plants: PlantSpawner = null   ## touchable plants on trees near agents (made if a planet is found)
+@export var spawn_plants := true
 
 
 func _ready() -> void:
 	process_physics_priority = -10   # run before bodies read their contacts
+	_find_plant_source.call_deferred()
+
+
+## Next to a planet that can list its trees (props_near), start the plant
+## spawner. Nothing to wire up in main.gd.
+func _find_plant_source() -> void:
+	if not spawn_plants or plants != null or get_parent() == null:
+		return
+	for n in get_parent().get_children():
+		if n.has_method("props_near"):
+			plants = PlantSpawner.new()
+			plants.name = "Plants"
+			plants.world = self
+			plants.source = n
+			add_child(plants)
+			return
 
 
 func _physics_process(delta: float) -> void:
@@ -39,4 +57,54 @@ func spawn(kind: String, at: Vector3, parent: Node = null, up: Vector3 = Vector3
 	(parent if parent else self).add_child(n)
 	if not (n is FlexBody):
 		n.global_position = at
+		# After the caller has turned it the way it wants (end of this frame).
+		(n as SandboxObject).lift_clear.call_deferred(up)
 	return n
+
+
+# ---------------------------------------------------------------- plants
+# For the planet: bendy plant parts that agents can pull, shake, break and
+# take. They sleep (cost nothing) until something touches them, and far from
+# agents the LOD puts them to sleep for good.
+
+## A living branch growing out of `base` along `dir` (it droops a little). It
+## bends when pulled or leaned on, springs back, snaps if bent too far, and
+## sheds leaves when shaken. `holder` = the tree's node, if it can move.
+func grow_branch(base: Vector3, dir: Vector3, length: float = 1.2, thickness: float = 0.02,
+		leaf_count: int = 10, parent: Node = null, holder: Node3D = null) -> FlexBody:
+	var up := -SandboxPhysics.gravity_at(base).normalized()
+	var d := dir.normalized()
+	var segs := clampi(int(round(length / 0.1)), 4, 24)
+	var pts := PackedVector3Array()
+	for i in segs + 1:
+		var t := float(i) / segs
+		# Grown shape: straight out, the far end hanging a little lower.
+		pts.append(base + d * length * t - up * length * 0.12 * t * t)
+	var fb := FlexBody.create_from_points("wood_green", pts, thickness, 0.85)
+	fb.pin(0, holder)
+	fb.pin(1, holder)
+	fb.set_rest_shape(SandboxPhysics.t("plants", "branch_root_pull", 0.03), SandboxPhysics.t("plants", "branch_tip_pull", 0.001))
+	if leaf_count > 0:
+		FlexLeaves.grow(fb, leaf_count)
+	(parent if parent else self).add_child(fb)
+	return fb
+
+
+## A vine hanging down from `top` (a branch). Pulling it hard enough
+## (plants.vine_hold_force) tears it down, which is how agents get vines.
+func hang_vine(top: Vector3, length: float = 2.5, parent: Node = null, holder: Node3D = null) -> FlexBody:
+	var down := SandboxPhysics.gravity_at(top).normalized()
+	var fb := FlexBody.create("vine", top, top + down * length, 0.012)
+	fb.pin(0, holder, Vector3.INF, SandboxPhysics.t("plants", "vine_hold_force", 600.0))
+	(parent if parent else self).add_child(fb)
+	return fb
+
+
+## A young tree: rooted at `at`, `height` tall.
+func plant_sapling(at: Vector3, up: Vector3 = Vector3.UP, height: float = 1.6, parent: Node = null) -> FlexBody:
+	var fb := FlexBody.create("wood_green", at, at + up * height, 0.03, clampi(int(height / 0.1), 4, 30), 0.85)
+	fb.pin(0)
+	fb.pin(1)
+	fb.set_rest_shape(SandboxPhysics.t("plants", "sapling_root_pull", 0.02), SandboxPhysics.t("plants", "sapling_tip_pull", 0.001))
+	(parent if parent else self).add_child(fb)
+	return fb

@@ -7,6 +7,7 @@ extends SceneTree
 const NEAR_OBJECTS := 300
 const FAR_OBJECTS := 3000
 const ROPES := 20
+const PLANT_TREES := 50   ## near trees, each with 3 leafy branches and 2 hanging vines
 
 
 func _initialize() -> void:
@@ -39,6 +40,15 @@ func _run() -> void:
 		world.spawn(kinds[i % kinds.size()], Vector3(cos(a) * d, rng.randf_range(0.2, 1.0), sin(a) * d), scene)
 	for i in ROPES:
 		world.spawn("vine", Vector3(rng.randf_range(-10, 10), 1.5, rng.randf_range(-10, 10)), scene)
+	# Bendy plants on trees around the agent (what the planet would spawn near
+	# agents): they sleep until touched.
+	for i in PLANT_TREES:
+		var base := Vector3(rng.randf_range(-25, 25), 0.0, rng.randf_range(-25, 25))
+		for k in 3:
+			var a2 := rng.randf() * TAU
+			world.grow_branch(base + Vector3(0, 1.6 + k * 0.4, 0), Vector3(cos(a2), 0.2, sin(a2)), 1.0, 0.02, 10, scene)
+		for k in 2:
+			world.hang_vine(base + Vector3(rng.randf_range(-0.8, 0.8), 3.2, rng.randf_range(-0.8, 0.8)), 2.4, scene)
 	# A few fires near the agent.
 	var lit := 0
 	for o in SandboxPhysics.objects:
@@ -48,6 +58,15 @@ func _run() -> void:
 	print("objects: %d, ropes: %d, fires: %d" % [SandboxPhysics.objects.size(), SandboxPhysics.flex_bodies.size(), lit])
 	for i in 120:
 		await physics_frame
+	for i in 360:
+		await physics_frame
+		if i % 60 == 0:
+			var kinds2 := {}
+			for fb in SandboxPhysics.flex_bodies:
+				if not fb.resting:
+					var key: String = fb.mat.name + ("_rooted" if fb.rest_pull.size() > 0 else "")
+					kinds2[key] = kinds2.get(key, 0) + 1
+			print("  settling %d s: %d simulated, awake %s" % [i / 60, world.flex.last_active, kinds2])
 	var frames := 300
 	var t0 := Time.get_ticks_usec()
 	for i in frames:

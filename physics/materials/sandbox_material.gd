@@ -9,7 +9,8 @@ var density: float = 1000.0          ## kg per cubic metre
 var hardness: float = 1.0            ## 0..10, harder scratches softer
 var friction: float = 0.5            ## Coulomb friction coefficient
 var flexibility: float = 0.0         ## 0 = rigid, 1 = floppy rope
-var max_bend_deg: float = 0.0        ## bend angle per joint before a flexible piece snaps
+var max_bend_deg: float = 0.0        ## (old) bend angle per joint before a flexible piece snaps; unused
+var max_strain: float = 0.0          ## how far the outside of a bent piece may stretch before it snaps (0.02 = 2 %)
 var tensile_strength: float = 0.0    ## N of pull before a rope / stick tears
 var toughness: float = 1.0           ## impulse (N*s) a piece can take before getting damaged
 var brittleness: float = 0.0         ## 0..1, how sharp the edges are when it breaks
@@ -33,6 +34,7 @@ static func from_dict(mat_name: String, d: Dictionary) -> SandboxMaterial:
 	m.friction = d.get("friction", m.friction)
 	m.flexibility = d.get("flexibility", m.flexibility)
 	m.max_bend_deg = d.get("max_bend_deg", m.max_bend_deg)
+	m.max_strain = d.get("max_strain", m.max_strain)
 	m.tensile_strength = d.get("tensile_strength", m.tensile_strength)
 	m.toughness = d.get("toughness", m.toughness)
 	m.brittleness = d.get("brittleness", m.brittleness)

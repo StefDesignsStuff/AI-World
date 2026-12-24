@@ -20,9 +20,9 @@
     "_comment": "Each object has a bulk temperature and a tiny 'hotspot' where rubbing happens. Rubbing heats the hotspot fast; it leaks into the bulk and the air. Ignition is checked on the hotspot, so only hard, fast rubbing starts fire.",
     "tick_interval": 0.1,
     "dormant_tick_interval": 2.0,
-    "hotspot_heat_capacity": 0.4,
-    "hotspot_to_bulk_rate": 0.016,
-    "hotspot_to_air_rate": 0.008,
+    "hotspot_heat_capacity": 0.2,
+    "hotspot_to_bulk_rate": 0.012,
+    "hotspot_to_air_rate": 0.006,
     "bulk_to_air_rate": 0.02,
     "contact_conduction_rate": 0.8,
     "friction_heat_fraction": 0.9,
@@ -32,7 +32,8 @@
     "flame_surface_fraction": 0.1,
     "wet_blocks_burning_above": 0.35,
     "drying_rate_per_degree": 0.0002,
-    "glow_start_temp": 250.0
+    "glow_start_temp": 250.0,
+    "max_temp": 1100.0
   },
 
   "fire": {
@@ -43,11 +44,49 @@
   },
 
   "impact": {
-    "_comment": "A hit damages an object when the impulse beats its toughness. A harder hitter does more damage. Broken brittle stone makes sharp edges (knapping).",
+    "_comment": "A hit damages an object when the impulse beats its toughness. Nothing breaks from a hit slower than safe_drop_speed (m/s) whatever its weight (a log dropped from knee height must not split). Non-brittle things lying on the ground take supported_damage_factor of the damage (they squash, they can't bend round the hit). A harder hitter does more damage. Broken brittle stone makes sharp edges (knapping).",
     "min_impulse": 1.5,
+    "min_hit_speed": 1.5,
+    "safe_drop_speed": 3.5,
+    "supported_damage_factor": 0.15,
     "damage_per_impulse": 0.3,
     "sharp_bonus_on_break": 0.5,
     "min_piece_size": 0.03
+  },
+
+  "contact": {
+    "_comment": "rolling_damping: how fast spin dies (per second) while touching something. Stands in for the squashing that brakes rolling and rocking in real life.",
+    "rolling_damping": 2.0,
+    "_comment2": "rolling_damping_pushed: used instead while an agent's body is shoving it, so a log you walk into rolls away.",
+    "rolling_damping_pushed": 0.3,
+    "_comment3": "rolling_resistance: steady brake on rolling round things (sticks, stones), like squashing soil. A round thing stops on slopes gentler than about this (0.05 = 3 degrees) and rolls down steeper ones.",
+    "rolling_resistance": 0.05
+  },
+
+  "plants": {
+    "_comment": "Rooted wood (saplings, branches) springs back to its grown shape. *_root_pull / *_tip_pull = how hard (0..1 per solver pass) at the root and at the tip.",
+    "sapling_root_pull": 0.02,
+    "sapling_tip_pull": 0.001,
+    "branch_root_pull": 0.03,
+    "branch_tip_pull": 0.001,
+    "leaf_shake_speed": 2.5,
+    "leaf_drop_rate": 3.0,
+    "vine_hold_force": 600.0,
+    "_comment2": "leaf_shake_speed (m/s): a branch bit moving faster than this starts shaking leaves off, leaf_drop_rate per second at that speed. vine_hold_force (N): pull that tears a hanging vine off its branch."
+  },
+
+  "plant_spawner": {
+    "_comment": "Touchable plants (branches, hanging vines, saplings) appear on trees within spawn_radius m of an agent and go away when nobody is within despawn_radius. max_trees caps how many trees have them at once.",
+    "spawn_radius": 25.0,
+    "despawn_radius": 40.0,
+    "max_trees": 80,
+    "check_every_s": 1.0
+  },
+
+  "air": {
+    "_comment": "Air drag on loose things: 0.5 * density * drag * area * speed^2. Hestia air is ~1.5x Earth's, so leaves flutter down slowly and thrown things barely notice.",
+    "density": 1.8,
+    "drag": 1.8
   },
 
   "abrasion": {
@@ -66,7 +105,7 @@
     "contact_memory": 0.15,
     "grip_slip_force": 400.0,
     "cord_stiffness": 0.3,
-    "axial_stiffness": 20000.0
+    "axial_stiffness": 20000.0, "bend_gain": 1.0, "cord_slack": 0.04
   },
 
   "knot": {
@@ -85,12 +124,11 @@
   },
 
   "hands": {
-    "_comment": "Hands pull held things with a spring that is capped by body strength. Too heavy = can't lift.",
+    "_comment": "Hands steer held things to the hand in hold_response_steps physics steps, capped by body strength. Too heavy = can't lift. press_give = how far (m) a pressed thing may sink past the hand before the hand pulls it back.",
     "default_strength": 350.0,
-    "spring": 400.0,
-    "damping": 30.0,
-    "angular_spring": 400.0,
-    "angular_damping": 30.0,
+    "hold_response_steps": 1.5,
+    "turn_response_steps": 1.5,
+    "press_give": 0.03,
     "reach": 1.2,
     "throw_impulse_per_strength": 0.03,
     "push_force_fraction": 1.0,
@@ -102,14 +140,14 @@
   "materials": {
     "wood_dry": {
       "color": [0.55, 0.40, 0.25], "density": 550.0, "hardness": 2.0, "friction": 0.55,
-      "flexibility": 0.15, "max_bend_deg": 25.0, "tensile_strength": 900.0,
+      "flexibility": 0.15, "max_bend_deg": 25.0, "max_strain": 0.01, "tensile_strength": 900.0,
       "toughness": 3.0, "brittleness": 0.3,
       "flammability": 0.8, "ignition_temp": 380.0, "burn_temp": 750.0, "burn_rate": 0.012,
       "specific_heat": 1700.0, "absorbency": 0.4, "stickiness": 0.0
     },
     "wood_green": {
       "color": [0.45, 0.50, 0.25], "density": 800.0, "hardness": 1.5, "friction": 0.6,
-      "flexibility": 0.55, "max_bend_deg": 110.0, "tensile_strength": 1200.0,
+      "flexibility": 0.55, "max_bend_deg": 110.0, "max_strain": 0.03, "tensile_strength": 1200.0,
       "toughness": 5.0, "brittleness": 0.05,
       "flammability": 0.3, "ignition_temp": 520.0, "burn_temp": 650.0, "burn_rate": 0.006,
       "specific_heat": 2400.0, "absorbency": 0.2, "stickiness": 0.0
@@ -136,7 +174,7 @@
       "specific_heat": 1500.0, "absorbency": 0.9, "stickiness": 0.0
     },
     "leaf": {
-      "color": [0.30, 0.60, 0.25], "density": 300.0, "hardness": 0.2, "friction": 0.5,
+      "color": [0.30, 0.60, 0.25], "density": 55.0, "hardness": 0.2, "friction": 0.5,
       "flexibility": 0.95, "max_bend_deg": 180.0, "tensile_strength": 20.0,
       "toughness": 0.2, "brittleness": 0.0,
       "flammability": 0.2, "ignition_temp": 450.0, "burn_temp": 550.0, "burn_rate": 0.05,

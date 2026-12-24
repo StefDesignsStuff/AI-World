@@ -7,6 +7,7 @@ extends RefCounted
 const KINDS := [
 	"stick", "green_stick", "log", "stone", "flint", "grass_bundle",
 	"leaf", "resin", "mud", "bone", "vine", "sapling", "board", "berry",
+	"branch",
 ]
 
 
@@ -26,7 +27,11 @@ static func make(kind: String, at: Vector3 = Vector3.ZERO, up: Vector3 = Vector3
 		"grass_bundle":
 			return SandboxObject.create("dry_grass", SandboxObject.Shape.BOX, Vector3(0.18, 0.06, 0.12))
 		"leaf":
-			return SandboxObject.create("leaf", SandboxObject.Shape.BOX, Vector3(0.12, 0.005, 0.07))
+			# Real leaves are ~0.3 mm thick. This one is 8 mm so the engine can't
+			# push its middle through the one-sided terrain (it lets things sink
+			# up to penetration_slop = 3 mm), and its material is light so it
+			# still weighs a real leaf's ~4 g.
+			return SandboxObject.create("leaf", SandboxObject.Shape.BOX, Vector3(0.12, 0.008, 0.07))
 		"resin":
 			return SandboxObject.create("resin", SandboxObject.Shape.SPHERE, Vector3.ONE * 0.04)
 		"mud":
@@ -41,11 +46,18 @@ static func make(kind: String, at: Vector3 = Vector3.ZERO, up: Vector3 = Vector3
 		"vine":
 			var side := up.cross(Vector3.FORWARD if absf(up.dot(Vector3.FORWARD)) < 0.9 else Vector3.RIGHT).normalized()
 			return FlexBody.create("vine", at - side * 0.9, at + side * 0.9, 0.012, 50)
+		"branch":
+			# A broken-off leafy twig lying around: thin green wood with leaves.
+			var side2 := up.cross(Vector3.FORWARD if absf(up.dot(Vector3.FORWARD)) < 0.9 else Vector3.RIGHT).normalized()
+			var br := FlexBody.create("wood_green", at - side2 * 0.45, at + side2 * 0.45, 0.015, 9, 0.85)
+			FlexLeaves.grow(br, 8)
+			return br
 		"sapling":
 			# Rooted green wood: bends a lot, springs back, snaps if bent too far.
 			var fb := FlexBody.create("wood_green", at, at + up * 1.6, 0.03, 16, 0.85)
 			fb.pin(0)
 			fb.pin(1)
+			fb.set_rest_shape(SandboxPhysics.t("plants", "sapling_root_pull", 0.25), SandboxPhysics.t("plants", "sapling_tip_pull", 0.01))
 			return fb
 	push_warning("ObjectFactory: unknown kind '%s'" % kind)
 	return null

@@ -14,6 +14,8 @@ extends Node3D
 signal torn(body: FlexBody, new_piece: FlexBody)
 signal locked(body: FlexBody, lock: FrictionLock)
 signal unlocked(body: FlexBody, lock: FrictionLock)
+signal leaf_dropped(body: FlexBody, leaf: SandboxObject)
+signal pulled_loose(body: FlexBody, index: int)   ## a pin with a hold force gave way (vine pulled off a tree)
 
 var mat: SandboxMaterial
 var radius: float = 0.01
@@ -56,6 +58,13 @@ var _splitting := false
 var resting := false            ## asleep: lying still, skipped until disturbed
 var _still_frames := 0
 var _frame_start := PackedVector3Array()
+var leaves: FlexLeaves = null          ## leaves on a branch (pictures until they come off)
+var rest_pose := PackedVector3Array()   ## rooted plants: where each bit sits when left alone
+var rest_pull := PackedFloat32Array()   ## how hard each bit is pulled back there (per iteration)
+var _spawn_checks := 30          ## steps left of full under-the-ground checks
+var _check_cursor := 0
+var _aabb_cache := AABB()
+var _aabb_frame := -1
 var _last_h: float = 1.0 / 120.0
 
 
@@ -135,10 +144,16 @@ func center() -> Vector3:
 
 
 func aabb() -> AABB:
+	# A resting rope doesn't move: reuse the box (hundreds of sleeping plants
+	# near agents are asked for it every frame).
+	if resting and _aabb_frame >= 0:
+		return _aabb_cache
 	var box := AABB(pos[0], Vector3.ZERO)
 	for p in pos:
 		box = box.expand(p)
-	return box.grow(radius)
+	_aabb_cache = box.grow(radius)
+	_aabb_frame = 0 if resting else -1
+	return _aabb_cache
 
 
 func distance_to_point(p: Vector3) -> float:
@@ -167,7 +182,58 @@ func total_length() -> float:
 
 ## Pin particle i. node = null pins it to a fixed world point.
 ## A SandboxObject node couples both ways; any other Node3D (a hand) is kinematic.
-func pin(i: int, node: Node3D = null, world_point: Vector3 = Vector3.INF) -> void:
+## The loose ends past the first and last pin just hang. A chain of 80 bits
+## solved only by sharing corrections converged so slowly that a 2.4 m vine
+## hanging from a branch stretched by 30 cm, and then a hand holding its end
+## "felt" a huge fake pull. Here each bit is simply kept within one segment of
+## the one before it, counting out from the pin (no stretching, only that).
+func _hang_tails(n: int) -> void:
+	if pins.is_empty():
+		return
+	# Only ropes hanging from something fixed (a branch): one held in a hand
+	# is being worked (wound, tied) and keeps the softer old behaviour.
+	var first := n
+	var last := -1
+	for k in pins.keys():
+		var nd = pins[k]["node"]
+		if nd != null and not (nd is StaticBody3D):
+			return
+		first = mini(first, k)
+		last = maxi(last, k)
+	# Only the freely hanging part: stop at the first bit that touches
+	# something, or a rope wound round a stick would be pulled through it.
+	var limit := segment_length * 1.002
+	for i in range(last, n - 1):
+		if contact_timer[i + 1] > 0.0 or self_contact_timer[i + 1] > 0.0:
+			break
+		var d := pos[i + 1] - pos[i]
+		var l := d.length()
+		if l > limit and inv_mass[i + 1] > 0.0:
+			pos[i + 1] = pos[i] + d * (limit / l)
+	for i in range(first, 0, -1):
+		if contact_timer[i - 1] > 0.0 or self_contact_timer[i - 1] > 0.0:
+			break
+		var d := pos[i - 1] - pos[i]
+		var l := d.length()
+		if l > limit and inv_mass[i - 1] > 0.0:
+			pos[i - 1] = pos[i] + d * (limit / l)
+
+
+## Makes the current shape the one it springs back to. `root` and `tip` are
+## the pull back per solver pass at the first and last bit (0..1); in between
+## it falls off with the square of the distance from the root.
+func set_rest_shape(root: float, tip: float) -> void:
+	rest_pose = pos.duplicate()
+	rest_pull.resize(pos.size())
+	var n := pos.size()
+	for i in n:
+		var t: float = float(i) / maxf(n - 1, 1)
+		rest_pull[i] = lerpf(root, tip, 1.0 - (1.0 - t) * (1.0 - t))
+
+
+## `hold` > 0: the pin lets go when the rope pulls on it harder than that (N),
+## like a vine torn down from the branch it grows on.
+func pin(i: int, node: Node3D = null, world_point: Vector3 = Vector3.INF, hold: float = 0.0) -> void:
 	if i < 0 or i >= pos.size():
 		return
 	wake()
@@ -175,10 +241,16 @@ func pin(i: int, node: Node3D = null, world_point: Vector3 = Vector3.INF) -> voi
 	var local := wp
 	if node != null:
 		local = node.global_transform.affine_inverse() * wp
-	pins[i] = {"node": node, "local": local, "world": wp}
+	pins[i] = {"node": node, "local": local, "world": wp, "hold": hold}
 	inv_mass[i] = 0.0
 	pos[i] = wp
 	prev[i] = wp
+
+
+func _let_go(i: int) -> void:
+	if pins.has(i) and pins[i].get("hold", 0.0) > 0.0:
+		unpin(i)
+		pulled_loose.emit(self, i)
 
 
 func unpin(i: int) -> void:
@@ -241,6 +313,7 @@ func wants_flex_contacts(others: Array) -> bool:
 
 func wake() -> void:
 	resting = false
+	_aabb_frame = -1
 	_still_frames = 0
 
 
@@ -286,26 +359,32 @@ func solve_constraints(h: float) -> void:
 		pos[i] += corr * (wi / ws)
 		pos[j] -= corr * (wj / ws)
 	if bend_stiffness > 0.001:
-		# Straightness: each particle wants to continue the line of the previous two.
-		var k := bend_stiffness * 0.5
+		# Straightness, the symmetric way (triangle bending): each middle bit is
+		# pulled toward the centre of itself and its two neighbours, and the
+		# neighbours toward it, weighted by mass. The old one-sided "continue
+		# the line" rule made a sagging sapling zig-zag by 50 degrees per joint
+		# until it snapped by itself.
+		var k := minf(bend_stiffness * float(SandboxPhysics.t("flex", "bend_gain", 1.0)), 1.0)
 		for i in range(1, n - 1):
 			var a := i - 1
 			var b := i + 1
-			var dir := pos[i] - pos[a]
-			var dl := dir.length()
-			if dl < 1e-7:
-				continue
-			var target := pos[i] + dir * (segment_length / dl)
-			var d := (target - pos[b]) * k
 			var wa := inv_mass[a]
+			var wi := inv_mass[i]
 			var wb := inv_mass[b]
-			if wa > 0.0 and wb > 0.0:
-				pos[b] += d * 0.5
-				pos[a] -= d * 0.5
-			elif wb > 0.0:
-				pos[b] += d
-			elif wa > 0.0:
-				pos[a] -= d
+			var W := wa + 2.0 * wi + wb
+			if W <= 0.0:
+				continue
+			var d := (pos[i] - (pos[a] + pos[i] + pos[b]) / 3.0) * k
+			pos[a] += d * (2.0 * wa / W)
+			pos[b] += d * (2.0 * wb / W)
+			pos[i] -= d * (4.0 * wi / W)
+	_hang_tails(n)
+	if rest_pull.size() == n:
+		# Rooted plants: wood remembers its shape. Stiff near the root, soft at
+		# the tip, so a pulled branch bends along its length and springs back.
+		for i in n:
+			if inv_mass[i] > 0.0 and rest_pull[i] > 0.0:
+				pos[i] += (rest_pose[i] - pos[i]) * rest_pull[i]
 
 
 func _add_body_impulse(body: SandboxObject, impulse: Vector3, at: Vector3) -> void:
@@ -452,16 +531,46 @@ func _penetration(p: Vector3, o: SandboxObject) -> Array:
 func collide_static(space: PhysicsDirectSpaceState3D, query: PhysicsShapeQueryParameters3D, h: float) -> void:
 	var sphere := query.shape as SphereShape3D
 	sphere.radius = radius
+	var up := -SandboxPhysics.gravity_at(center()).normalized()
+	if up == Vector3.ZERO:
+		up = Vector3.UP
+	# Terrain is a one-sided triangle mesh: once a bit's centre slips under it
+	# the sphere test no longer sees it and the rope falls out of the world.
+	# So: sweep every moving bit from where it was at the start of the frame,
+	# and look down from above for bits that are already under the surface
+	# (all of them for a while after spawning, when a rope laid across a slope
+	# starts half inside the hill; then a few per frame).
+	var dig: float = SandboxPhysics.t("flex", "under_ground_check", 0.12)
+	var check_all := _spawn_checks > 0
+	if check_all:
+		_spawn_checks -= 1
+	_check_cursor = (_check_cursor + 1) % 4
+	var have_start := _frame_start.size() == pos.size()
 	for i in pos.size():
 		if inv_mass[i] == 0.0:
 			continue
-		# Fast particles: ray from last position so they can't tunnel into the ground.
-		var step := pos[i] - prev[i]
-		if step.length() > radius:
-			var rq := PhysicsRayQueryParameters3D.create(prev[i], pos[i] + step.normalized() * radius, query.collision_mask)
+		var from: Vector3 = _frame_start[i] if have_start else prev[i]
+		var step := pos[i] - from
+		# Only the centre's own path: a ray stretched past it caught the ground a
+		# bit lying on it was sliding along and made it twitch.
+		if step.length() > radius * 0.5:
+			var rq := PhysicsRayQueryParameters3D.create(from, pos[i], query.collision_mask)
 			var rh := space.intersect_ray(rq)
 			if not rh.is_empty():
 				pos[i] = rh["position"] + rh["normal"] * radius
+		if check_all or i % 4 == _check_cursor:
+			# Look down onto the bit from above. Landing on an upward face that
+			# the bit can't see from below (the terrain is one-sided) means it
+			# is under the ground. Under a branch or a rock the bit sees its
+			# underside, so a rope hanging from a tree stays where it is.
+			var reach := 1.0 if check_all else dig
+			var dq := PhysicsRayQueryParameters3D.create(pos[i] + up * reach, pos[i], query.collision_mask)
+			var dh := space.intersect_ray(dq)
+			if not dh.is_empty() and (dh["normal"] as Vector3).dot(up) > 0.3:
+				var uq := PhysicsRayQueryParameters3D.create(pos[i], dh["position"], query.collision_mask)
+				if space.intersect_ray(uq).is_empty():
+					pos[i] = dh["position"] + dh["normal"] * radius
+					prev[i] = pos[i]
 		query.transform = Transform3D(Basis.IDENTITY, pos[i])
 		var info := space.get_rest_info(query)
 		if info.is_empty():
@@ -514,6 +623,8 @@ func end_step(dt: float) -> void:
 			self_contact_timer[i] -= dt
 	_lock_cooldown = max(0.0, _lock_cooldown - dt)
 	_check_breaks()
+	if leaves:
+		leaves.step(dt)
 	_lock_check_accum += dt
 	if _lock_check_accum >= float(SandboxPhysics.t("knot", "check_interval", 0.2)):
 		_lock_check_accum = 0.0
@@ -557,7 +668,11 @@ func _solve_cords(dt: float) -> void:
 		var ib := _pin_inv_mass(b)
 		var tension := 0.0
 		if ia + ib <= 0.0:
-			tension = stretch / max(rest, 1e-4) * axial
+			# Both ends held still. The particle chain always stretches a
+			# little under its own weight (a 2 m vine by ~5 cm); that is not
+			# tension, or a vine hanging from a branch would tear itself down.
+			var slack: float = rest * float(SandboxPhysics.t("flex", "cord_slack", 0.04))
+			tension = maxf(0.0, stretch - slack) / max(rest, 1e-4) * axial
 		else:
 			var rate := -va.dot(da) - vb.dot(db)
 			var lam: float = max(0.0, (rate + beta * stretch / dt) / (ia + ib))
@@ -566,9 +681,15 @@ func _solve_cords(dt: float) -> void:
 				_add_body_impulse(na, da * lam, pos[a])
 			if ib > 0.0:
 				_add_body_impulse(nb, db * lam, pos[b])
+		if tension <= 0.0:
+			continue   # not pulling: lets a rooted branch fall asleep
 		cord_tension.append([a, b, tension])
 		pin_force[a] = max(pin_force.get(a, 0.0), tension)
 		pin_force[b] = max(pin_force.get(b, 0.0), tension)
+		for e in [a, b]:
+			var hold: float = pins[e].get("hold", 0.0)
+			if hold > 0.0 and tension > hold:
+				_let_go.call_deferred(e)
 		for s in range(a, b):
 			segment_force[s] = max(segment_force[s], tension)
 
@@ -599,8 +720,12 @@ func _check_breaks() -> void:
 				_splitting = true
 				split_at.call_deferred((c[0] + c[1]) / 2)
 				return
-	if mat.flexibility < 0.9 and mat.max_bend_deg > 0.0 and mat.max_bend_deg < 179.0:
-		var limit := deg_to_rad(mat.max_bend_deg)
+	if mat.flexibility < 0.9 and mat.max_strain > 0.0:
+		# Wood snaps when its outside surface stretches too much: strain =
+		# thickness / bend radius. So a thin twig bends a lot before it breaks
+		# and a thick branch hardly at all, like the real thing. Bend radius per
+		# joint ~ segment length / joint angle.
+		var limit := mat.max_strain * segment_length / maxf(radius, 1e-4)
 		for i in range(1, pos.size() - 1):
 			var a := pos[i] - pos[i - 1]
 			var b := pos[i + 1] - pos[i]
@@ -640,12 +765,22 @@ func split_at(i: int) -> void:
 		for k in pins.keys():
 			if k > i:
 				piece.pins[k - (i + 1)] = pins[k]
+		if rest_pull.size() == pos.size():
+			piece.rest_pose = rest_pose.slice(i + 1)
+			piece.rest_pull = rest_pull.slice(i + 1)
+		if leaves:
+			leaves.split(i, piece)
 		piece.name = name + "_piece"
 		get_parent().add_child(piece)
 	var keep := i + 1
 	for k in pins.keys():
 		if k >= keep:
 			pins.erase(k)
+	if leaves and piece == null:
+		leaves.split(i, null)
+	if rest_pull.size() == pos.size():
+		rest_pose.resize(keep)
+		rest_pull.resize(keep)
 	pos.resize(keep)
 	prev.resize(keep)
 	inv_mass.resize(keep)
@@ -870,10 +1005,14 @@ func _build_render() -> void:
 	_render_mat.roughness = 0.95
 	_multimesh.material_override = _render_mat
 	add_child(_multimesh)
+	if leaves:
+		leaves.build_render(self)
 	_update_render()
 
 
 func _update_render() -> void:
+	if leaves:
+		leaves.update_render()
 	if _multimesh == null:
 		return
 	var mm := _multimesh.multimesh

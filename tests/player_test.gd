@@ -44,7 +44,7 @@ func _run() -> void:
 	main.leave_body()   # stop the keyboard from writing controls; the test drives the body
 	b = main.body
 	await secs(2.0)
-	for t in ["stand", "walk", "tree", "grab", "eat", "fire", "knot", "swim"]:
+	for t in ["stand", "walk", "tree", "pile", "treehit", "grab", "eat", "fire", "knot", "swim"]:
 		if only == "" or only == t:
 			await call("test_" + t)
 			b.controls.reset()
@@ -181,6 +181,7 @@ func test_eat() -> void:
 
 ## Fire plough by hand: kneel, hold a stick upright on a dry board, press and rub.
 func test_fire() -> void:
+	await clear_loose_items()
 	b.controls.crouch = true
 	await secs(1.0)
 	var up := b.up_dir()
@@ -190,6 +191,14 @@ func test_fire() -> void:
 	board.global_basis = Basis(side, up, side.cross(up)).orthonormalized()
 	await secs(1.5)
 	var top := board.global_position + up * 0.02
+	# The left hand holds the board down at one end. A loose board slides
+	# away under a firm rub, like a real one would.
+	b.controls.hand_target[0] = b.to_eye_space(top - side * 0.22)
+	await secs(0.6)
+	b.controls.grab[0] = true
+	await frames(2)
+	b.controls.grab[0] = false
+	check(b.left.held_object == board, "left hand holds the board down")
 	var grip := top + up * 0.62
 	b.controls.hand_target[1] = b.to_eye_space(grip)
 	await secs(0.6)
@@ -208,6 +217,7 @@ func test_fire() -> void:
 		# Same motion as holding R + F in game: fast sideways rubbing, pressing down.
 		b.controls.hand_target[1] = base + Vector3(sin(t * TAU * 3.0) * 0.12, 0, 0)
 		b.controls.press[1] = 0.15
+		b.controls.press[0] = 0.15
 		await physics_frame
 		t += 1.0 / 60.0
 		if not is_instance_valid(stick) or not is_instance_valid(board):
@@ -295,3 +305,113 @@ func test_swim() -> void:
 	check(b.global_position.distance_to(start) > 1.5, "swam %.1f m" % b.global_position.distance_to(start))
 	main.move_body_to_new_spot()
 	await secs(1.0)
+
+
+## Removes the starter pile and leftovers so a test starts on bare ground
+## (otherwise the new board can land on a stick from the pile).
+func clear_loose_items() -> void:
+	for n in main.physics_world.find_children("*", "SandboxObject", true, false):
+		n.queue_free()
+	await secs(0.2)
+
+
+## Turns the body to the direction where the ground ahead is flattest, so the
+## pile isn't laid down a hillside (where round things just roll away).
+func face_flattest_way(reach: float) -> void:
+	var up := b.up_dir()
+	var side := up.cross(Vector3.RIGHT if absf(up.x) < 0.9 else Vector3.FORWARD).normalized()
+	var best_dir := b.heading
+	var best_bump := INF
+	for k in 16:
+		var d := side.rotated(up, TAU * k / 16.0)
+		var bump := 0.0
+		for j in range(1, 11):
+			var q: Vector3 = main.planet.surface_point((b.global_position + d * reach * j / 10.0).normalized(), false)
+			bump = maxf(bump, absf(q.length() - b.global_position.length()))
+		if bump < best_bump:
+			best_bump = bump
+			best_dir = d
+	print("      flattest way ahead: ground within %.2f m over %.0f m" % [best_bump, reach])
+	b.place_at(main.planet.surface_point(b.global_position.normalized(), false), best_dir)
+	await secs(1.0)
+
+
+## Walk straight through a row of every kind of item lying on the terrain.
+## Nothing may fall into the ground, get flung, or stop or launch the body.
+func test_pile() -> void:
+	await clear_loose_items()
+	await face_flattest_way(5.0)
+	var up := b.up_dir()
+	var pw: PhysicsSandboxWorld = main.physics_world
+	var things: Array = []
+	var kinds := ["stick", "green_stick", "log", "stone", "flint", "grass_bundle", "leaf", "resin", "mud", "bone", "board", "berry"]
+	for i in kinds.size():
+		var at: Vector3 = main.planet.surface_point((b.global_position + b.heading * (1.0 + i * 0.35) + up * 0.3).normalized(), false)
+		var o: SandboxObject = pw.spawn(kinds[i], at + up * 0.25, null, up)
+		# Lying across the path, the way they'd fall.
+		var across := b.heading.cross(up).normalized()
+		o.global_basis = Basis(b.heading, across, b.heading.cross(across)).orthonormalized()
+		things.append(o)
+	await secs(3.0)
+	var sunk := []
+	for o in things:
+		if is_instance_valid(o):
+			var g: Vector3 = main.planet.surface_point(o.global_position.normalized(), false)
+			if o.global_position.length() < g.length() - 0.05:
+				sunk.append(o.name)
+	check(sunk.is_empty(), "items dropped on the terrain stay on top %s" % [sunk])
+	var start := b.global_position
+	var top := 0.0
+	var worst_gap := 0.0
+	b.controls.move = Vector2(0, 1)
+	for f in 240:
+		await physics_frame
+		for o in things:
+			if is_instance_valid(o):
+				top = maxf(top, o.linear_velocity.length())
+		worst_gap = maxf(worst_gap, ground_gap())
+	b.controls.move = Vector2.ZERO
+	var walked := (b.global_position - start).length()
+	check(walked > 3.0, "walked through the pile (%.1f m in 4 s)" % walked)
+	check(worst_gap < 0.45, "the pile doesn't launch the body (highest %.2f m above ground)" % worst_gap)
+	check(top < 6.0, "walking doesn't fling things (fastest %.1f m/s)" % top)
+	var lost := 0
+	for o in things:
+		if is_instance_valid(o):
+			var g: Vector3 = main.planet.surface_point(o.global_position.normalized(), false)
+			if o.global_position.length() < g.length() - 0.05:
+				lost += 1
+			o.queue_free()
+	check(lost == 0, "nothing was trodden into the ground (%d)" % lost)
+	main.move_body_to_new_spot()
+	await secs(1.0)
+
+
+## Throw things hard at a real tree trunk: they bounce off, none goes through.
+func test_treehit() -> void:
+	var pl: Planet = main.planet
+	var best := -1
+	var best_d := INF
+	for i in pl._prop_type.size():
+		if int(pl._prop_type[i]) > 2:
+			continue
+		var d := pl._prop_position(i).distance_to(b.global_position)
+		if d < best_d:
+			best_d = d
+			best = i
+	var trunk := pl._prop_position(best)
+	var info: Dictionary = pl._collider_for(int(pl._prop_type[best]))
+	var up := Planet.up_at(trunk)
+	var side := up.cross(Vector3.RIGHT if absf(up.x) < 0.9 else Vector3.FORWARD).normalized()
+	var through := []
+	for k in ["stone", "flint", "stick", "bone", "berry", "resin", "mud"]:
+		var from := trunk + up * 1.0 + side * 2.0
+		var o: SandboxObject = main.physics_world.spawn(k, from, null, up)
+		o.linear_velocity = -side * 25.0
+		await secs(0.5)
+		if is_instance_valid(o):
+			var rel := o.global_position - trunk
+			if rel.dot(side) < -info["r"] - 0.05 and (rel - side * rel.dot(side) - up * rel.dot(up)).length() < info["r"]:
+				through.append(k)
+			o.queue_free()
+	check(through.is_empty(), "things thrown at 25 m/s bounce off a tree trunk %s" % [through])

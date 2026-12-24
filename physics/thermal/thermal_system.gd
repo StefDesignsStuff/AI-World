@@ -147,6 +147,12 @@ func _tick_object(o: SandboxObject, dt: float) -> void:
 			o.temperature = min(o.temperature, 100.0)
 			o.hotspot_temp = min(o.hotspot_temp, 100.0)
 
+	# Nothing here gets hotter than a wood fire's hottest spot; without a cap,
+	# rubbing a burning stick kept stacking heat into thousands of degrees.
+	var max_t: float = SandboxPhysics.t("heat", "max_temp", 1100.0)
+	o.hotspot_temp = min(o.hotspot_temp, max_t)
+	o.temperature = min(o.temperature, max_t)
+
 	if o.burning:
 		if o.wetness > wet_block:
 			o.extinguish()

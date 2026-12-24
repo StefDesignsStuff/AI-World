@@ -4,6 +4,7 @@ extends RefCounted
 ## (needed for wraps crossing over themselves, which is what makes knots hold).
 
 var _query: PhysicsShapeQueryParameters3D
+var last_active := 0   ## ropes/plants simulated in the last step (for the benchmark)
 
 
 func _init() -> void:
@@ -18,6 +19,7 @@ func step(dt: float, space: PhysicsDirectSpaceState3D) -> void:
 	for fb in SandboxPhysics.flex_bodies:
 		if is_instance_valid(fb) and fb.is_inside_tree() and not fb.dormant and not fb.is_queued_for_deletion():
 			awake_list.append(fb)
+	last_active = 0
 	if awake_list.is_empty():
 		return
 	var substeps: int = int(SandboxPhysics.t("flex", "substeps", 2))
@@ -61,7 +63,9 @@ func step(dt: float, space: PhysicsDirectSpaceState3D) -> void:
 		if fb.resting and not moving_near and not fb.has_moving_pins():
 			continue
 		fb.resting = false
+		fb._aabb_frame = -1
 		active.append(fb)
+	last_active = active.size()
 	if active.is_empty():
 		return
 	# Only ropes that touch each other (or wrap onto themselves) need rope-rope contacts.
