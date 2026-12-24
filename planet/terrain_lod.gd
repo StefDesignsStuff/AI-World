@@ -103,6 +103,12 @@ func refresh_faces(faces: PackedInt32Array) -> void:
 			_build_col_tile(t)
 
 
+func _physics_process(_delta: float) -> void:
+	if planet == null or planet.building or planet._faces.is_empty():
+		return
+	update_collision()
+
+
 func _process(delta: float) -> void:
 	if planet == null or planet.building or planet._faces.is_empty():
 		return
@@ -134,12 +140,6 @@ func update_now() -> void:
 				if lv > 0:
 					want[fi] = lv
 		_cam_want = want
-	# collision under agents and loose objects
-	var col := {}
-	if _max_level >= 0:
-		for p in _physics_points():
-			for fi_d in _faces_near(p, _col_r):
-				col[fi_d[0]] = true
 	# diff visuals
 	for fi in _level.keys():
 		if not want.has(fi):
@@ -147,7 +147,39 @@ func update_now() -> void:
 	for fi in want:
 		if _level.get(fi, 0) != want[fi]:
 			_set_level(fi, want[fi])
-	# diff collision
+	update_collision()
+
+
+var _phys_cache := {}   # watcher id -> [position, faces near it]
+
+
+## Collision under agents and loose objects. Runs every physics step; a watcher
+## is only looked at again when it moved a few metres (or was teleported).
+func update_collision() -> void:
+	var col := {}
+	var seen := {}
+	var moved := false
+	for pt in _physics_points():
+		var id: int = pt[0]
+		var p: Vector3 = pt[1]
+		seen[id] = true
+		var c: Array = _phys_cache.get(id, [])
+		if c.is_empty() or (c[0] as Vector3).distance_to(p) > _col_r * 0.25:
+			var faces := PackedInt32Array()
+			for fi_d in _faces_near(p, _col_r):
+				faces.append(fi_d[0])
+			c = [p, faces]
+			_phys_cache[id] = c
+			moved = true
+	for id in _phys_cache.keys():
+		if not seen.has(id):
+			_phys_cache.erase(id)
+			moved = true
+	if not moved:
+		return
+	for id in _phys_cache:
+		for fi in _phys_cache[id][1]:
+			col[fi] = true
 	var col_changed := {}
 	for fi in _col.keys():
 		if not col.has(fi):
@@ -211,17 +243,18 @@ func _level_for(dist: float) -> int:
 	return clampi(lv, 0, _max_level)
 
 
+## Things that need solid ground under them: [[instance id, position], ...].
 func _physics_points() -> Array:
 	var pts := []
 	for n in get_tree().get_nodes_in_group("detail_watchers"):
 		if n is Node3D:
-			pts.append(n.global_position)
+			pts.append([n.get_instance_id(), n.global_position])
 	for n in get_tree().get_nodes_in_group("ground_watchers"):
 		if n is Node3D and is_instance_valid(n):
-			pts.append(n.global_position)
+			pts.append([n.get_instance_id(), n.global_position])
 	for o in SandboxPhysics.objects:
 		if is_instance_valid(o) and not o.freeze:
-			pts.append(o.global_position)
+			pts.append([o.get_instance_id(), o.global_position])
 	return pts
 
 

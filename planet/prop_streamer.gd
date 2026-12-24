@@ -45,6 +45,12 @@ func setup(p: Planet) -> void:
 	_budget_ms = Tuning.integer("props", "build_ms_per_frame", 4)
 
 
+func _physics_process(_delta: float) -> void:
+	if planet == null or planet.building or planet._faces.is_empty():
+		return
+	update_collision()
+
+
 func _process(delta: float) -> void:
 	if planet == null or planet.building or planet._faces.is_empty():
 		return
@@ -73,23 +79,7 @@ func update_now(force := false) -> void:
 					var st := 2 if fd[1] < near_m else 1
 					want[t] = maxi(want.get(t, 0), st)
 			_want = want
-	# agents and loose objects: solid props around them (and drawn, if the
-	# camera happens to be there too)
-	var col := {}
-	for p in lod._physics_points():
-		for fd in lod._faces_near(p, collision_m):
-			col[fd[0]] = true
-	var changed := {}
-	for fi in _col_faces.keys():
-		if not col.has(fi):
-			_col_faces.erase(fi)
-			changed[fi >> TILE_SHIFT] = true
-	for fi in col:
-		if not _col_faces.has(fi):
-			_col_faces[fi] = true
-			changed[fi >> TILE_SHIFT] = true
-	for t in changed:
-		_build_col_tile(t)
+	update_collision()
 	# drop tiles nobody wants any more
 	for t in _tiles.keys():
 		if not _want.has(t):
@@ -102,6 +92,51 @@ func update_now(force := false) -> void:
 		for fi in _far_cache.keys():
 			if not _want.has(fi >> TILE_SHIFT):
 				_far_cache.erase(fi)
+
+
+var _phys_cache := {}   # watcher id -> [position, faces near it]
+
+
+## Solid trunks and rocks around agents and loose objects (every physics step,
+## a watcher is only looked at again when it moved a few metres).
+func update_collision() -> void:
+	var lod: TerrainLOD = planet.terrain
+	if lod == null:
+		return
+	var seen := {}
+	var moved := false
+	for pt in lod._physics_points():
+		var id: int = pt[0]
+		var p: Vector3 = pt[1]
+		seen[id] = true
+		var c: Array = _phys_cache.get(id, [])
+		if c.is_empty() or (c[0] as Vector3).distance_to(p) > collision_m * 0.25:
+			var faces := PackedInt32Array()
+			for fd in lod._faces_near(p, collision_m):
+				faces.append(fd[0])
+			_phys_cache[id] = [p, faces]
+			moved = true
+	for id in _phys_cache.keys():
+		if not seen.has(id):
+			_phys_cache.erase(id)
+			moved = true
+	if not moved:
+		return
+	var col := {}
+	for id in _phys_cache:
+		for fi in _phys_cache[id][1]:
+			col[fi] = true
+	var changed := {}
+	for fi in _col_faces.keys():
+		if not col.has(fi):
+			_col_faces.erase(fi)
+			changed[fi >> TILE_SHIFT] = true
+	for fi in col:
+		if not _col_faces.has(fi):
+			_col_faces[fi] = true
+			changed[fi >> TILE_SHIFT] = true
+	for t in changed:
+		_build_col_tile(t)
 
 
 ## Builds every wanted tile right away (tests, pictures).

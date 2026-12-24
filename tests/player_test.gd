@@ -88,19 +88,18 @@ func test_walk() -> void:
 ## Walk straight at a tree: the trunk stops you.
 func test_tree() -> void:
 	var pl: Planet = main.planet
-	var best := -1
+	var best := {}
 	var best_d := INF
-	for i in pl._prop_type.size():
-		var t := int(pl._prop_type[i])
-		if t > 2:
-			continue   # trees only (tree, pine, jungle)
-		var d := pl._prop_position(i).distance_to(b.global_position)
+	for e in pl.props_near(b.global_position, 120.0, ["tree", "pine", "jungle", "spruce", "birch"]):
+		var d: float = e.xf.origin.distance_to(b.global_position)
 		if d < best_d:
 			best_d = d
-			best = i
-	check(best >= 0, "found a tree (%.0f m away)" % best_d)
-	var trunk := pl._prop_position(best)
-	var info: Dictionary = pl._collider_for(int(pl._prop_type[best]))
+			best = e
+	check(not best.is_empty(), "found a tree (%.0f m away)" % best_d)
+	if best.is_empty():
+		return
+	var trunk: Vector3 = best.xf.origin
+	var info: Dictionary = pl._collider_for(Planet.PROP_TYPES.find(best.type))
 	print("      trunk radius %.2f m, collision height %.1f m" % [info["r"], info["h"]])
 	var up := Planet.up_at(trunk)
 	var side := up.cross(Vector3.RIGHT if absf(up.x) < 0.9 else Vector3.FORWARD).normalized()
