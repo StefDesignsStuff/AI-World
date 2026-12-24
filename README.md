@@ -122,7 +122,7 @@ own materials. Export rules (1 unit = 1 m, origin at the base) are in [models/RE
 godot --headless --script res://tools/export_planet.gd
 ```
 
-This writes `export/planet.glb`: the whole planet as one 3D model of about 15 MB, however big the
+This writes `export/planet.glb`: the whole planet as one 3D model of about 18 MB, however big the
 planet is. It uses your saved world (Ctrl+S in the game), or the planet from the seed if there is none.
 The page in [`tools/planet_viewer/`](tools/planet_viewer/) shows any file made this way
 (Facts → "Open another planet file"), so a new planet needs a new export and no new code.
