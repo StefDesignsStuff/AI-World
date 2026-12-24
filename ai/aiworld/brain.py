@@ -79,7 +79,6 @@ class BrainBatch:
         self.adam_t = np.zeros(capacity, dtype=np.int64)
         self.lr = np.zeros(capacity, dtype=dtype)
         self.in_mask = np.ones((capacity, D), dtype=dtype)
-        self.surprise = np.ones(D, dtype=dtype)   # how much a wrong guess of each input counts
         self.h_mask = np.ones((capacity, H), dtype=dtype)
         self.m_mask = np.ones((capacity, M), dtype=dtype)
         self.memory = np.zeros((capacity, M), dtype=dtype)
