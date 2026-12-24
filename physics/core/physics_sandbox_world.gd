@@ -94,7 +94,9 @@ func grow_branch(base: Vector3, dir: Vector3, length: float = 1.2, thickness: fl
 ## (plants.vine_hold_force) tears it down, which is how agents get vines.
 func hang_vine(top: Vector3, length: float = 2.5, parent: Node = null, holder: Node3D = null) -> FlexBody:
 	var down := SandboxPhysics.gravity_at(top).normalized()
-	var fb := FlexBody.create("vine", top, top + down * length, 0.012)
+	# Coarser than a vine for tying (8 cm bits instead of 3 cm): a forest has
+	# dozens of these hanging, and a hundred bits each cost too much.
+	var fb := FlexBody.create("vine", top, top + down * length, 0.012, clampi(int(length / 0.08), 6, 50))
 	fb.pin(0, holder, Vector3.INF, SandboxPhysics.t("plants", "vine_hold_force", 600.0))
 	(parent if parent else self).add_child(fb)
 	return fb

@@ -13,6 +13,8 @@ var _only := ""
 ## of the 150 km planet), where positions snap to ~2 mm steps.
 const FAR_ORIGIN := Vector3(16900.0, 16900.0, 0.0)
 var _origin := Vector3.ZERO
+## Tests ending in "_on_planet" run on the surface of today's 1560 m planet.
+const PLANET_ORIGIN := Vector3(900.0, 1200.0, 600.0)
 
 
 func _initialize() -> void:
@@ -29,12 +31,12 @@ func _run_all() -> void:
 		"test_wrap_lock_holds_bundle", "test_lod_dormant", "test_hand_strength",
 		"test_throw", "test_knapping", "test_dry_stick_snaps", "test_sapling_springs_back",
 		"test_sticky_attach", "test_sapling_stands", "test_branch_springs_back", "test_thick_branch_snaps_first",
-		"test_leaves_shake_off", "test_pluck_leaf", "test_vine_pulled_down", "test_plant_spawner",
+		"test_leaves_shake_off", "test_pluck_leaf", "test_vine_pulled_down", "test_plant_spawner", "test_vine_rests_on_planet",
 	]
 	for t in tests:
 		if _only != "" and not (t in _only.split(",")):
 			continue
-		_origin = FAR_ORIGIN if t.ends_with("_far") else Vector3.ZERO
+		_origin = FAR_ORIGIN if t.ends_with("_far") else (PLANET_ORIGIN if t.ends_with("_on_planet") else Vector3.ZERO)
 		_setup_scene()
 		print("--- ", t)
 		await call(t)
@@ -598,3 +600,17 @@ func test_plant_spawner() -> void:
 	sp.update_near([Vector3(500, 0, 0)])
 	await frames(2)
 	check(sp.live_count() == 0, "they go away when the agent leaves")
+
+
+## On the planet gravity points a little sideways and everything is 1.5 km
+## from the centre. A hanging vine there used to shake forever (and a forest of
+## them took a second per frame). It must hang still and fall asleep.
+func test_vine_rests_on_planet() -> void:
+	SandboxPhysics.gravity_provider = func(_p): return Vector3(0.3, -1, 0.2).normalized() * 11.77
+	var fb: FlexBody = _world.hang_vine(_origin + Vector3(0, 4, 0), 3.0)
+	await seconds(4.0)
+	var m := 0.0
+	for j in fb.pos.size():
+		m = maxf(m, fb.pos[j].distance_to(fb.prev[j]))
+	check(fb.resting, "a vine hanging on the planet falls asleep (still moving %.1f mm a step)" % (m * 1000.0))
+	SandboxPhysics.use_flat_gravity(root.get_world_3d())
