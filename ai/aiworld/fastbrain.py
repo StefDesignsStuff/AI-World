@@ -50,7 +50,7 @@ class _Exp(C.Structure):
 
 class _Hyper(C.Structure):
     _fields_ = [(n, C.c_float) for n in ("gamma", "lam", "value_coef", "forward_coef",
-                                         "entropy_coef", "grad_clip")]
+                                         "entropy_coef", "grad_clip", "surprising_move")]
 
 
 # ---------------------------------------------------------------------- building
@@ -103,7 +103,7 @@ def _load():
         warnings.warn(f"Brains run in slow mode: {_reason}", RuntimeWarning, stacklevel=3)
         return None
     p, i = C.c_void_p, C.c_int64
-    lib.fb_act.argtypes = [p, i, p, p, p, p, p, p, p, p, p, p, C.c_int]
+    lib.fb_act.argtypes = [p, i, p, p, p, p, p, p, p, p, p, p, p, p, C.c_int]
     lib.fb_act.restype = None
     lib.fb_learn.argtypes = [p, i, p, p, p, i, p, p, p, C.c_int]
     lib.fb_learn.restype = C.c_int
@@ -156,13 +156,16 @@ def _brain(b) -> _Brain:
                                                         "in_mask", "h_mask", "m_mask", "surprise")))
 
 
-def act(b, x, rng, noise_scale=None, who=None):
+def act(b, x, rng, noise_scale=None, override=None, override_mask=None, who=None):
     N, A = b.N, b.A
     who = np.arange(N) if who is None else np.flatnonzero(who)
     x = _f32(x)
     assert x.shape == (N, b.D)
     noise = rng.standard_normal((N, A)).astype(np.float32)   # same dice as the numpy version
     scale = np.ones(N, np.float32) if noise_scale is None else _f32(noise_scale)
+    forced = np.zeros(N, np.float32) if override_mask is None else _f32(override_mask)
+    instead = noise if override is None else _f32(override)     # only read where forced
+    assert instead.shape == (N, A) and forced.shape == (N,)
     memory = np.zeros((N, b.M), np.float32)
     memory[who] = b.memory[who]
     a, mu = np.zeros((N, A), np.float32), np.zeros((N, A), np.float32)
@@ -170,7 +173,7 @@ def act(b, x, rng, noise_scale=None, who=None):
     pred = np.zeros((N, b.D), np.float32)
     B = _brain(b)
     _lib.fb_act(C.byref(B), who.size, who.ctypes.data, x.ctypes.data, noise.ctypes.data, scale.ctypes.data,
-                memory.ctypes.data, a.ctypes.data, mu.ctypes.data, logp.ctypes.data, value.ctypes.data,
+                instead.ctypes.data, forced.ctypes.data, memory.ctypes.data, a.ctypes.data, mu.ctypes.data, logp.ctypes.data, value.ctypes.data,
                 pred.ctypes.data, threads)
     b.memory = memory
     return a, {"logp": logp, "value": value, "pred": pred, "mu": mu}
@@ -179,7 +182,8 @@ def act(b, x, rng, noise_scale=None, who=None):
 def _run_learn(b, who, row, exp, T, hyper, lr_scale):
     lr = _f32(b.lr[who] * (1.0 if lr_scale is None else np.asarray(lr_scale)[who]))
     stats = np.zeros((who.size, 4), np.float32)
-    B, H = _brain(b), _Hyper(*hyper)
+    from .brain import SURPRISING_MOVE
+    B, H = _brain(b), _Hyper(*hyper, SURPRISING_MOVE)
     row = np.ascontiguousarray(row, dtype=np.int64)
     with _learning:
         err = _lib.fb_learn(C.byref(B), who.size, who.ctypes.data, row.ctypes.data, C.byref(exp), T, C.byref(H),

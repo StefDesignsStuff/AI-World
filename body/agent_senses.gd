@@ -4,21 +4,26 @@ extends RefCounted
 ## (ai/aiworld/interface.py: vision rays, then sounds, then touch).
 ## Raw signals only: the brain never gets names, positions or biomes.
 ##
-## Vision is a flat fan of rays that turns and tilts with the eyes. Every ray stops
-## at the first thing you could see there: ground, water, plants (their real mesh,
-## also the ones you can walk through), loose objects, ropes and other bodies.
+## Vision is a fan of slices that turns and tilts with the eyes. Every slice is about
+## 9 degrees wide and reaches from well above to well below the gaze, and reports the
+## one thing that stands out most in it: the nearest object, berry bunch, rope, body or
+## plant that isn't hidden behind something; else water; else the ground. So a small
+## thing on the ground can't slip through between two rays, and the brain still gets
+## only one entry per slice.
 
 const MAX_RAYS := 24
-const RAY_DIM := 10       ## hit, distance, r, g, b, size, kin, mark a, b, c
+const RAY_DIM := 11       ## hit, distance, r, g, b, size, kin, mark a, b, c, height
 const SOUND_DIM := 5 * 4
 const DIM := MAX_RAYS * RAY_DIM + SOUND_DIM + 5 * 4
 
 var body: AgentBody
 var planet: Planet
 
-var _tri := {}            ## Mesh -> {"tm": TriangleMesh, "col": PackedColorArray, "r": float}
-var _prop_balls := {}     ## prop chunk -> [centre, radius, PackedInt32Array of props]
+var berries: BerryBushes  ## berries still hanging on bushes (null = none)
+
+static var _tri := {}             ## Mesh -> {"tm": TriangleMesh, "col": PackedColorArray, "r": float}
 var _near_props: Array = []   ## [centre, radius, inverse transform, transform, type, tint]
+var _near_ground: Array = []  ## terrain chunk nodes around here
 var _near_at := Vector3.INF
 var _near_reach := 0.0
 
@@ -46,6 +51,7 @@ func read(n_rays: int, sight: float) -> PackedFloat32Array:
 		out[o + 4] = h["color"].b
 		out[o + 5] = h["size"]
 		out[o + 6] = h["kin"]
+		out[o + 10] = h["height"]
 	# Sounds: nothing in the world makes any yet, so the ears stay at zero.
 	var t := MAX_RAYS * RAY_DIM + SOUND_DIM
 	var scale_c := Tuning.num("senses", "temperature_scale_c", 40.0)
@@ -60,42 +66,138 @@ func read(n_rays: int, sight: float) -> PackedFloat32Array:
 	return out
 
 
-## One Dictionary per ray, left to right. Empty = nothing within sight, otherwise
-## distance (m), color, size (0..1), kin, and `what` (for the debug view only).
+## One Dictionary per slice, left to right. Empty = nothing within sight, otherwise
+## distance (m), color, size (0..1), kin, height (-1 = far below the gaze, 0 = level
+## with it, 1 = far above) and `what` (for the debug view only).
 func see(n_rays: int, sight: float) -> Array:
 	var eye := body.eye_transform()
+	var n := mini(n_rays, MAX_RAYS)
 	var fov := deg_to_rad(Tuning.num("senses", "fov_deg", 160.0))
+	var tall := deg_to_rad(Tuning.num("senses", "look_up_down_deg", 50.0))
 	_find_near_props(eye.origin, sight)
+	var things := _things_per_slice(eye, sight, n, fov, tall)
+	var plants := _plants_per_slice(eye, sight, n, fov)
+	var tilts := [0.0, deg_to_rad(-15.0), deg_to_rad(-35.0)]
+	var space := body.get_world_3d().direct_space_state
 	var out: Array = []
-	for i in mini(n_rays, MAX_RAYS):
-		var angle := -fov * 0.5 + fov * (i + 0.5) / n_rays
-		var dir := eye.basis * (Basis(Vector3.UP, -angle) * Vector3.FORWARD)
-		out.append(cast(eye.origin, dir.normalized(), sight))
+	for i in n:
+		var angle := -fov * 0.5 + fov * (i + 0.5) / n
+		var best := {}
+		var water := {}
+		var ground := {}
+		for tilt in tilts:
+			var dir: Vector3 = (eye.basis * (Basis(Vector3.UP, -angle) * (Basis(Vector3.RIGHT, tilt) * Vector3.FORWARD))).normalized()
+			var g := _cast_mesh_nodes(0, eye.origin, dir, sight)
+			var w := _cast_water(eye.origin, dir, sight if g.is_empty() else float(g["distance"]))
+			var reach: float = sight if g.is_empty() else float(g["distance"])
+			if not w.is_empty():
+				reach = w["distance"]
+				if water.is_empty() or w["distance"] < water["distance"]:
+					water = w
+					water["height"] = clampf(tilt / tall, -1.0, 1.0)
+			elif ground.is_empty() and not g.is_empty():
+				ground = g
+				ground["height"] = clampf(tilt / tall, -1.0, 1.0)
+			var p := _cast_props(eye.origin, dir, reach, plants[i])
+			if not p.is_empty():
+				p["height"] = clampf(tilt / tall, -1.0, 1.0)
+				best = _nearer(best, p)
+		for t in things[i]:   # nearest first
+			if not best.is_empty() and best["distance"] <= t["distance"]:
+				break
+			var q := PhysicsRayQueryParameters3D.create(eye.origin, t["at"], Planet.TERRAIN_LAYER)
+			var r := space.intersect_ray(q)
+			if r.is_empty() or eye.origin.distance_to(r["position"]) > t["distance"] - 0.12:
+				best = t
+				break
+		if best.is_empty():
+			best = water if not water.is_empty() else ground
+		out.append(best)
 	return out
 
 
-## The first visible thing along one ray.
-func cast(from: Vector3, dir: Vector3, sight: float) -> Dictionary:
-	var hit := {}
-	hit = _nearer(hit, _cast_ground(from, dir, sight))
-	hit = _nearer(hit, _cast_props(from, dir, sight))
-	hit = _nearer(hit, _cast_loose(from, dir, sight))
-	hit = _nearer(hit, _cast_ropes(from, dir, sight))
-	return hit
+## Loose things, hanging berries, ropes and other bodies, sorted into the slices.
+func _things_per_slice(eye: Transform3D, sight: float, n: int, fov: float, tall: float) -> Array:
+	var out: Array = []
+	for i in n:
+		out.append([])
+	var inv := eye.affine_inverse()
+	var add := func(at: Vector3, col: Color, size: float, kin: float, what: String) -> void:
+		var d := at.distance_to(eye.origin)
+		if d > sight or d < 0.05:
+			return
+		var l := inv * at
+		var side := atan2(l.x, -l.z)
+		var high := atan2(l.y, Vector2(l.x, l.z).length())
+		if absf(side) >= fov * 0.5 or absf(high) > tall:
+			return
+		out[int((side + fov * 0.5) / fov * n)].append({"at": at, "distance": d, "color": col,
+				"size": size, "kin": kin, "height": high / tall, "what": what})
+	for o in SandboxPhysics.objects:
+		if not is_instance_valid(o) or o.global_position.distance_to(eye.origin) > sight:
+			continue
+		# Not what is in my own hands (touch tells me that), and hanging berries come below.
+		if o == body.left.held_object or o == body.right.held_object or o.collision_layer == 0:
+			continue
+		add.call(o.global_position, Color(1.0, 0.55, 0.1) if o.burning else o._render_mat.albedo_color,
+				size_of(o.max_dimension()), 0.0, str(o.mat.name) + (" (burning)" if o.burning else ""))
+	if berries:
+		var berry := SandboxPhysics.material("berry").color
+		for at in berries.bunches_near(eye.origin, sight):
+			add.call(at, berry, size_of(0.09), 0.0, "berries")
+	for fb in SandboxPhysics.flex_bodies:
+		if not is_instance_valid(fb) or fb.pos.is_empty() or fb.center().distance_to(eye.origin) > sight:
+			continue
+		if fb == body.left.held_flex or fb == body.right.held_flex:
+			continue
+		add.call(fb.pos[fb.nearest_particle(eye.origin)], SandboxPhysics.material(fb.mat.name).color,
+				size_of(fb.total_length()), 0.0, str(fb.mat.name) + " rope")
+	for a in body.get_tree().get_nodes_in_group("detail_watchers"):
+		if a is AgentBody and a != body:
+			add.call(a.global_position + a.up_dir() * a.height * 0.6, Color(0.32, 0.42, 0.55), size_of(a.height), 1.0, "agent")
+	for list in out:
+		list.sort_custom(func(p, q): return p["distance"] < q["distance"])
+	return out
+
+
+## Which plants and rocks could be in which slice (so rays test only those).
+func _plants_per_slice(eye: Transform3D, sight: float, n: int, fov: float) -> Array:
+	var out: Array = []
+	for i in n:
+		out.append([])
+	var inv := eye.affine_inverse()
+	for p in _near_props:
+		var r: float = p[1]
+		var d := (p[0] as Vector3).distance_to(eye.origin)
+		if d > sight + r:
+			continue
+		var from := 0
+		var to := n - 1
+		# The slices tilt with the eyes, so sideways angles only hold near the gaze:
+		# keep a margin, and take every slice for things close by or right above.
+		var flat: Vector3 = inv.basis * ((p[0] as Vector3) - eye.origin)
+		if d > r * 1.5 and Vector2(flat.x, flat.z).length() > r * 1.2:
+			var side := atan2(flat.x, -flat.z)
+			var half := asin(minf(r / Vector2(flat.x, flat.z).length(), 1.0)) + 0.05
+			from = maxi(0, floori((side - half + fov * 0.5) / fov * n))
+			to = mini(n - 1, floori((side + half + fov * 0.5) / fov * n))
+		for i in range(from, to + 1):
+			out[i].append(p)
+	return out
 
 
 ## Fresh water at a point: how far its surface is above the point (m, negative =
 ## below), or -INF if there is no fresh water there.
 func fresh_water_above(point: Vector3) -> float:
 	var up := Planet.up_at(point)
-	var from := point + up * 5.0
-	var w := _cast_water(from, -up, 10.0)
-	if w.is_empty() or not w["fresh"]:
+	var w := planet.water_at(point)
+	if not w["fresh"] or absf(w["depth"]) > 5.0:
 		return -INF
-	var g := _cast_mesh_nodes(0, from, -up, 10.0)
-	if not g.is_empty() and g["distance"] < w["distance"]:
-		return -INF
-	return 5.0 - w["distance"]
+	_find_near_props(point, _near_reach if _near_reach > 0.0 else 15.0)
+	var g := _cast_mesh_nodes(0, point + up * 5.0, -up, 10.0)
+	if not g.is_empty() and 5.0 - g["distance"] > w["depth"]:
+		return -INF   # the bank is higher than the water here
+	return w["depth"]
 
 
 func _nearer(a: Dictionary, b: Dictionary) -> Dictionary:
@@ -109,10 +211,6 @@ static func size_of(metres: float) -> float:
 
 
 # ---------------------------------------------------------------- ground and water
-
-func _cast_ground(from: Vector3, dir: Vector3, sight: float) -> Dictionary:
-	return _nearer(_cast_mesh_nodes(0, from, dir, sight), _cast_water(from, dir, sight))
-
 
 func _cast_water(from: Vector3, dir: Vector3, sight: float) -> Dictionary:
 	# Sea level water moves with the tide (in the shader), rivers above it don't.
@@ -129,14 +227,10 @@ func _cast_water(from: Vector3, dir: Vector3, sight: float) -> Dictionary:
 ## index 0 = ground meshes, 2 = water meshes of the terrain chunks.
 func _cast_mesh_nodes(index: int, from: Vector3, dir: Vector3, sight: float) -> Dictionary:
 	var best := {}
-	var box := AABB(from, Vector3.ZERO).grow(sight + 3.0)
-	for ch in planet._terrain_nodes:
-		var nodes: Array = planet._terrain_nodes[ch]
+	for nodes in _near_ground:
 		if nodes.size() <= index:
 			continue
 		var mesh: Mesh = (nodes[index] as MeshInstance3D).mesh
-		if not mesh.get_aabb().intersects(box):
-			continue
 		var t := _triangles(mesh)
 		var r: Dictionary = t["tm"].intersect_ray(from, dir)
 		if r.is_empty():
@@ -147,14 +241,8 @@ func _cast_mesh_nodes(index: int, from: Vector3, dir: Vector3, sight: float) -> 
 		var c: Color = t["col"][int(r["face_index"]) * 3]
 		best = {"distance": d, "color": c, "size": 1.0, "kin": 0.0,
 				"what": "ground" if index == 0 else "water",
-				"radius": (r["position"] as Vector3).length(),
-				"fresh": index == 2 and _is_fresh(c)}
+				"radius": (r["position"] as Vector3).length()}
 	return best
-
-
-## Mesh colours are stored with 8 bits per channel, so compare loosely.
-func _is_fresh(c: Color) -> bool:
-	return absf(c.r - Planet.FRESH_COLOR.r) + absf(c.g - Planet.FRESH_COLOR.g) < 0.03
 
 
 func _triangles(mesh: Mesh) -> Dictionary:
@@ -181,52 +269,36 @@ func _triangles(mesh: Mesh) -> Dictionary:
 
 # ---------------------------------------------------------------- plants and rocks
 
-func _index_props() -> void:
-	var by_chunk := planet._props_by_chunk()
-	for ch in by_chunk:
-		var c := Vector3.ZERO
-		for i in by_chunk[ch]:
-			c += planet._prop_position(i)
-		c /= by_chunk[ch].size()
-		var r := 0.0
-		for i in by_chunk[ch]:
-			r = maxf(r, c.distance_to(planet._prop_position(i)))
-		_prop_balls[ch] = [c, r, by_chunk[ch]]
-
-
 ## Collects the plants close enough to matter. Redone after walking a few metres.
 func _find_near_props(at: Vector3, sight: float) -> void:
 	if _near_reach == sight and at.distance_to(_near_at) < 4.0:
 		return
-	if _prop_balls.is_empty():
-		_index_props()
 	_near_at = at
 	_near_reach = sight
 	_near_props.clear()
-	var tree_scale := Tuning.num("props", "tree_scale", 1.0)
-	for ch in _prop_balls:
-		var ball: Array = _prop_balls[ch]
-		if at.distance_to(ball[0]) > ball[1] + sight + 20.0:
-			continue
-		for i in ball[2]:
-			if at.distance_to(planet._prop_position(i)) > sight + 20.0:
-				continue
-			var type := int(planet._prop_type[i])
-			var mesh: Mesh = planet._meshes[Planet.PROP_TYPES[type]]
-			var xf := planet._prop_transform(i, tree_scale)
-			var r: float = _triangles(mesh)["r"] * xf.basis.get_scale().x
-			var tint := Color(planet._prop_data[i * 8 + 5], planet._prop_data[i * 8 + 6], planet._prop_data[i * 8 + 7])
-			_near_props.append([xf.origin, r, xf.affine_inverse(), xf, type, tint])
+	_near_ground.clear()
+	var box := AABB(at, Vector3.ZERO).grow(sight + 15.0)
+	for ch in planet._terrain_nodes:
+		var nodes: Array = planet._terrain_nodes[ch]
+		if (nodes[0] as MeshInstance3D).mesh.get_aabb().intersects(box):
+			_near_ground.append(nodes)
+	for p in planet.props_near(at, sight + 20.0):
+		var mesh: Mesh = planet._meshes[p["type"]]
+		var xf: Transform3D = p["xf"]
+		var i: int = p["index"] * 8
+		var r: float = _triangles(mesh)["r"] * xf.basis.get_scale().x
+		var tint := Color(planet._prop_data[i + 5], planet._prop_data[i + 6], planet._prop_data[i + 7])
+		_near_props.append([xf.origin, r, xf.affine_inverse(), xf, p["type"], tint])
 
 
-func _cast_props(from: Vector3, dir: Vector3, sight: float) -> Dictionary:
+func _cast_props(from: Vector3, dir: Vector3, sight: float, among: Array) -> Dictionary:
 	var best := {}
-	for p in _near_props:
+	for p in among:
 		var to: Vector3 = p[0] - from
 		var along := to.dot(dir)
 		if along < -p[1] or along > sight + p[1] or (to - dir * along).length() > p[1]:
 			continue
-		var pname: String = Planet.PROP_TYPES[p[4]]
+		var pname: String = p[4]
 		var mesh: Mesh = planet._meshes[pname]
 		var t := _triangles(mesh)
 		var inv: Transform3D = p[2]
@@ -239,42 +311,4 @@ func _cast_props(from: Vector3, dir: Vector3, sight: float) -> Dictionary:
 		var c: Color = t["col"][int(r["face_index"]) * 3]
 		best = {"distance": d, "color": c * p[5], "kin": 0.0, "what": pname,
 				"size": size_of(mesh.get_aabb().get_longest_axis_size() * (p[3] as Transform3D).basis.get_scale().x)}
-	return best
-
-
-# ---------------------------------------------------------------- loose things
-
-func _cast_loose(from: Vector3, dir: Vector3, sight: float) -> Dictionary:
-	var q := PhysicsRayQueryParameters3D.create(from, from + dir * sight,
-			Planet.OBJECT_LAYER | AgentBody.BODY_LAYER, [body.get_rid()])
-	var r := body.get_world_3d().direct_space_state.intersect_ray(q)
-	if r.is_empty():
-		return {}
-	var o: Object = r["collider"]
-	var out := {"distance": from.distance_to(r["position"]), "color": Color.GRAY, "size": 0.3, "kin": 0.0, "what": "object"}
-	if o is AgentBody:
-		out["kin"] = 1.0
-		out["size"] = size_of(o.height)
-		out["color"] = Color(0.32, 0.42, 0.55)
-		out["what"] = "agent"
-	elif o is SandboxObject:
-		out["size"] = size_of(o.max_dimension())
-		out["color"] = Color(1.0, 0.55, 0.1) if o.burning else o._render_mat.albedo_color
-		out["what"] = str(o.mat.name) + (" (burning)" if o.burning else "")
-	return out
-
-
-## Ropes have no physics shape, so test their beads.
-func _cast_ropes(from: Vector3, dir: Vector3, sight: float) -> Dictionary:
-	var best := {}
-	for fb in SandboxPhysics.flex_bodies:
-		if not is_instance_valid(fb) or fb.pos.is_empty() or fb.center().distance_to(from) > sight + 5.0:
-			continue
-		for p in fb.pos:
-			var along: float = (p - from).dot(dir)
-			if along <= 0.0 or along > sight or (not best.is_empty() and along >= best["distance"]):
-				continue
-			if (from + dir * along).distance_to(p) <= maxf(fb.radius, 0.01):
-				best = {"distance": along, "color": SandboxPhysics.material(fb.mat.name).color,
-						"size": size_of(fb.total_length()), "kin": 0.0, "what": str(fb.mat.name) + " rope"}
 	return best

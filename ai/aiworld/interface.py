@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-# ---- vision: lidar-like rays --------------------------------------------------------
+# ---- vision: lidar-like rays, each covering one slice of the view --------------------------------------------------------
 MAX_RAYS = 24
 RAY_FEATURES = (
     "hit",        # 1 if the ray hit something within eyesight range
@@ -19,6 +19,7 @@ RAY_FEATURES = (
     "size",       # rough size of what was hit, 0..1
     "kin",        # inborn kin sense: 1 if it is one of my own kind
     "mark_a", "mark_b", "mark_c",  # face/markings signature of an individual (0 if not a person)
+    "height",     # -1 = far below the gaze, 0 = level with it, 1 = far above
 )
 RAY_DIM = len(RAY_FEATURES)
 

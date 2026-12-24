@@ -30,6 +30,7 @@ def pair(seed=0):
 def window(rng):
     X = rng.normal(size=(T + 1, N, D)).astype(np.float32)
     Acts = rng.normal(size=(T, N, A)).astype(np.float32)
+    Acts[:, 6] *= 5         # agent 6 does things its brain never would (possession)
     R = rng.normal(size=(T, N)).astype(np.float32)
     reset = np.zeros((T + 1, N), np.float32)
     reset[0, 2] = reset[6, 1] = reset[T, 3] = 1
@@ -61,7 +62,9 @@ def test_thinking_matches():
     noise = 1 + rng.random(N).astype(np.float32)
     for t in range(12):
         x = rng.normal(size=(N, D)).astype(np.float32)
-        (a1, i1), (a2, i2) = (b.act(x, np.random.default_rng(t), noise) for b in (slow, fast))
+        forced, mask = rng.normal(size=(N, A)).astype(np.float32), rng.random(N) < 0.3     # possessed
+        (a1, i1), (a2, i2) = (b.act(x, np.random.default_rng(t), noise, forced, mask) for b in (slow, fast))
+        assert np.allclose(a2[mask], forced[mask])
         assert np.allclose(a1, a2, atol=1e-5)
         assert np.allclose(slow.memory, fast.memory, atol=1e-6)
         for k in ("value", "mu"):

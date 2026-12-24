@@ -50,7 +50,7 @@ typedef struct {
     int64_t half, use_logp;
 } Exp;
 
-typedef struct { float gamma, lam, value_coef, forward_coef, entropy_coef, grad_clip; } Hyper;
+typedef struct { float gamma, lam, value_coef, forward_coef, entropy_coef, grad_clip, surprising_move; } Hyper;
 
 typedef struct {
     int64_t W1, b1, Wz, bz, Wr, br, Wc, bc, Wp, bp, wv, bv, Wf, bf, logstd, R, end;
@@ -382,9 +382,10 @@ static void gru(const Brain *B, const Off *o, const float *p, const float *mm, i
     }
 }
 
-/* One tick for the `n` agents in `who`. Other rows of the outputs are left alone. */
+/* One tick for the `n` agents in `who`. Other rows of the outputs are left alone.
+ * Agents with forced[i] != 0 do override[i] instead of what they picked. */
 void fb_act(const Brain *B, int64_t n, const int64_t *who, const float *x_all, const float *noise,
-            const float *noise_scale, float *memory, float *act, float *mu, float *logp, float *value,
+            const float *noise_scale, const float *override, const float *forced, float *memory, float *act, float *mu, float *logp, float *value,
             float *pred, int threads) {
     const Off o = offsets(B);
     const int D = B->D, H = B->H, M = B->M, A = B->A, F = H + M;
@@ -423,6 +424,7 @@ void fb_act(const Brain *B, int64_t n, const int64_t *who, const float *x_all, c
                 float ls = p[o.logstd + k];
                 ls = ls < B->min_log_std ? B->min_log_std : ls > B->max_log_std ? B->max_log_std : ls;
                 float std = expf_fast(ls) * noise_scale[i], a = u[k] + std * noise[i * A + k];
+                if (forced[i] != 0.0f) a = override[i * A + k];
                 float dd = (a - u[k]) / std;
                 lp += dd * dd + 2.0f * logf(std) + LOG2PI;
                 act[i * A + k] = g[F + k] = a;
@@ -603,8 +605,11 @@ int fb_learn(const Brain *B, int64_t n, const int64_t *who, const int64_t *row, 
                 float wt = rho[t] * (adv[t] * yard) * act[t * E->s_t];
                 for (int k = 0; k < A; k++) {
                     float dd = (g[t * FA + F + k] - mu[t * A + k]) * istd[k];
-                    DMU[t * A + k] = -wt * dd * istd[k] * per;
-                    dls[k] -= wt * (dd * dd - 1.0f);
+                    /* moves the brain would never pick itself (possession): learn gently, see brain.py */
+                    const float lim = hy->surprising_move, near = dd > lim ? lim : dd < -lim ? -lim : dd;
+                    const int odd = dd > lim || dd < -lim;
+                    DMU[t * A + k] = -(odd && wt < 0 ? 0.0f : wt) * near * istd[k] * per;
+                    if (!odd) dls[k] -= wt * (dd * dd - 1.0f);
                 }
                 DV[t] = -hy->value_coef * adv[t] / T;
             }

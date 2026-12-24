@@ -1,13 +1,13 @@
 # AI core (agents' DNA, brains and feelings)
 
-World-independent part of AI World. Python + numpy, plus one C file
-for speed (no torch, no CUDA). Runs on the CPU. The Godot planet will talk to it later; for now a tiny stub "berry field"
+World-independent part of AI World. Python + numpy, plus one C file for speed (no torch, no CUDA).
+Runs on the CPU. The Godot planet will talk to it later; for now a tiny stub "berry field"
 stands in for the world so everything can be tested.
 
 ```
 pip install numpy pytest
 cd ai
-python -m pytest            # 47 tests, ~10 s
+python -m pytest            # 49 tests, ~12 s
 python scripts/berry_demo.py --ticks 6000   # blank brains in the stub world
 ```
 
@@ -34,7 +34,7 @@ python scripts/berry_demo.py --ticks 6000   # blank brains in the stub world
 * **Starter instincts** (`species.starter_instincts`): hungry -> grab + put in mouth, thirsty -> drink, pain -> back off, see kin -> turn toward them, tired -> lie down, baby -> cling. They live in the inherited reflex wiring `R`, which evolution can tune or lose but learning never edits.
 * **Curiosity fades with predictability**: pays for learning progress of the agent's own world-prediction (plus a small, capped surprise), so pure noise and already-known stuff stop paying.
 * **Sleep is chosen**: the `sleep` action lies down; you only fall asleep if sleepy (pressure + darkness, gene-shifted body clock). Wakes on its own inside a gene-set 100 sim-minute window, or from pain/a startle. While asleep the brain replays stored windows (importance-clipped) and tidies/repairs its wiring.
-* **Possession**: `tick(..., forced_actions={slot: actions})`. The agent records those actions as its own choice and learns from them.
+* **Possession**: `tick(..., forced_actions={slot: actions})`. The agent records those actions as its own choice and learns from them. It still gets tired: it falls asleep when it lies down tired, and wakes when you move it. Moves the brain would almost never pick itself teach at a limited speed, so long possessions do not wreck it.
 * **Anti reward hacking**: rest fades if you just lie there, social reward is capped, empathy only reacts to real suffering, boredom grows if nothing new happens, mating has a cool-down (the very first demo run found the "mate forever" loop, now patched).
 
 ## Plugging into the world later
@@ -42,10 +42,10 @@ python scripts/berry_demo.py --ticks 6000   # blank brains in the stub world
 Each brain tick the world fills `SensorFrame.values` (`[capacity, SENSOR_DIM]`: vision rays, sounds, touch) and a `WorldEvents` (what was eaten, damage, neighbours, kills, imitations...), calls `Population.tick`, and applies the returned `ActionFrame`. Births/deaths come back in the event log so the world can spawn or remove bodies. A first link for one agent exists:
 
 ```
-godot --headless --fixed-fps 60 --script res://tools/brain_link_server.gd     # the world
+godot --headless --fixed-fps 60 --script res://tools/brain_link_server.gd -- --no-plants     # the world
 ```
 
-and in Python `GodotLink` (`aiworld/godot_link.py`): `frame, events = link.step(actions, rays, eyesight)`, then `Population.tick(frame, events)`. The world waits while the brain thinks. On the Godot side `body/agent_senses.gd` makes the senses and `body/brain_link.gd` turns actions into `BodyControls`. Hearing is still empty because nothing in the world makes sound. Check: `godot --headless --fixed-fps 60 --script res://tests/senses_test.gd`.
+and in Python `GodotLink` (`aiworld/godot_link.py`): `frame, events = link.step(actions, rays, eyesight)`, then `Population.tick(frame, events)`. The world waits while the brain thinks. The eyes are a fan of 6-24 slices; each reports the one thing that stands out most in it and how high it is. On the Godot side `body/agent_senses.gd` makes the senses and `body/brain_link.gd` turns actions into `BodyControls`. Hearing is still empty because nothing in the world makes sound. Check: `godot --headless --fixed-fps 60 --script res://tests/senses_test.gd`.
 
 ## Speed (honest numbers)
 
@@ -55,12 +55,12 @@ The brains run in C (`aiworld/fastbrain.c`), compiled for your CPU the first tim
 
 | | numpy | C |
 |---|---|---|
-| ~300 inputs (24 rays), awake | 16.6 | 1.9 |
-| ~300 inputs, everyone asleep (dreaming = extra learning) | 104 | 4.5 |
-| ~1,020 inputs (168 lidar dots), awake | 51 | 3.9 |
-| ~1,020 inputs, everyone asleep | 424 | 10.7 |
+| 316 inputs (24 rays), awake | 20 | 2.6 |
+| 316 inputs, everyone asleep (dreaming = extra learning) | 148 | 5.2 |
+| ~1,020 inputs (168 lidar dots), awake | 52 | 4.7 |
+| ~1,020 inputs, everyone asleep | 464 | 11.5 |
 
-With a third of the day spent asleep, 168 dots gives about 80x real time (numpy: 3x). Most of what is left is waiting for memory, so more cores help less than you'd hope. Inputs switched off by `in_mask` cost nothing, as long as they sit in long stretches.
+With a third of the day spent asleep, 168 dots gives about 70x real time (numpy: 3x). Most of what is left is waiting for memory, so extra cores help less than you'd hope. Inputs switched off by `in_mask` cost nothing, as long as they sit in long stretches.
 
 The brains are no longer the slow part: one Godot body runs at a few times real time, 100 bodies at about real time (before eyes).
 
