@@ -321,9 +321,17 @@ static func bush() -> ArrayMesh:
 		var a := TAU * i / 11.0 + rng.randf() * 0.4
 		var dir := Vector3(cos(a), 0, sin(a))
 		_blade(st, dir * rng.randf_range(0.0, 0.25), dir, rng.randf_range(0.6, 0.9), 0.4, -1.1, 0.75, BUSH_LEAF, rng)
-	for i in 4:
-		var a := TAU * i / 4.0 + 0.4
-		_lump(st, Vector3(cos(a) * 0.45, 0.55, sin(a) * 0.45), Vector3.ONE * 0.11, BERRY, i, 0, 0.1)
+	# No berries here: BerryBushes hangs real ones on it that can be picked.
+	return st.commit()
+
+
+## A bunch of berries, about 9 cm across, centred on its origin.
+static func berry_bunch() -> ArrayMesh:
+	var st := _begin()
+	for i in 7:
+		var a := TAU * i / 3.0
+		var y := 0.024 - 0.012 * i
+		_lump(st, Vector3(cos(a) * 0.022, y, sin(a) * 0.022), Vector3.ONE * 0.022, BERRY, i, 0, 0.1)
 	return st.commit()
 
 

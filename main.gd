@@ -10,7 +10,7 @@ extends Node3D
 ##   B .... drop a test boulder where you look (checks gravity + ground)
 ##   H .... hide / show the HUD
 ##   , . / . sky time slower / faster / normal, O orbit lines (see sky/sky_system.gd)
-##   F9 ... run the PC benchmark (physics objects + bigger planets)
+##   F4 ... run the PC benchmark (physics objects + bigger planets)
 
 var planet: Planet
 var camera: OverviewCamera
@@ -33,6 +33,7 @@ var in_body := false
 var _spot_rng := RandomNumberGenerator.new()
 var _watch_timer := 0.0
 var detail: DetailScatter
+var berries: BerryBushes
 
 
 func _ready() -> void:
@@ -50,6 +51,12 @@ func _ready() -> void:
 	sky = SkySystem.new()
 	sky.planet = planet
 	add_child(sky)
+	berries = BerryBushes.new()
+	berries.name = "BerryBushes"
+	berries.source = planet
+	berries.world = physics_world
+	berries.sky = sky
+	add_child(berries)
 	camera = OverviewCamera.new()
 	camera.name = "OverviewCamera"
 	camera.planet = planet
@@ -83,6 +90,7 @@ func _ready() -> void:
 func load_or_generate(path := Planet.WORLD_PATH) -> void:
 	_clear_boulders()
 	detail.clear()
+	berries.clear()
 	var ok := false
 	if Tuning.integer("world", "use_saved_world", 1) == 1:
 		ok = await planet.load_world(path)
@@ -96,6 +104,7 @@ func load_or_generate(path := Planet.WORLD_PATH) -> void:
 func regenerate(p_seed: int) -> void:
 	_clear_boulders()
 	detail.clear()
+	berries.clear()
 	await planet.generate(p_seed)
 	_after_planet_built()
 
@@ -114,6 +123,7 @@ func _clear_boulders() -> void:
 func _after_planet_built() -> void:
 	var p_seed := planet.seed_used
 	detail.clear()
+	berries.clear()
 	detail.world_seed = p_seed
 	sky.fit_planet()
 	camera.fit_planet()
@@ -143,6 +153,8 @@ func _clear_sandbox() -> void:
 	for fb in SandboxPhysics.flex_bodies.duplicate():
 		if is_instance_valid(fb):
 			fb.queue_free()
+	if physics_world.plants:
+		physics_world.plants.forget_all()
 	SandboxPhysics.reset_registries()
 
 
@@ -150,6 +162,7 @@ func _spawn_body(p_seed: int) -> void:
 	_spot_rng.seed = p_seed
 	body = AgentBody.new()
 	body.name = "PlayerBody"
+	body.planet = planet
 	add_child(body)
 	body.event.connect(player_hud.log_event)
 	body.hurt.connect(func(part, p): player_hud.log_event("Ouch! %s hurts (%d%%)" % [part.replace("_", " "), int(p * 100.0)]))
@@ -285,7 +298,7 @@ func _update_hud() -> void:
 	lines.append("")
 	lines.append("Wheel zoom | Left drag move | Right drag turn+tilt | WASD move (Shift fast) | Q/E turn")
 	lines.append(", / . sky time slower / faster | / normal speed | O orbit lines (zoom far out to see the moons)")
-	lines.append("Enter go into the body | Tab edit mode | Ctrl+S save world | R new random planet | B boulder | H hide | F9 benchmark")
+	lines.append("Enter go into the body | Tab edit mode | Ctrl+S save world | R new random planet | B boulder | H hide | F4 benchmark")
 	if editor and editor.active:
 		lines.append("")
 		lines.append_array(editor.help_lines())
@@ -330,7 +343,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				sky.label.visible = player_hud.visible if in_body else hud.visible
 			KEY_F1:
 				player_hud.help_label.visible = not player_hud.help_label.visible
-			KEY_F9:
+			KEY_F4:  # not F9, that freezes the game when run from the Godot editor
 				# One key: start the benchmark, or close its results when it's done.
 				if _benchmark_busy() or planet.building:
 					return

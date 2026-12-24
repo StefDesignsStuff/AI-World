@@ -52,12 +52,29 @@ func update_near(points: Array) -> void:
 	var r_out: float = SandboxPhysics.t("plant_spawner", "despawn_radius", 40.0)
 	var cap: int = int(SandboxPhysics.t("plant_spawner", "max_trees", 80))
 	var types: Array = RECIPES.keys()
+	# A few trees per pass, nearest first: arriving in a rainforest must not
+	# build 200 plants in one frame.
+	var per_pass: int = int(SandboxPhysics.t("plant_spawner", "trees_per_pass", 6))
+	var todo: Array = []
 	for p in points:
 		for prop in source.props_near(p, r_in, types):
-			var idx: int = prop["index"]
-			if _live.has(idx) or _live.size() >= cap:
-				continue
-			_live[idx] = {"parts": _grow(prop), "at": (prop["xf"] as Transform3D).origin}
+			if not _live.has(prop["index"]):
+				todo.append([(p as Vector3).distance_squared_to((prop["xf"] as Transform3D).origin), prop])
+	todo.sort_custom(func(a, b): return a[0] < b[0])
+	for t in todo:
+		var prop: Dictionary = t[1]
+		var idx: int = prop["index"]
+		if per_pass <= 0 or _live.size() >= cap:
+			break
+		if _live.has(idx):
+			continue   # two watchers near the same tree
+		per_pass -= 1
+		var parts := _grow(prop)
+		# They grow in their resting shape: start asleep, wake when touched.
+		for fb in parts:
+			if fb is FlexBody:
+				fb.start_asleep()
+		_live[idx] = {"parts": parts, "at": (prop["xf"] as Transform3D).origin}
 	for idx in _live.keys():
 		var e: Dictionary = _live[idx]
 		var near := false
@@ -67,6 +84,12 @@ func update_near(points: Array) -> void:
 				break
 		if not near:
 			_remove(idx)
+
+
+## Call when all plants were deleted from outside (new planet), so the trees
+## near agents get theirs again.
+func forget_all() -> void:
+	_live.clear()
 
 
 func live_count() -> int:
@@ -89,6 +112,11 @@ func _grow(prop: Dictionary) -> Array:
 	rng.seed = int(prop["index"]) * 7919 + 17
 	var side := up.cross(Vector3.RIGHT if absf(up.dot(Vector3.RIGHT)) < 0.9 else Vector3.FORWARD).normalized()
 	var trunk: float = recipe["trunk"] * scale
+	# The planet's trunk collider can be fatter than the picture's trunk (roots,
+	# buttresses). A branch or vine growing inside it fought its way out every
+	# step forever (never slept: a rainforest took ~1 s per frame). So measure
+	# where the collider's surface really is.
+	trunk = maxf(trunk, _trunk_surface(base, up, side))
 	var parts: Array = []
 	var br: Array = recipe["branches"]
 	for k in int(br[0]):
@@ -104,6 +132,12 @@ func _grow(prop: Dictionary) -> Array:
 		var top := base + up * top_h + dir * (trunk + rng.randf_range(0.4, 1.5))
 		# Long enough to reach down to where a standing agent can grab it.
 		var length := minf(vn[2], top_h - 1.2)
+		# Hang only in clear air: not starting inside another trunk, and ending
+		# well above the ground (on a slope the ground under it is higher).
+		var clear := _clear_drop(top, -up, length + 0.5)
+		if clear < 0.0:
+			continue
+		length = minf(length, clear - 0.5)
 		if length > 1.0:
 			parts.append(world.hang_vine(top, length, self))
 	for k in int(recipe["saplings"]):
@@ -113,6 +147,50 @@ func _grow(prop: Dictionary) -> Array:
 			at = source.surface_point(at.normalized(), false)
 		parts.append(world.plant_sapling(at - up * 0.05, up, rng.randf_range(1.2, 2.0), self))
 	return parts
+
+
+## How far straight down from `from` is free (-1 if it starts inside something).
+func _clear_drop(from: Vector3, down: Vector3, reach: float) -> float:
+	var space := world.get_world_3d().direct_space_state
+	var pq := PhysicsPointQueryParameters3D.new()
+	pq.position = from
+	pq.collision_mask = 1
+	for hit in space.intersect_point(pq, 4):
+		var col := hit["collider"] as CollisionObject3D
+		if col and not col.shape_owner_get_shape(col.shape_find_owner(int(hit["shape"])), 0) is ConcavePolygonShape3D:
+			return -1.0   # inside a trunk (the terrain mesh always "contains" points)
+	# A fat test (15 cm around the vine): a vine grazing a neighbour's trunk
+	# kept snagging and jerking on it and never slept.
+	var sq := PhysicsShapeQueryParameters3D.new()
+	var ball := SphereShape3D.new()
+	ball.radius = 0.15
+	sq.shape = ball
+	sq.collision_mask = 1
+	sq.transform = Transform3D(Basis(), from)
+	sq.motion = down * reach
+	var frac := space.cast_motion(sq)
+	return reach * frac[0]
+
+
+## Distance from the trunk's axis to its collider surface (largest of a few
+## directions), found with rays from outside towards the axis. 0 if no collider.
+func _trunk_surface(base: Vector3, up: Vector3, side: Vector3) -> float:
+	if not world.is_inside_tree():
+		return 0.0
+	var space := world.get_world_3d().direct_space_state
+	var best := 0.0
+	for h in [0.6, 1.8, 3.0]:
+		for k in 4:
+			var d := side.rotated(up, TAU * k / 4.0)
+			var axis: Vector3 = base + up * float(h)
+			var q := PhysicsRayQueryParameters3D.create(axis + d * 2.5, axis, 1)
+			var hit := space.intersect_ray(q)
+			if hit.is_empty():
+				continue
+			var r: float = ((hit["position"] as Vector3) - axis).length()
+			if r < 2.4:
+				best = maxf(best, r)
+	return best + 0.05 if best > 0.0 else 0.0
 
 
 ## Removes a tree's plants. Parts an agent has pulled off, broken off or is

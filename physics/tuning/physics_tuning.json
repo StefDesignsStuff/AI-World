@@ -76,11 +76,12 @@
   },
 
   "plant_spawner": {
-    "_comment": "Touchable plants (branches, hanging vines, saplings) appear on trees within spawn_radius m of an agent and go away when nobody is within despawn_radius. max_trees caps how many trees have them at once.",
+    "_comment": "Touchable plants (branches, hanging vines, saplings) appear on trees within spawn_radius m of an agent and go away when nobody is within despawn_radius. max_trees caps how many trees have them at once; trees_per_pass (nearest first) caps how many get them per check, so arriving in a forest doesn't stall a frame.",
     "spawn_radius": 25.0,
     "despawn_radius": 40.0,
     "max_trees": 80,
-    "check_every_s": 1.0
+    "trees_per_pass": 6,
+    "check_every_s": 0.5
   },
 
   "air": {
@@ -105,7 +106,8 @@
     "contact_memory": 0.15,
     "grip_slip_force": 400.0,
     "cord_stiffness": 0.3,
-    "axial_stiffness": 20000.0, "bend_gain": 1.0, "cord_slack": 0.04
+    "axial_stiffness": 20000.0, "bend_gain": 1.0, "cord_slack": 0.04,
+    "max_speed": 25.0
   },
 
   "knot": {

@@ -289,3 +289,41 @@ def test_berry_field_smoke():
     frame, _ = w.sense()
     assert frame.values.shape == (24, SENSOR_DIM)
     assert frame.values[p.alive][:, 0].max() == 1.0   # someone sees something
+
+
+def _possess(pop, act, ticks, time_of_day=3600.0):
+    rng = np.random.default_rng(0)
+    for _ in range(ticks):
+        x = blank(pop)
+        x.values[:, :40] = rng.uniform(0, 1, 40)
+        pop.tick(x, WorldEvents(), time_of_day, forced_actions={0: act})
+
+
+def test_long_possession_does_not_blow_up_the_brain():
+    p = Population(seed=3, capacity=2)
+    p.seed(1)
+    act = np.zeros(ACTION_DIM, np.float32)
+    act[action_index("move")] = 1.0
+    act[action_index("turn")] = -1.0
+    errors = []
+    for _ in range(4):
+        _possess(p, act, 500)
+        errors.append(float(p.pred_err[0]))
+    assert max(errors) < 1.0                       # was 100+ and climbing
+    wish = p.brain.step(p.window.X[0], p.brain.memory)["mu"][0]
+    assert np.abs(wish).max() < 10.0
+    assert p.drives.last["curiosity"][0] < 0.1
+
+
+def test_possessed_agent_sleeps_and_wakes_when_moved(pop):
+    lie_down = np.zeros(ACTION_DIM, np.float32)
+    lie_down[action_index("sleep")] = 1.0
+    pop.drives.sleep_pressure[0] = 1.0
+    _possess(pop, lie_down, 4)
+    assert pop.drives.asleep[0]
+    _possess(pop, np.zeros(ACTION_DIM, np.float32), 4)
+    assert pop.drives.asleep[0]                    # hands off the keyboard: sleeps on
+    walk = np.zeros(ACTION_DIM, np.float32)
+    walk[action_index("move")] = 1.0
+    _possess(pop, walk, 1)
+    assert not pop.drives.asleep[0]

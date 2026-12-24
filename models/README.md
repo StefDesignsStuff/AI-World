@@ -7,7 +7,7 @@ Drop a model here and it replaces the built-in (code-made) one. No code changes.
 | `pine.glb` / `pine_far.glb` | pine tree (cold forests, mountains) / its far-away version |
 | `tree.glb` / `tree_far.glb` | leafy tree (forests, grass) |
 | `jungle.glb` / `jungle_far.glb` | jungle tree |
-| `bush.glb` | berry bush |
+| `bush.glb` | berry bush, without the berries (the game hangs those on it, about 0.7 m up) |
 | `rock.glb` | scattered rock |
 | `cactus.glb` | cactus |
 | `fungus.glb` / `fungus_far.glb` | giant fungus (fungi plateaus); pale colours, the game tints them |

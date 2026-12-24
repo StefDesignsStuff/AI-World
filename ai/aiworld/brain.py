@@ -49,6 +49,7 @@ def brain_layout(D: int, H: int, M: int, A: int) -> list[tuple[str, tuple[int, .
 
 
 NOT_LEARNED = ("R",)
+SURPRISING_MOVE = 3.0   # an action this many spreads from what the brain wanted isn't its own idea
 
 
 class BrainBatch:
@@ -152,13 +153,20 @@ class BrainBatch:
             out.update(xm=xm, e_raw=e_raw, e=e, m=m, hcat=hcat, z=z, r=r, hc2=hc2, c=c)
         return out
 
-    def act(self, x, rng, noise_scale=None):
-        """Pick actions for everyone and advance memory. Returns (actions, info)."""
+    def act(self, x, rng, noise_scale=None, override=None, override_mask=None):
+        """Pick actions for everyone and advance memory. Returns (actions, info).
+
+        `override` [N, A] with `override_mask` [N]: these agents do this instead of what they
+        picked (possession, sleep). The guess of the next senses is then made for the action
+        that really happens. Guessing for the unused one made every possessed moment look
+        like a huge surprise."""
         out = self.step(x, self.memory)
         std = np.exp(out["logstd"])
         if noise_scale is not None:
             std = std * noise_scale[:, None]
         a = out["mu"] + std * rng.standard_normal(out["mu"].shape).astype(self.dtype)
+        if override_mask is not None:
+            a = np.where(override_mask[:, None], override, a)
         # behaviour log-prob (under the noise actually used)
         logp = -0.5 * (((a - out["mu"]) / std) ** 2 + 2 * np.log(std) + LOG2PI).sum(axis=1)
         P = self.views()
@@ -290,8 +298,14 @@ class BrainBatch:
         a_norm = adv / (adv[active > 0].std() + 1e-6) if (active > 0).any() else adv
         w = (rho * a_norm * active).astype(dt)
         n_act = np.maximum(active.sum(axis=0), 1.0)              # [n]
-        dmu = (-w[..., None] * diff / (std**2)[None]) / n_act[None, :, None]
-        dlogstd = (-(w[..., None] * ((diff / std[None]) ** 2 - 1.0)).sum(axis=0)
+        # Possession makes moves the brain would (almost) never pick itself. If one went well,
+        # pull towards it at a limited speed. If it went badly there is nothing to unlearn:
+        # pushing away from it anyway sent the brain's own wishes off to infinity.
+        z = diff / std[None]
+        odd = np.abs(z) > SURPRISING_MOVE
+        w_mu = np.where(odd, np.maximum(w[..., None], 0.0), w[..., None])
+        dmu = (-w_mu * np.clip(z, -SURPRISING_MOVE, SURPRISING_MOVE) / std[None]) / n_act[None, :, None]
+        dlogstd = (-(np.where(odd, 0.0, w[..., None]) * (z ** 2 - 1.0)).sum(axis=0)
                    - entropy_coef * active.sum(axis=0)[:, None]) / n_act[:, None]
         dv = np.zeros((T + 1, n), dtype=dt)
         dv[:T] = value_coef * (V[:T] - ret) / T

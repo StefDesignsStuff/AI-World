@@ -1,6 +1,8 @@
 class_name Benchmark
 extends Node
-## Press F9 in game to start, Esc to cancel, F9 again to close the results.
+## Press F4 in game to start, Esc to cancel, F4 again to close the results.
+## (Not F9: that is the Godot editor's own Suspend shortcut. It also works from
+## inside the running game, so F9 used to start the benchmark AND freeze physics.)
 ## Measures what this PC can handle. Results show on screen (with live
 ## progress), print to the Godot Output panel line by line, are copied to the
 ## clipboard and saved to user://benchmark.txt
@@ -106,6 +108,9 @@ func run(main: Node) -> void:
 			_add("  (stopped: below 20 FPS)")
 			break
 	_clear_bodies()
+	# The old body, its starter items and plants go too: a fresh set is made when
+	# the planet is put back (there used to be two bodies in one spot afterwards).
+	_main._clear_boulders()
 
 	if not _cancel:
 		_add("")
@@ -154,7 +159,7 @@ func run(main: Node) -> void:
 		f.close()
 	print("Benchmark saved to ", ProjectSettings.globalize_path("user://benchmark.txt"))
 	_add("")
-	_add("Copied to clipboard and saved to user://benchmark.txt. Press F9 to close.")
+	_add("Copied to clipboard and saved to user://benchmark.txt. Press F4 to close.")
 	_set_status("")
 	running = false
 	finished.emit(report)
@@ -194,6 +199,9 @@ func _wait(seconds: float) -> void:
 	var end := Time.get_ticks_msec() + int(seconds * 1000.0)
 	while Time.get_ticks_msec() < end and not _cancel:
 		await get_tree().process_frame
+		if _frozen():
+			await _until_unfrozen()
+			end = Time.get_ticks_msec() + int(seconds * 1000.0)
 
 
 func _physics_process(_delta: float) -> void:
@@ -205,7 +213,32 @@ func _physics_process(_delta: float) -> void:
 		_phys_max = maxf(_phys_max, ph)
 
 
+## True while the Godot editor's Suspend button (F9) holds the game still.
+## Frames are still drawn then, but no physics runs, so numbers would be nonsense.
+func _frozen() -> bool:
+	return not can_process()
+
+
+func _until_unfrozen() -> void:
+	var before := _status
+	_set_status("the game is FROZEN by Godot's Suspend button. Press F9 to unfreeze, then this goes on")
+	while _frozen():
+		await get_tree().process_frame
+	_set_status(before)
+
+
+## Averages over `seconds`. Starts over if the game gets frozen halfway.
 func _measure(seconds: float) -> Dictionary:
+	while true:
+		var m := await _measure_once(seconds)
+		if not m.is_empty():
+			return m
+		await _wait(1.0)  # waits until unfrozen, then lets things move again
+	return {}
+
+
+## Empty if the game was frozen while measuring.
+func _measure_once(seconds: float) -> Dictionary:
 	_phys_samples = 0
 	_phys_sum = 0.0
 	_phys_max = 0.0
@@ -214,6 +247,9 @@ func _measure(seconds: float) -> Dictionary:
 	var frames := 0
 	while Time.get_ticks_usec() - t0 < int(seconds * 1.0e6) and not _cancel:
 		await get_tree().process_frame
+		if _frozen():
+			_sampling = false
+			return {}
 		frames += 1
 	_sampling = false
 	var dt := (Time.get_ticks_usec() - t0) / 1.0e6
