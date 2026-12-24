@@ -14,6 +14,8 @@ static var gravity_provider: Callable = Callable()
 static var ambient_temp_provider: Callable = Callable()
 ## Callable(pos: Vector3) -> float. 0 = dry air, 1 = under water. Rain can return in-between.
 static var wetness_provider: Callable = Callable()
+## Callable(pos: Vector3) -> Vector3. Wind in m/s.
+static var wind_provider: Callable = Callable()
 
 static var _tuning: Dictionary = {}
 static var _materials: Dictionary = {}
@@ -82,6 +84,12 @@ static func wetness_at(pos: Vector3) -> float:
 	if wetness_provider.is_valid():
 		return wetness_provider.call(pos)
 	return 0.0
+
+
+static func wind_at(pos: Vector3) -> Vector3:
+	if wind_provider.is_valid():
+		return wind_provider.call(pos)
+	return Vector3.ZERO
 
 
 ## Nodes in this group count as "someone is here": detail physics runs near them.

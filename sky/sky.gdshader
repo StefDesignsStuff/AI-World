@@ -26,6 +26,9 @@ void sky() {
 	vec3 air_col = atmosphere(EYEDIR);
 	float hidden = clamp(max(air_col.r, max(air_col.g, air_col.b)) * 6.0, 0.0, 1.0);
 	COLOR = vec3(0.0015, 0.002, 0.005) + air_col;
+	// Total eclipse: the star's own thin glowing air shows around the dark moon.
+	float off = acos(clamp(dot(EYEDIR, sun_dir), -1.0, 1.0));
+	COLOR += vec3(1.0, 0.85, 0.7) * smoothstep(0.85, 1.0, eclipse) * exp(-off * 45.0) * 1.6 * air;
 	if (!AT_CUBEMAP_PASS) {
 		COLOR += stars(to_space * EYEDIR) * (1.0 - hidden);
 	}

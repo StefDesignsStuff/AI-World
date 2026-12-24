@@ -10,6 +10,7 @@ extends Node3D
 ##   B .... drop a test boulder where you look (checks gravity + ground)
 ##   H .... hide / show the HUD
 ##   , . / . sky time slower / faster / normal, O orbit lines (see sky/sky_system.gd)
+##   J .... try the weather: real / clear / rain / storm / fog (see sky/weather.gd)
 ##   F9 ... run the PC benchmark (physics objects + bigger planets)
 
 var planet: Planet
@@ -23,6 +24,8 @@ var _boulder_physics: PhysicsMaterial
 var benchmark: Benchmark
 var editor: WorldEditor
 var sky: SkySystem
+var weather: Weather
+var weather_view: WeatherView
 var _note := ""        # short message shown in the HUD (e.g. "Saved")
 var _note_until := 0
 var physics_world: PhysicsSandboxWorld
@@ -50,6 +53,16 @@ func _ready() -> void:
 	sky = SkySystem.new()
 	sky.planet = planet
 	add_child(sky)
+	weather = Weather.new()
+	weather.sky = sky
+	weather.planet = planet
+	weather.physics_world = physics_world
+	add_child(weather)
+	weather_view = WeatherView.new()
+	weather_view.weather = weather
+	weather_view.sky = sky
+	weather_view.planet = planet
+	add_child(weather_view)
 	camera = OverviewCamera.new()
 	camera.name = "OverviewCamera"
 	camera.planet = planet
@@ -132,6 +145,8 @@ func _after_planet_built() -> void:
 	_spawn_body(p_seed)
 	# Start in the morning, wherever the body landed.
 	sky.set_time_of_day(body.global_position, Tuning.num("sky", "start_time_of_day", 0.35))
+	weather.fit_planet(p_seed)
+	weather_view.fit_planet()
 
 
 # ---------------------------------------------------------------- the body (step 2)

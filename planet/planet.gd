@@ -1761,6 +1761,7 @@ func _rebuild_prop_chunk(ch: int, idx: PackedInt32Array) -> void:
 			mmi.transform = origin
 			if not own.has(vi[0]):
 				mmi.material_override = _props_material
+			mmi.material_overlay = WeatherView.overlay_for(vi[0])   # fungi and corals glow at night
 			mmi.visibility_range_begin = vi[1]
 			mmi.visibility_range_end = vi[2]
 			if vi[1] > 0.0:
