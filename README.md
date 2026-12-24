@@ -65,9 +65,28 @@ Things to try:
 | R | Make a new random planet (throws away unsaved edits; the seed shows top left) |
 | Tab | Edit mode on / off (see "Editing the world") |
 | Ctrl+S | Save the planet to `world/planet.world` |
+| , / . | Sky time slower / faster (paused, 1x, 60x, 600x, 6000x). / = normal speed |
+| O | Moon orbit lines on / off (zoom far out to see them) |
 | B | Drop a test boulder where you look (checks gravity) |
 | H | Hide / show the text |
 | F9 | PC benchmark (takes ~2 minutes, see below). F9 again closes the results, Esc cancels |
+
+## The sky
+
+An orange star, two moons and a spinning planet ([`sky/`](sky/), numbers in `tuning.cfg` `[sky]`).
+
+- **Spin:** a day is 12 hours (6 light, 6 dark), a year is 100 days. Physics keeps the ground
+  still and turns the sky; zoom out and you see the planet turn in front of the stars.
+- **Orbits:** real ellipses that obey Kepler's laws. The outer moon is slower, and moons
+  speed up when they are closer. Phases (full, half, new) come from where the star is.
+- **Forces:** the moons and the star pull on the sea, bodies, objects and ropes. The sea rises
+  and falls about twice a day and floods the low beaches. The strength is exaggerated,
+  because real tides on a planet this small would be under 0.01 mm.
+- Sky speed only speeds up the sky, not bodies or objects.
+
+Test: `godot --headless --script res://tests/sky_test.gd`
+
+![Moonrise at night](docs/moons.jpg)
 
 ## Editing the world
 

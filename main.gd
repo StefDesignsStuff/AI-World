@@ -9,6 +9,7 @@ extends Node3D
 ##   N .... put the body on a new spot of land
 ##   B .... drop a test boulder where you look (checks gravity + ground)
 ##   H .... hide / show the HUD
+##   , . / . sky time slower / faster / normal, O orbit lines (see sky/sky_system.gd)
 ##   F9 ... run the PC benchmark (physics objects + bigger planets)
 
 var planet: Planet
@@ -21,6 +22,7 @@ var _boulder_material: StandardMaterial3D
 var _boulder_physics: PhysicsMaterial
 var benchmark: Benchmark
 var editor: WorldEditor
+var sky: SkySystem
 var _note := ""        # short message shown in the HUD (e.g. "Saved")
 var _note_until := 0
 var physics_world: PhysicsSandboxWorld
@@ -33,17 +35,20 @@ var _watch_timer := 0.0
 
 
 func _ready() -> void:
-	_build_environment()
 	planet = Planet.new()
 	planet.name = "Planet"
 	add_child(planet)
 	physics_world = PhysicsSandboxWorld.new()
 	physics_world.name = "SandboxPhysics"
 	add_child(physics_world)
-	SandboxPhysics.gravity_provider = Planet.gravity_at
+	SandboxPhysics.gravity_provider = SkySystem.gravity_at
+	sky = SkySystem.new()
+	sky.planet = planet
+	add_child(sky)
 	camera = OverviewCamera.new()
 	camera.name = "OverviewCamera"
 	camera.planet = planet
+	camera.sky = sky
 	add_child(camera)
 	camera.make_current()
 	camera.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
@@ -99,6 +104,8 @@ func _clear_boulders() -> void:
 
 func _after_planet_built() -> void:
 	var p_seed := planet.seed_used
+	sky.fit_planet()
+	camera.fit_planet()
 	camera.look_at_dir(Vector3(0.3, 0.5, 0.8), Planet.radius * 2.2)
 	_boulder_mesh = PlanetProps.boulder(p_seed + 7)
 	_boulder_shape = _boulder_mesh.create_convex_shape(true, false)
@@ -112,6 +119,8 @@ func _after_planet_built() -> void:
 	_boulder_physics.bounce = 0.05
 	_update_hud()
 	_spawn_body(p_seed)
+	# Start in the morning, wherever the body landed.
+	sky.set_time_of_day(body.global_position, Tuning.num("sky", "start_time_of_day", 0.35))
 
 
 # ---------------------------------------------------------------- the body (step 2)
@@ -221,28 +230,6 @@ func leave_body() -> void:
 	camera.make_current()
 
 
-func _build_environment() -> void:
-	var env := Environment.new()
-	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color(0.02, 0.03, 0.07)
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.55, 0.62, 0.75)
-	env.ambient_light_energy = 0.4
-	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-	var we := WorldEnvironment.new()
-	we.environment = env
-	add_child(we)
-
-	var sun := DirectionalLight3D.new()
-	sun.name = "Sun"
-	sun.light_energy = 1.1
-	sun.light_color = Color(1.0, 0.96, 0.88)
-	sun.shadow_enabled = true
-	sun.directional_shadow_max_distance = 400.0
-	sun.transform = Transform3D(Basis(), Vector3.ZERO).looking_at(Vector3(-0.5, -0.35, -0.8), Vector3.UP)
-	add_child(sun)
-
-
 func _build_hud() -> void:
 	var layer := CanvasLayer.new()
 	add_child(layer)
@@ -284,6 +271,7 @@ func _update_hud() -> void:
 			sh[Planet.Biome.ICE] / land * 100.0])
 	lines.append("")
 	lines.append("Wheel zoom | Left drag move | Right drag turn+tilt | WASD move (Shift fast) | Q/E turn")
+	lines.append(", / . sky time slower / faster | / normal speed | O orbit lines (zoom far out to see the moons)")
 	lines.append("Enter go into the body | Tab edit mode | Ctrl+S save world | R new random planet | B boulder | H hide | F9 benchmark")
 	if editor and editor.active:
 		lines.append("")
@@ -326,6 +314,7 @@ func _unhandled_input(event: InputEvent) -> void:
 					player_hud.visible = not player_hud.visible
 				else:
 					hud.visible = not hud.visible
+				sky.label.visible = player_hud.visible if in_body else hud.visible
 			KEY_F1:
 				player_hud.help_label.visible = not player_hud.help_label.visible
 			KEY_F9:

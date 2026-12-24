@@ -14,7 +14,8 @@ Alt + mouse / Ctrl + mouse  move left / right hand  (+ wheel = nearer / further)
 R (hold) rub held thing back and forth · K (hold) wind left hand around right hand
 1 stick  2 green stick  3 log  4 stone  5 flint  6 dry grass  7 resin  8 vine  9 sapling
 0 board  - berry  = bone        (spawn = god power)
-N new spot on the planet · B drop boulder · [debug] F6 set fire, F7 soak · Esc free mouse"""
+N new spot on the planet · B drop boulder · [debug] F6 set fire, F7 soak · Esc free mouse
+, / . sky time slower / faster · / normal speed"""
 
 var player: HumanPlayer
 var help_label: Label

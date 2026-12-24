@@ -10,13 +10,14 @@ extends Camera3D
 ##   Page Up / Down ..... tilt
 
 var planet: Planet
+var sky: SkySystem
 
 var _orient := Basis()          # y = "up" at the point we look at, -z = heading
 var _distance := 3000.0         # metres from the ground point we look at
 var _tilt_offset := 0.0         # extra tilt the user added (radians)
 var _ground_r := 1200.0         # radius of the ground under the focus point
 var _min_d := 3.0
-var _max_d := 5000.0
+var _max_d := 60000.0
 var _speed := 1.2
 var _zoom_step := 1.15
 var _sens := 0.004
@@ -24,14 +25,18 @@ var _sens := 0.004
 
 func _ready() -> void:
 	_min_d = Tuning.num("camera", "min_distance_m", 3.0)
-	_max_d = Tuning.num("camera", "max_distance_m", 12000.0)
 	_speed = Tuning.num("camera", "move_speed", 1.2)
 	_zoom_step = Tuning.num("camera", "zoom_step", 1.15)
 	_sens = Tuning.num("camera", "mouse_sensitivity", 0.004)
+	fit_planet()
 	_distance = clampf(Planet.radius * 2.2, _min_d, _max_d)
-	_ground_r = Planet.radius
-	far = 40000.0
 	near = 0.1
+
+
+## Adjusts the limits to the planet's size. Call it after a planet is built.
+func fit_planet() -> void:
+	_ground_r = Planet.radius
+	_max_d = Planet.radius * Tuning.num("camera", "max_distance_planet_radii", 40.0)
 
 
 ## Point the camera at a direction from the planet centre, at a distance.
@@ -88,6 +93,11 @@ func _process(delta: float) -> void:
 	var fast := 3.0 if Input.is_physical_key_pressed(KEY_SHIFT) else 1.0
 	var mps := (_distance + 5.0) * _speed * fast
 	_move(f * mps * delta, s * mps * delta)
+	# Close by, the camera turns with the ground. From far away it hangs still
+	# between the stars, so you see the planet spin.
+	if sky:
+		var free := smoothstep(0.8, 1.6, _distance / Planet.radius)
+		_orient = _orient.rotated(Vector3.UP, -sky.spin_step * free).orthonormalized()
 	if turn != 0.0:
 		_orient = _orient.rotated(_orient.y, turn * 1.5 * delta).orthonormalized()
 	_update_transform()
@@ -101,10 +111,16 @@ func _physics_process(_delta: float) -> void:
 
 
 func _update_transform() -> void:
+	# See far from orbit and close on the ground, but never both at once: a huge
+	# far / near ratio makes the picture flicker.
+	near = clampf(_distance * 0.01, 0.1, Planet.radius * 0.1)
+	far = maxf(40000.0, Planet.radius * 2.0)
+	if _distance > Planet.radius * 0.3:
+		far = maxf(far, _distance + (sky.view_range() if sky else Planet.radius * 2.0))
 	var up := _orient.y
 	var fwd := -_orient.z
 	# Far away: look straight down. Close up: look towards the horizon.
-	var t := clampf(log(_distance / _min_d) / log(_max_d / _min_d), 0.0, 1.0)
+	var t := clampf(log(_distance / _min_d) / log(Planet.radius * 10.0 / _min_d), 0.0, 1.0)
 	var pitch := lerpf(deg_to_rad(12.0), deg_to_rad(89.0), smoothstep(0.15, 0.8, t))
 	pitch = clampf(pitch + _tilt_offset, deg_to_rad(3.0), deg_to_rad(89.5))
 	var target := up * _ground_r
