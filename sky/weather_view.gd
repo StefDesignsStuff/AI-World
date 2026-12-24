@@ -130,6 +130,7 @@ func _build_lightning() -> void:
 	_bolt_mat.emission_enabled = true
 	_bolt_mat.emission = Color(0.7, 0.8, 1.0)
 	_bolt_mat.emission_energy_multiplier = 4.0
+	_bolt_mat.disable_fog = true
 	_bolt_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_bolt = MeshInstance3D.new()
 	_bolt.material_override = _bolt_mat
@@ -218,13 +219,14 @@ func _draw_rain(eye: Vector3, wind: Vector3, rain: float, alt: float) -> void:
 
 func _draw_fog(eye: Vector3, rain: float, near_ground: float) -> void:
 	var env := sky._env
-	var thick := Weather.fog_at(eye) * 0.055 + rain / weather._max_rain * 0.006
+	var thick := Weather.fog_at(eye) * 0.055 + rain / weather._max_rain * 0.0035
 	thick *= near_ground * _in_fog(eye)
 	env.fog_enabled = thick > 0.0001
 	if not env.fog_enabled:
 		return
 	var up := Planet.up_at(eye)
 	var day := smoothstep(-0.12, 0.25, sky.star_dir.dot(up)) * (1.0 - 0.9 * SkySystem.eclipse_at(eye))
+	day *= 1.0 - 0.4 * smoothstep(5.0, 30.0, rain)
 	env.fog_density = thick
 	env.fog_light_color = Color(0.03, 0.04, 0.06).lerp(Color(0.62, 0.68, 0.74), day)
 	env.fog_sky_affect = clampf(Weather.fog_at(eye) * 1.2, 0.0, 1.0)

@@ -57,7 +57,7 @@ void fragment() {
 	}
 	if (from_below) {
 		// Thick rain clouds let little light through their bottom.
-		float thick = body * (0.25 * air_here.r + 0.45 * clamp(air_here.g / 15.0, 0.0, 1.0));
+		float thick = body * (0.25 * air_here.r + 0.55 * clamp(air_here.g / 15.0, 0.0, 1.0));
 		bright *= 1.0 - thick;
 		light *= 1.0 - 0.85 * eclipse;
 	}

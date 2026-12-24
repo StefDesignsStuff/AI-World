@@ -17,10 +17,9 @@ void fragment() {
 	if (night * strength < 0.01) {
 		discard;
 	}
-	// The pale gills under the cap glow most, the stem hardly.
-	float pale = smoothstep(0.25, 0.8, min(COLOR.r, min(COLOR.g, COLOR.b)));
-	float under = 0.35 + 0.65 * smoothstep(0.2, -0.7, dot(normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz), up));
+	// The gills under the cap glow most, the stem a little.
+	float under = 0.15 + 0.85 * smoothstep(0.2, -0.7, dot(normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz), up));
 	float slow = 0.8 + 0.2 * sin(TIME * 0.5 + dot(world_pos, vec3(0.13, 0.17, 0.11)));
 	vec3 hue = mix(COLOR.rgb, vec3(0.15, 0.9, 0.65), 0.7);
-	ALBEDO = hue * (0.05 + 0.42 * under * (0.3 + 0.7 * pale)) * night * strength * slow;
+	ALBEDO = hue * (0.05 + 0.40 * under) * night * strength * slow;
 }
