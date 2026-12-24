@@ -52,10 +52,7 @@ func setup(p: Planet) -> void:
 	_col_r = Tuning.num("fine", "collision_radius_m", 40.0)
 	_budget_ms = Tuning.integer("fine", "build_ms_per_frame", 6)
 	# Finest level: triangles no smaller than smallest_triangle_m.
-	var smallest := Tuning.num("fine", "smallest_triangle_m", 3.0)
-	_max_level = 0
-	while _max_level < 7 and p._macro_edge / pow(2.0, _max_level + 1) >= smallest * 0.75:
-		_max_level += 1
+	_max_level = p.fine_max_level()
 	_ground_mat = PhysicsMaterial.new()
 	_ground_mat.friction = Tuning.num("world", "ground_friction", 0.9)
 	_ground_mat.rough = true
@@ -77,6 +74,8 @@ func build_all() -> void:
 
 ## Ground or water changed on these macro faces (editing): rebuild them.
 func refresh_faces(faces: PackedInt32Array) -> void:
+	for fi in faces:
+		_sense_cache.erase(fi)
 	var vs := PackedInt32Array()
 	for fi in faces:
 		for k in 3:
@@ -419,6 +418,41 @@ func fine_face(fi: int, lv: int) -> Array:
 				tris.append(pts[p10]); tris.append(pts[p11]); tris.append(pts[p01])
 				tw.append((ws[p10] + ws[p11] + ws[p01]) / 3.0)
 	return [tris, tw]
+
+
+var _sense_cache := {}   # macro face -> {"tm", "col", "box"} for eyes (agent senses)
+
+
+## The finest ground of one macro face as a ray-testable mesh, with a colour per
+## triangle. Agents look at this, so what they see is what they stand on.
+func sense_face(fi: int) -> Dictionary:
+	if _sense_cache.has(fi):
+		return _sense_cache[fi]
+	if _sense_cache.size() > 600:
+		_sense_cache.clear()
+	var ff := fine_face(fi, maxi(_max_level, 0))
+	var tris: PackedVector3Array = ff[0]
+	var tw: PackedVector3Array = ff[1]
+	var cols := PackedColorArray()
+	cols.resize(tw.size())
+	var box := AABB(tris[0], Vector3.ZERO)
+	for k in tw.size():
+		cols[k] = _fine_color(fi, tw[k], tris[k * 3], tris[k * 3 + 1], tris[k * 3 + 2], k)
+		box = box.expand(tris[k * 3]).expand(tris[k * 3 + 1]).expand(tris[k * 3 + 2])
+	var tm := TriangleMesh.new()
+	tm.create_from_faces(tris)
+	var e := {"tm": tm, "col": cols, "box": box}
+	_sense_cache[fi] = e
+	return e
+
+
+## Water surfaces (one mesh per root), for eyes.
+func water_meshes() -> Array:
+	var out := []
+	for r in _water:
+		if is_instance_valid(_water[r]):
+			out.append(_water[r].mesh)
+	return out
 
 
 func _fine_color(fi: int, w: Vector3, a: Vector3, b: Vector3, c: Vector3, k: int) -> Color:

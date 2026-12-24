@@ -36,7 +36,7 @@ func _run() -> void:
 	var seen := 0
 	for i in 40:
 		var dir := (eye.basis * Vector3(randf_range(-1, 1), randf_range(-0.6, 0.1), -1)).normalized()
-		var g := senses._cast_mesh_nodes(0, eye.origin, dir, 40.0)
+		var g: Dictionary = senses._cast_fine_ground(eye.origin, dir, 40.0)
 		var q := PhysicsRayQueryParameters3D.create(eye.origin, eye.origin + dir * 40.0, Planet.TERRAIN_LAYER)
 		var r := space.intersect_ray(q)
 		if g.is_empty() or r.is_empty() or str(r["collider"].name).begins_with("Prop"):
@@ -56,15 +56,17 @@ func _run() -> void:
 	st.queue_free()
 
 	# A tree and a bush: every plant type that is around can be seen.
-	for t in [["trunk", [0, 1, 2]], ["bush", [3]]]:
-		var best := -1
+	for t in [["trunk", ["tree", "pine", "jungle", "spruce", "birch", "emergent"]], ["bush", ["bush"]]]:
 		var bd := INF
-		for i in pl._prop_type.size():
-			var d := pl._prop_position(i).distance_to(b.global_position)
-			if t[1].has(int(pl._prop_type[i])) and d < bd:
+		var pos := Vector3.ZERO
+		for e in pl.props_near(b.global_position, 300.0, t[1]):
+			var d: float = e.xf.origin.distance_to(b.global_position)
+			if d < bd:
 				bd = d
-				best = i
-		var pos := pl._prop_position(best)
+				pos = e.xf.origin
+		if bd == INF:
+			check(false, "a %s within 300 m" % t[0])
+			continue
 		var up := Planet.up_at(pos)
 		var side := up.cross(Vector3.RIGHT if absf(up.x) < 0.9 else Vector3.FORWARD).normalized()
 		senses._find_near_props(pos, 15.0)

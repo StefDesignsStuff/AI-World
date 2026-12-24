@@ -123,7 +123,7 @@ var _max_tide := 0.0
 const WORLD_PATH := "res://world/planet.world"
 ## Bumped when the generator changes what a world means (2 = Hestia biomes).
 ## Older files are not loaded: the game generates a new planet instead.
-const WORLD_VERSION := 3
+const WORLD_VERSION := 4   # 4: 150 km, props grown per face + saved edits
 var old_world_file := false   # a saved world exists but is from an older version
 
 
@@ -1665,6 +1665,31 @@ func _grow_face_props(fi: int, far: bool) -> Array:
 	return [types, data]
 
 
+## For tools that want "all the props" (the phone export): fills the old flat
+## prop lists with the props of every `every`-th macro face (edits included).
+func sample_props(every: int) -> void:
+	_clear_props_data()
+	for fi in range(0, _faces.size() / 3, maxi(1, every)):
+		var fp := _grow_face_props(fi, false)
+		var tp: PackedByteArray = fp[0]
+		for k in tp.size():
+			_prop_type.append(tp[k])
+			_prop_face.append(fi)
+		_prop_data.append_array(fp[1])
+
+
+## Roughly how many props the whole planet grows (from a sample of faces).
+func estimate_prop_total() -> int:
+	var nf := _faces.size() / 3
+	var step := maxi(1, nf / 2000)
+	var n := 0
+	var faces := 0
+	for fi in range(0, nf, step):
+		n += (_grow_face_props(fi, false)[0] as PackedByteArray).size()
+		faces += 1
+	return int(float(n) / maxi(faces, 1) * nf)
+
+
 ## Where prop k of a face's prop list stands (on the fine ground).
 func _face_prop_xf(fi: int, data: PackedFloat32Array, k: int, ti: int, tree_scale: float) -> Transform3D:
 	var u := data[k * 8]
@@ -2337,7 +2362,48 @@ func ground_height(dir: Vector3) -> float:
 		return 0.0
 	var d := dir.normalized()
 	var fi := macro_face_at(d)
-	return fine_height(fi, macro_bary(fi, d), d)
+	return facet_height(fi, macro_bary(fi, d), fine_max_level())
+
+
+## The finest level the ground is built at (triangles no smaller than
+## [fine] smallest_triangle_m). Collision always uses this level.
+func fine_max_level() -> int:
+	var smallest := Tuning.num("fine", "smallest_triangle_m", 3.0)
+	var lv := 0
+	while lv < 7 and _macro_edge / pow(2.0, lv + 1) >= smallest * 0.75:
+		lv += 1
+	return lv
+
+
+## Height of the flat fine triangle (at level `lv`) under barycentric point w of
+## macro face fi: exactly the ground you stand on and collide with, not the
+## smooth surface between its corners.
+func facet_height(fi: int, w: Vector3, lv: int) -> float:
+	var n := 1 << lv
+	var gi := w.y * n
+	var gj := w.z * n
+	var i0 := clampi(floori(gi), 0, n - 1)
+	var j0 := clampi(floori(gj), 0, n - 1 - i0)
+	var u := gi - i0
+	var v := gj - j0
+	var A := _verts[_faces[fi * 3]]
+	var B := _verts[_faces[fi * 3 + 1]]
+	var C := _verts[_faces[fi * 3 + 2]]
+	if u + v <= 1.0 or i0 + j0 + 2 > n:
+		var h00 := _grid_height(fi, A, B, C, n, i0, j0)
+		var h10 := _grid_height(fi, A, B, C, n, i0 + 1, j0)
+		var h01 := _grid_height(fi, A, B, C, n, i0, j0 + 1)
+		return h00 * (1.0 - u - v) + h10 * u + h01 * v
+	var g10 := _grid_height(fi, A, B, C, n, i0 + 1, j0)
+	var g11 := _grid_height(fi, A, B, C, n, i0 + 1, j0 + 1)
+	var g01 := _grid_height(fi, A, B, C, n, i0, j0 + 1)
+	return g10 * (1.0 - v) + g01 * (1.0 - u) + g11 * (u + v - 1.0)
+
+
+## Same point as TerrainLOD.fine_face's grid point (i, j).
+func _grid_height(fi: int, A: Vector3, B: Vector3, C: Vector3, n: int, i: int, j: int) -> float:
+	var w := Vector3(float(n - i - j) / n, float(i) / n, float(j) / n)
+	return fine_height(fi, w, (A * w.x + B * w.y + C * w.z).normalized())
 
 
 ## Walks a ray against the fine ground (for picking where no collision is

@@ -344,5 +344,6 @@ func props_near(pos: Vector3, r: float, types: Array = []) -> Array:
 				continue
 			var xf := planet._face_prop_xf(fi, data, k, int(tp[k]), tree_scale)
 			if xf.origin.distance_to(pos) <= r:
-				out.append({"type": pname, "xf": xf, "index": fi * 4096 + k})
+				out.append({"type": pname, "xf": xf, "index": fi * 4096 + k,
+						"tint": Color(data[k * 8 + 5], data[k * 8 + 6], data[k * 8 + 7])})
 	return out

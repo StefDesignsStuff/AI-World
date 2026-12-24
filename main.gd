@@ -181,7 +181,8 @@ func move_body_to_new_spot() -> void:
 		if score > best_score:
 			best_score = score
 			best = p
-		if bump < 0.4 and attempt > 40:
+		# flat enough that a dropped stick does not roll away (~3 degrees)
+		if bump < 0.15 and attempt > 40:
 			break
 	if best == Vector3.ZERO:
 		best = planet.surface_point(Vector3(0.3, 0.5, 0.8), true)

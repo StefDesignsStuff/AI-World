@@ -57,7 +57,11 @@ func _save(p: Planet, path: String) -> Error:
 	_split_river_faces(p, faces, pos, shift, stretch)
 	_add_ground_and_lakes(p, faces, pos, shift, stretch)
 	_add_ocean()
-	var kept := _add_props(p, faces, pos, shift)
+	# The real planet grows its props only near the camera: take a fair sample.
+	var every := maxi(1, int(p.estimate_prop_total() / (3.0 * MAX_PROPS)))
+	p.sample_props(every)
+	var kept := _add_props(p, faces, pos, shift, every)
+	p._clear_props_data()
 	_gltf.scenes[0].extras = _facts(p, top, stretch, kept)
 	return _write(path)
 
@@ -181,7 +185,7 @@ static func _append_tri(out: PackedVector3Array, a: Vector3, b: Vector3, c: Vect
 
 ## One instanced node per prop type per region (80 regions), in random order, so a
 ## viewer can draw only the first part of a far-away region. Returns how many were kept.
-func _add_props(p: Planet, faces: PackedInt32Array, pos: PackedVector3Array, shift: int) -> int:
+func _add_props(p: Planet, faces: PackedInt32Array, pos: PackedVector3Array, shift: int, every := 1) -> int:
 	var small := {}
 	for t in Planet.PROP_TYPES.size():
 		var box: AABB = p._meshes[Planet.PROP_TYPES[t]].get_aabb()
@@ -204,7 +208,7 @@ func _add_props(p: Planet, faces: PackedInt32Array, pos: PackedVector3Array, shi
 	rng.seed = p.seed_used
 	_shuffle(big_ones, rng)
 	# Fewer trees than the real planet has: make each one bigger to keep the forests full.
-	var grow := clampf(sqrt(float(big_ones.size()) / MAX_PROPS), 1.0, MAX_PROP_SCALE)
+	var grow := clampf(sqrt(float(big_ones.size()) * every / MAX_PROPS), 1.0, MAX_PROP_SCALE)
 	var order := big_ones
 	order.resize(mini(order.size(), MAX_PROPS))
 	# The room that is left is shared fairly, rarest kind first, so rare things stay.
