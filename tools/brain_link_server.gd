@@ -72,7 +72,7 @@ func _run() -> void:
 				await physics_frame
 			# Skipping time (sleeping): the sky moves on, the body lies still.
 			main.sky.time_days += float(msg.get("skip_seconds", 0.0)) / main.sky.day_seconds
-			var out := {"senses": Array(senses.read(int(msg["rays"]), float(msg["sight"]))),
+			var out := {"senses": Array(senses.read(int(msg["rays"]), float(msg["sight"]), int(msg.get("dots", 0)))),
 					"events": link.events(main.sky)}
 			if msg.get("debug", false):
 				out["debug"] = _debug(senses, int(msg["rays"]), float(msg["sight"]))

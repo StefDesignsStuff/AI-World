@@ -327,3 +327,35 @@ def test_possessed_agent_sleeps_and_wakes_when_moved(pop):
     walk[action_index("move")] = 1.0
     _possess(pop, walk, 1)
     assert not pop.drives.asleep[0]
+
+
+def test_dots_can_be_aimed_and_squeezed():
+    """The stand-in world's lidar: a tight focus on a berry puts many dots on it."""
+    from aiworld.interface import DOTS, DOTS_SLICE, GAZE_SLICE
+    from aiworld.stubworld import BERRY_RGB
+    pop = Population(seed=0, capacity=4)
+    pop.seed(1, 1)
+    w = BerryField(pop, n_berries=1)
+    n = int(np.flatnonzero(pop.alive)[0])
+    w.pos[n], w.heading[n], w.berries[0] = (10, 10), 0.0, (14, 11)
+
+    def berry_dots():
+        x = w.sense()[0].values[n]
+        d = x[DOTS_SLICE].reshape(DOTS, 4)
+        assert d.min() >= 0 and d.max() <= 1
+        return int(np.all(np.isclose(d[:, 1:], BERRY_RGB), axis=1).sum()), x[GAZE_SLICE]
+
+    wide, _ = berry_dots()
+    w.aim[n] = (np.arctan2(1, 4), -np.arctan2(1.42, np.hypot(4, 1)))
+    w.focus[n] = 1.0
+    tight, gaze = berry_dots()
+    assert tight > 20 > 3 > wide
+    assert gaze[2] == 1.0 and gaze[0] > 0 > gaze[1]
+
+
+def test_senses_that_do_not_work_yet_are_ignored():
+    from aiworld.interface import NOT_YET
+    pop = Population(seed=0, capacity=4)
+    pop.seed(2, 1)
+    for part in NOT_YET:
+        assert not pop.brain.in_mask[pop.alive][:, part].any()

@@ -69,6 +69,7 @@ Things to try:
 | O | Moon orbit lines on / off (zoom far out to see them) |
 | B | Drop a test boulder where you look (checks gravity) |
 | H | Hide / show the text |
+| F8 | See what an AI sees: its lidar dots in the world, then only the dots, then off. **[** spreads them wide, **]** squeezes them tight on what you look at |
 | F9 | PC benchmark (takes ~2 minutes, see below). F9 again closes the results, Esc cancels |
 
 ## The sky

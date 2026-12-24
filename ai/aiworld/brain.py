@@ -74,6 +74,7 @@ class BrainBatch:
         self.adam_t = np.zeros(capacity, dtype=np.int64)
         self.lr = np.zeros(capacity, dtype=dtype)
         self.in_mask = np.ones((capacity, D), dtype=dtype)
+        self.surprise = np.ones(D, dtype=dtype)   # how much a wrong guess of each input counts
         self.h_mask = np.ones((capacity, H), dtype=dtype)
         self.m_mask = np.ones((capacity, M), dtype=dtype)
         self.memory = np.zeros((capacity, M), dtype=dtype)
@@ -311,9 +312,10 @@ class BrainBatch:
         dv[:T] = value_coef * (V[:T] - ret) / T
         preds = np.stack([c["pred"] for c in caches[:T]])       # [T, n, D]
         valid = (1.0 - reset[1:])[..., None]
-        d_eff = np.maximum(in_mask.sum(axis=1), 1.0)            # [n]
+        counts = in_mask * self.surprise
+        d_eff = np.maximum(counts.sum(axis=1), 1.0)            # [n]
         err = (preds - X[1:] * in_mask[None]) * in_mask[None] * valid
-        dpred = forward_coef * err / (d_eff[None, :, None] * T)
+        dpred = forward_coef * err * self.surprise / (d_eff[None, :, None] * T)
         grads = self.backward(caches, dmu.astype(dt), dlogstd.astype(dt), dv, dpred.astype(dt), reset,
                               params=params, sel=sel)
         grads *= self.learnable[None, :]
@@ -325,7 +327,7 @@ class BrainBatch:
         return {
             "agents": sel,
             "value_loss": (0.5 * (V[:T] - ret) ** 2).mean(axis=0),
-            "forward_loss": 0.5 * (err**2).sum(axis=2).mean(axis=0) / d_eff,
+            "forward_loss": 0.5 * (err**2 * self.surprise).sum(axis=2).mean(axis=0) / d_eff,
             "mean_adv": adv.mean(axis=0),
             "grad_norm": norm,
         }

@@ -1,10 +1,13 @@
 class_name AgentSenses
 extends RefCounted
 ## The eyes, ears and skin of one body, in exactly the layout the brain reads
-## (ai/aiworld/interface.py: vision rays, then sounds, then touch).
+## (ai/aiworld/interface.py: slices, lidar dots, where the dots point, sounds, touch).
 ## Raw signals only: the brain never gets names, positions or biomes.
 ##
-## Vision is a fan of slices that turns and tilts with the eyes. Every slice is about
+## Eyes, part 1 (this file): the corner of the eye, a hint where to look. Part 2 is the
+## lidar in lidar_eyes.gd, which the agent aims itself.
+##
+## Part 1 is a fan of slices that turns and tilts with the eyes. Every slice is about
 ## 9 degrees wide and reaches from well above to well below the gaze, and reports the
 ## one thing that stands out most in it: the nearest object, berry bunch, rope, body or
 ## plant that isn't hidden behind something; else water; else the ground. So a small
@@ -14,16 +17,17 @@ extends RefCounted
 const MAX_RAYS := 24
 const RAY_DIM := 11       ## hit, distance, r, g, b, size, kin, mark a, b, c, height
 const SOUND_DIM := 5 * 4
-const DIM := MAX_RAYS * RAY_DIM + SOUND_DIM + 5 * 4
 
 var body: AgentBody
 var planet: Planet
+var eyes: LidarEyes
 
 var berries: BerryBushes  ## berries still hanging on bushes (null = none)
 
-static var _tri := {}             ## Mesh -> {"tm": TriangleMesh, "col": PackedColorArray, "r": float}
+static var _tri := {}             ## Mesh -> {"tm": TriangleMesh, "col": PackedColorArray, "mid": Vector3, "r": float}
 var _near_props: Array = []   ## [centre, radius, inverse transform, transform, type, tint]
 var _near_ground: Array = []  ## terrain chunk nodes around here
+var _near_water := false      ## any of those has water
 var _near_at := Vector3.INF
 var _near_reach := 0.0
 
@@ -31,12 +35,13 @@ var _near_reach := 0.0
 func _init(p_body: AgentBody, p_planet: Planet) -> void:
 	body = p_body
 	planet = p_planet
+	eyes = LidarEyes.new(self)
 
 
 ## The whole sensor block for this moment.
-func read(n_rays: int, sight: float) -> PackedFloat32Array:
+func read(n_rays: int, sight: float, n_dots := 0) -> PackedFloat32Array:
 	var out := PackedFloat32Array()
-	out.resize(DIM)
+	out.resize(MAX_RAYS * RAY_DIM)
 	var rays := see(n_rays, sight)
 	for i in rays.size():
 		var h: Dictionary = rays[i]
@@ -52,8 +57,11 @@ func read(n_rays: int, sight: float) -> PackedFloat32Array:
 		out[o + 5] = h["size"]
 		out[o + 6] = h["kin"]
 		out[o + 10] = h["height"]
+	out.append_array(eyes.look(n_dots, sight))
+	out.append_array(eyes.gaze())
 	# Sounds: nothing in the world makes any yet, so the ears stay at zero.
-	var t := MAX_RAYS * RAY_DIM + SOUND_DIM
+	var t := out.size() + SOUND_DIM
+	out.resize(t + 5 * 4)
 	var scale_c := Tuning.num("senses", "temperature_scale_c", 40.0)
 	var felt := body.touch()
 	for part in AgentBody.PARTS:
@@ -213,6 +221,8 @@ static func size_of(metres: float) -> float:
 # ---------------------------------------------------------------- ground and water
 
 func _cast_water(from: Vector3, dir: Vector3, sight: float) -> Dictionary:
+	if not _near_water:
+		return {}
 	# Sea level water moves with the tide (in the shader), rivers above it don't.
 	var tide := SkySystem.tide_at(from)
 	var sea := _cast_mesh_nodes(2, from - Planet.up_at(from) * tide, dir, sight)
@@ -231,6 +241,8 @@ func _cast_mesh_nodes(index: int, from: Vector3, dir: Vector3, sight: float) -> 
 		if nodes.size() <= index:
 			continue
 		var mesh: Mesh = (nodes[index] as MeshInstance3D).mesh
+		if not mesh.get_aabb().intersects_segment(from, from + dir * sight):
+			continue
 		var t := _triangles(mesh)
 		var r: Dictionary = t["tm"].intersect_ray(from, dir)
 		if r.is_empty():
@@ -249,6 +261,7 @@ func _triangles(mesh: Mesh) -> Dictionary:
 	if not _tri.has(mesh):
 		var cols := PackedColorArray()
 		var r := 0.0
+		var mid := mesh.get_aabb().get_center()
 		for s in mesh.get_surface_count():
 			var a := mesh.surface_get_arrays(s)
 			var v: PackedVector3Array = a[Mesh.ARRAY_VERTEX]
@@ -262,8 +275,8 @@ func _triangles(mesh: Mesh) -> Dictionary:
 			else:
 				cols.append_array(c)
 			for p in v:
-				r = maxf(r, p.length())
-		_tri[mesh] = {"tm": mesh.generate_triangle_mesh(), "col": cols, "r": r}
+				r = maxf(r, p.distance_to(mid))
+		_tri[mesh] = {"tm": mesh.generate_triangle_mesh(), "col": cols, "mid": mid, "r": r}
 	return _tri[mesh]
 
 
@@ -277,18 +290,20 @@ func _find_near_props(at: Vector3, sight: float) -> void:
 	_near_reach = sight
 	_near_props.clear()
 	_near_ground.clear()
+	_near_water = false
 	var box := AABB(at, Vector3.ZERO).grow(sight + 15.0)
 	for ch in planet._terrain_nodes:
 		var nodes: Array = planet._terrain_nodes[ch]
 		if (nodes[0] as MeshInstance3D).mesh.get_aabb().intersects(box):
 			_near_ground.append(nodes)
+			_near_water = _near_water or nodes.size() > 2
 	for p in planet.props_near(at, sight + 20.0):
 		var mesh: Mesh = planet._meshes[p["type"]]
 		var xf: Transform3D = p["xf"]
 		var i: int = p["index"] * 8
 		var r: float = _triangles(mesh)["r"] * xf.basis.get_scale().x
 		var tint := Color(planet._prop_data[i + 5], planet._prop_data[i + 6], planet._prop_data[i + 7])
-		_near_props.append([xf.origin, r, xf.affine_inverse(), xf, p["type"], tint])
+		_near_props.append([xf * (_triangles(mesh)["mid"] as Vector3), r, xf.affine_inverse(), xf, p["type"], tint])
 
 
 func _cast_props(from: Vector3, dir: Vector3, sight: float, among: Array) -> Dictionary:

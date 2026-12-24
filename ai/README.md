@@ -7,7 +7,7 @@ stands in for the world so everything can be tested.
 ```
 pip install numpy pytest
 cd ai
-python -m pytest            # 36 tests, ~10 s
+python -m pytest            # 38 tests, ~10 s
 python scripts/berry_demo.py --ticks 6000   # blank brains in the stub world
 ```
 
@@ -24,7 +24,7 @@ python scripts/berry_demo.py --ticks 6000   # blank brains in the stub world
 | `aiworld/population.py` | Slots, founders (3 seed species), mating, 25-day pregnancy, births, deaths, learning windows, sleep replay, possession, inspector data, event log. |
 | `aiworld/replay.py` | The current learning window and each agent's stored "day" for sleep replay. |
 | `aiworld/species.py` | Seed species profiles and the starter instincts. |
-| `aiworld/interface.py` | The plug: sensor layout (rays, sounds, touch, body feelings), action layout, world events. |
+| `aiworld/interface.py` | The plug: sensor layout (slices, lidar dots, sounds, touch, room for later senses, body feelings), action layout, world events. |
 | `aiworld/stubworld.py` | Flat test world with berries, a pond and other agents. |
 
 ## How the design decisions map to code
@@ -38,13 +38,13 @@ python scripts/berry_demo.py --ticks 6000   # blank brains in the stub world
 
 ## Plugging into the world later
 
-Each brain tick the world fills `SensorFrame.values` (`[capacity, SENSOR_DIM]`: vision rays, sounds, touch) and a `WorldEvents` (what was eaten, damage, neighbours, kills, imitations...), calls `Population.tick`, and applies the returned `ActionFrame`. Births/deaths come back in the event log so the world can spawn or remove bodies. A first link for one agent exists:
+Each brain tick the world fills `SensorFrame.values` (`[capacity, SENSOR_DIM]`: slices, lidar dots, sounds, touch) and a `WorldEvents` (what was eaten, damage, neighbours, kills, imitations...), calls `Population.tick`, and applies the returned `ActionFrame`. Births/deaths come back in the event log so the world can spawn or remove bodies. A first link for one agent exists:
 
 ```
 godot --headless --fixed-fps 60 --script res://tools/brain_link_server.gd -- --no-plants     # the world
 ```
 
-and in Python `GodotLink` (`aiworld/godot_link.py`): `frame, events = link.step(actions, rays, eyesight)`, then `Population.tick(frame, events)`. The world waits while the brain thinks. The eyes are a fan of 6-24 slices; each reports the one thing that stands out most in it and how high it is. On the Godot side `body/agent_senses.gd` makes the senses and `body/brain_link.gd` turns actions into `BodyControls`. Hearing is still empty because nothing in the world makes sound. Check: `godot --headless --fixed-fps 60 --script res://tests/senses_test.gd`.
+and in Python `GodotLink` (`aiworld/godot_link.py`): `frame, events = link.step(actions, rays, eyesight)`, then `Population.tick(frame, events)`. The world waits while the brain thinks. The eyes have two parts. The corner of the eye is a fan of 6-24 slices; each reports the one thing that stands out most in it and how high it is. The lidar (`body/lidar_eyes.gd`) is 168 tiny dots in a fixed pattern (`[senses] dots` in `tuning.toml`), each giving distance and colour; the brain aims them and squeezes or spreads them with the actions `aim_side`, `aim_up` and `focus`. Inputs for smell, wind, injuries, moods and illness are reserved in `interface.py` (`NOT_YET`) and ignored until they work. On the Godot side `body/agent_senses.gd` makes the senses and `body/brain_link.gd` turns actions into `BodyControls`. Hearing is still empty because nothing in the world makes sound. Check: `godot --headless --fixed-fps 60 --script res://tests/senses_test.gd`.
 
 ## Speed (honest numbers)
 

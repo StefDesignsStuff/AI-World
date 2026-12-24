@@ -8,7 +8,7 @@ import socket
 import numpy as np
 
 from .body import ORGANS
-from .interface import ACTION_DIM, INTERO_SLICE, SensorFrame, WorldEvents, action_index
+from .interface import ACTION_DIM, DOTS, WORLD_DIM, SensorFrame, WorldEvents, action_index
 
 
 class GodotLink:
@@ -26,7 +26,7 @@ class GodotLink:
         if asleep:   # the body lies down, whatever anyone wants
             actions = np.zeros(ACTION_DIM, np.float32)
             actions[action_index("sleep")] = 1.0
-        msg = {"actions": [float(a) for a in actions], "rays": int(rays),
+        msg = {"actions": [float(a) for a in actions], "rays": int(rays), "dots": DOTS,
                "sight": float(self.sight * eyesight), "debug": debug, "skip_seconds": skip_seconds}
         self.sock.sendall((json.dumps(msg) + "\n").encode())
         reply = self.file.readline()
@@ -36,7 +36,7 @@ class GodotLink:
         self.debug = d.get("debug", {})
         e = self.raw_events = d["events"]
         frame = SensorFrame.empty(self.capacity)
-        frame.values[self.slot, : INTERO_SLICE.start] = d["senses"]
+        frame.values[self.slot, : WORLD_DIM] = d["senses"]
         ev = WorldEvents()
         for name in ("ate_kcal", "drank", "ambient_temp", "light", "effort", "holding"):
             arr = np.full(self.capacity, 20.0 if name == "ambient_temp" else 0.0, np.float32)

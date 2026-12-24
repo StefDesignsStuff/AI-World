@@ -34,6 +34,7 @@ var _spot_rng := RandomNumberGenerator.new()
 var _watch_timer := 0.0
 var detail: DetailScatter
 var berries: BerryBushes
+var dot_view: DotView
 
 
 func _ready() -> void:
@@ -57,6 +58,9 @@ func _ready() -> void:
 	berries.world = physics_world
 	berries.sky = sky
 	add_child(berries)
+	dot_view = DotView.new()
+	dot_view.name = "DotView"
+	add_child(dot_view)
 	camera = OverviewCamera.new()
 	camera.name = "OverviewCamera"
 	camera.planet = planet
@@ -161,6 +165,10 @@ func _spawn_body(p_seed: int) -> void:
 	body = AgentBody.new()
 	body.name = "PlayerBody"
 	body.planet = planet
+	var senses := AgentSenses.new(body, planet)
+	senses.berries = berries
+	dot_view.clear()
+	dot_view.show_eyes_of(senses)
 	add_child(body)
 	body.event.connect(player_hud.log_event)
 	body.hurt.connect(func(part, p): player_hud.log_event("Ouch! %s hurts (%d%%)" % [part.replace("_", " "), int(p * 100.0)]))
@@ -340,6 +348,15 @@ func _unhandled_input(event: InputEvent) -> void:
 				sky.label.visible = player_hud.visible if in_body else hud.visible
 			KEY_F1:
 				player_hud.help_label.visible = not player_hud.help_label.visible
+			KEY_F8:
+				var now := dot_view.next_mode()
+				if in_body:
+					player_hud.log_event(now + (" ([ wider, ] tighter)" if dot_view.mode != DotView.OFF else ""))
+				else:
+					show_note(now, 4.0)
+			KEY_BRACKETLEFT, KEY_BRACKETRIGHT:
+				if dot_view.mode != DotView.OFF and dot_view.eyes and not editor.active:
+					dot_view.eyes.steer(0.0, 0.0, 0.6 if event.physical_keycode == KEY_BRACKETRIGHT else -0.6)
 			KEY_F9:
 				# One key: start the benchmark, or close its results when it's done.
 				if _benchmark_busy() or planet.building:
