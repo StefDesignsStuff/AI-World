@@ -86,6 +86,12 @@ func update_near(points: Array) -> void:
 			_remove(idx)
 
 
+## Call when all plants were deleted from outside (new planet), so the trees
+## near agents get theirs again.
+func forget_all() -> void:
+	_live.clear()
+
+
 func live_count() -> int:
 	return _live.size()
 

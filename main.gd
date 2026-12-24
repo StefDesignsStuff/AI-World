@@ -10,7 +10,7 @@ extends Node3D
 ##   B .... drop a test boulder where you look (checks gravity + ground)
 ##   H .... hide / show the HUD
 ##   , . / . sky time slower / faster / normal, O orbit lines (see sky/sky_system.gd)
-##   F9 ... run the PC benchmark (physics objects + bigger planets)
+##   F4 ... run the PC benchmark (physics objects + bigger planets)
 
 var planet: Planet
 var camera: OverviewCamera
@@ -157,6 +157,8 @@ func _clear_sandbox() -> void:
 	for fb in SandboxPhysics.flex_bodies.duplicate():
 		if is_instance_valid(fb):
 			fb.queue_free()
+	if physics_world.plants:
+		physics_world.plants.forget_all()
 	SandboxPhysics.reset_registries()
 
 
@@ -304,7 +306,7 @@ func _update_hud() -> void:
 	lines.append("")
 	lines.append("Wheel zoom | Left drag move | Right drag turn+tilt | WASD move (Shift fast) | Q/E turn")
 	lines.append(", / . sky time slower / faster | / normal speed | O orbit lines (zoom far out to see the moons)")
-	lines.append("Enter go into the body | Tab edit mode | Ctrl+S save world | R new random planet | B boulder | H hide | F9 benchmark")
+	lines.append("Enter go into the body | Tab edit mode | Ctrl+S save world | R new random planet | B boulder | H hide | F4 benchmark")
 	if editor and editor.active:
 		lines.append("")
 		lines.append_array(editor.help_lines())
@@ -349,7 +351,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				sky.label.visible = player_hud.visible if in_body else hud.visible
 			KEY_F1:
 				player_hud.help_label.visible = not player_hud.help_label.visible
-			KEY_F8:
+			KEY_F2:   # not F8, that stops the game when run from the Godot editor
 				var now := dot_view.next_mode()
 				if in_body:
 					player_hud.log_event(now + (" (] focus more, [ focus less)" if dot_view.mode != DotView.OFF else ""))
@@ -358,7 +360,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_BRACKETLEFT, KEY_BRACKETRIGHT:
 				if dot_view.mode != DotView.OFF and dot_view.eyes and not editor.active:
 					dot_view.focus_more(event.physical_keycode == KEY_BRACKETRIGHT)
-			KEY_F9:
+			KEY_F4:  # not F9, that freezes the game when run from the Godot editor
 				# One key: start the benchmark, or close its results when it's done.
 				if _benchmark_busy() or planet.building:
 					return

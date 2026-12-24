@@ -69,8 +69,8 @@ Things to try:
 | O | Moon orbit lines on / off (zoom far out to see them) |
 | B | Drop a test boulder where you look (checks gravity) |
 | H | Hide / show the text |
-| F8 | See what an AI sees: its lidar dots in the world, then only the dots, then off. **]** borrows more dots for a tight focus on what you look at, **[** gives them back |
-| F9 | PC benchmark (takes ~2 minutes, see below). F9 again closes the results, Esc cancels |
+| F2 | See what an AI sees: its lidar dots in the world, then only the dots, then off. **]** borrows more dots for a tight focus on what you look at, **[** gives them back |
+| F4 | PC benchmark (takes ~2 minutes, see below). F4 again closes the results, Esc cancels |
 
 ## The sky
 
@@ -197,13 +197,16 @@ Realism pass, before and after (same spots, same seed):
 Older saved worlds (`world/planet.world` from an older generator) are not loaded: the game
 makes a new planet and tells you. Press Ctrl+S to save the new one.
 
-## PC benchmark (F9)
+## PC benchmark (F4)
 
-Press F9 in game and wait ~2 minutes (live progress shows on screen, Esc cancels). It drops 100 → 4000 lumpy boulders at once and
+Press F4 in game and wait ~2 minutes (live progress shows on screen, Esc cancels). It drops 100 → 4000 lumpy boulders at once and
 measures FPS and physics time, then builds 2x and 4x bigger planets and measures build time
 and FPS. The results show on screen, are copied to your clipboard and saved to
 `~/.local/share/godot/app_userdata/AI World/benchmark.txt`, and printed line by line in
 Godot's Output panel. Paste them in the chat. Close other games first for honest numbers.
+
+Don't press F9 when you run the game from the Godot editor: that is Godot's own Suspend key and
+freezes the whole game (pictures keep drawing, nothing moves). F9 again unfreezes it.
 
 ## Project layout
 
@@ -224,7 +227,7 @@ body/agent_body.gd         THE body (agents + player): walking on the sphere, sw
 body/body_controls.gd      what a body can be told each tick (keyboard now, brain later)
 player/human_player.gd     keyboard + mouse -> BodyControls, third-person/eyes camera, spawning
 player/player_hud.gd       help text, what you look at / feel, event log (fire, knots)
-debug/benchmark.gd         the F9 benchmark
+debug/benchmark.gd         the F4 benchmark
 tests/smoke_test.gd        automatic check (see below)
 ```
 
