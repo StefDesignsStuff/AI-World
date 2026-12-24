@@ -38,7 +38,13 @@ python scripts/berry_demo.py --ticks 6000   # blank brains in the stub world
 
 ## Plugging into the world later
 
-Each brain tick the world fills `SensorFrame.values` (`[capacity, SENSOR_DIM]`: vision rays, sounds, touch) and a `WorldEvents` (what was eaten, damage, neighbours, kills, imitations...), calls `Population.tick`, and applies the returned `ActionFrame`. Births/deaths come back in the event log so the world can spawn or remove bodies. The transport between Godot and this process (socket or shared memory) is not built yet; that belongs to build step 3 ("one dumb agent").
+Each brain tick the world fills `SensorFrame.values` (`[capacity, SENSOR_DIM]`: vision rays, sounds, touch) and a `WorldEvents` (what was eaten, damage, neighbours, kills, imitations...), calls `Population.tick`, and applies the returned `ActionFrame`. Births/deaths come back in the event log so the world can spawn or remove bodies. A first link for one agent exists:
+
+```
+godot --headless --fixed-fps 60 --script res://tools/brain_link_server.gd     # the world
+```
+
+and in Python `GodotLink` (`aiworld/godot_link.py`): `frame, events = link.step(actions, rays, eyesight)`, then `Population.tick(frame, events)`. The world waits while the brain thinks. On the Godot side `body/agent_senses.gd` makes the senses and `body/brain_link.gd` turns actions into `BodyControls`. Hearing is still empty because nothing in the world makes sound. Check: `godot --headless --fixed-fps 60 --script res://tests/senses_test.gd`.
 
 ## Speed (honest numbers)
 
