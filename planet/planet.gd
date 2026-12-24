@@ -65,7 +65,10 @@ var _face_biome := PackedByteArray()
 var _face_temp := PackedFloat32Array()  # climate: ~1 hot equator, ~0 cold poles
 var _face_island := PackedInt32Array()  # land face -> island id, -1 = water
 var _desert_centre := Vector3.ZERO
+var _mount_centre := Vector3.ZERO       # the big mountain continent (Stef)
+var _vmajor := PackedFloat32Array()     # per vertex: 1 on the spine of its great range
 var island_count := 0
+var peak_rivers := 0       # rivers that start on the great mountain range
 var heat_fixes := 0
 var _props_material: StandardMaterial3D
 var _subdiv := 7
@@ -370,6 +373,29 @@ func _classify_and_shape(p_seed: int) -> void:
 	var keep_out := deg_to_rad(Tuning.num("desert", "no_mountains_within_deg", 9.0))
 	var has_desert := Tuning.num("surface", "desert_share_of_land", 0.04) > 0.0
 
+	# The mountain continent (Stef): a big continent with one great mountain
+	# range along its spine. Snow on top, rivers start there and run to the sea.
+	# Mid latitudes, far from the desert continent.
+	var has_mount := Tuning.integer("mountain_continent", "enabled", 1) == 1
+	var m_ang := deg_to_rad(Tuning.num("mountain_continent", "radius_deg", 22.0))
+	var m_width := deg_to_rad(Tuning.num("mountain_continent", "range_width_deg", 3.0))
+	var m_len := Tuning.num("mountain_continent", "range_length", 0.85)
+	var m_k := Tuning.num("mountain_continent", "range_height", 0.9)
+	for _try in 50:
+		var mlat := deg_to_rad(rng.randf_range(28.0, 42.0)) * (1.0 if rng.randf() < 0.5 else -1.0)
+		var mlon := rng.randf() * TAU
+		_mount_centre = Vector3(cos(mlat) * cos(mlon), sin(mlat), cos(mlat) * sin(mlon))
+		if _mount_centre.angle_to(_desert_centre) > deg_to_rad(85.0):
+			break
+	# The range runs along a great circle through the centre, in a random direction.
+	var east := Vector3.UP.cross(_mount_centre).normalized()
+	var north := _mount_centre.cross(east)
+	var ra := rng.randf() * PI
+	var along_dir := (east * cos(ra) + north * sin(ra)).normalized()
+	var m_bend := rng.randf() * TAU
+	var range_normal := _mount_centre.cross(along_dir).normalized()
+	_vmajor = PackedFloat32Array(); _vmajor.resize(_verts.size())
+
 	# --- raw height per vertex --------------------------------------------------
 	var nv := _verts.size()
 	var vraw := PackedFloat32Array(); vraw.resize(nv)
@@ -393,6 +419,24 @@ func _classify_and_shape(p_seed: int) -> void:
 			dome = 1.0 - smoothstep(cont_ang * 0.75, cont_ang * 1.05, ang)
 			r = lerpf(r, maxf(r, 0.45), dome)
 		vdome[i] = dome
+		var major := 0.0
+		if has_mount:
+			var mang := p.angle_to(_mount_centre) * (1.0 + 0.45 * coast_n.get_noise_3dv(p + Vector3(9, 4, 2)))
+			var mdome := 1.0 - smoothstep(m_ang * 0.75, m_ang * 1.05, mang)
+			r = lerpf(r, maxf(r, 0.4), mdome)
+			# Distance from the spine (wobbly) and how far along it we are.
+			# The spine bends (one big S-curve plus wobble), gets wider and
+			# narrower, and rises into separate peaks with lower passes between.
+			var along := atan2(p.dot(along_dir), p.dot(_mount_centre))
+			var t := along / maxf(m_ang * m_len, 0.001)
+			var off := asin(clampf(p.dot(range_normal), -1.0, 1.0)) \
+					+ m_ang * 0.22 * sin(t * 2.6 + m_bend) + m_width * 1.6 * warp.get_noise_3dv(p * 3.0)
+			var w := m_width * (0.75 + 0.5 * (coast_n.get_noise_3dv(p * 1.5) * 0.5 + 0.5))
+			major = (1.0 - smoothstep(0.0, w, absf(off))) * (1.0 - smoothstep(0.65, 1.0, absf(t)))
+			var m2 := ridge.get_noise_3dv(p) * 0.5 + 0.5
+			var peaks := clampf(0.35 + 0.9 * (plateau_n.get_noise_3dv(p * 2.5) * 0.5 + 0.5), 0.35, 1.0)
+			r += m_k * pow(major, 1.3) * peaks * (0.75 + 0.25 * m2)
+		_vmajor[i] = major
 		# Mountain ranges: long thin uplift lines, only on land, never on the
 		# desert continent (deserts must not touch mountains).
 		var rb := 1.0 - absf(range_n.get_noise_3dv(q))
@@ -400,7 +444,7 @@ func _classify_and_shape(p_seed: int) -> void:
 		var landness := smoothstep(-0.05, 0.2, c)
 		var far_from_desert := smoothstep(cont_ang + keep_out * 0.6, cont_ang + keep_out, ang) if has_desert else 1.0
 		var m := ridge.get_noise_3dv(p) * 0.5 + 0.5
-		var up := u * landness * far_from_desert
+		var up := maxf(u * landness * far_from_desert, major)
 		vrange[i] = up
 		r += range_k * up * (0.55 + 0.45 * m)
 		vraw[i] = r
@@ -482,7 +526,8 @@ func _classify_and_shape(p_seed: int) -> void:
 	for fi in nf:
 		var alt := clampf((raw[fi] - sea_thr) / maxf(raw_max - sea_thr, 0.0001), 0.0, 1.0)
 		_face_temp[fi] = warm + 1.0 - lat_k * pow(lat[fi], 1.3) - alt_k * alt + noise_k * tn[fi]
-		cold[fi] = -_face_temp[fi]
+		# Poles are picked by latitude only, so high peaks stay mountains.
+		cold[fi] = lat_k * pow(lat[fi], 1.3) - noise_k * tn[fi]
 
 	# 3. The desert: the dry middle of the desert continent.
 	var desert_area := land_area * Tuning.num("surface", "desert_share_of_land", 0.04)
@@ -553,7 +598,7 @@ func _classify_and_shape(p_seed: int) -> void:
 	var fungi_area := land_area * Tuning.num("surface", "fungi_share_of_land", 0.08)
 	var pscore := PackedFloat32Array(); pscore.resize(nf)
 	for fi in nf:
-		pscore[fi] = plat[fi] + 0.6 * clampf((raw[fi] - sea_thr) / maxf(mtn_thr - sea_thr, 0.0001), 0.0, 1.0)
+		pscore[fi] = plat[fi] + 0.2 * clampf((raw[fi] - sea_thr) / maxf(mtn_thr - sea_thr, 0.0001), 0.0, 1.0)
 	await _assign_top(pscore, free, area, fungi_area, Biome.FUNGI)
 
 	# 7. Cactus forest islands: whole small and mid islands that have no
@@ -951,6 +996,34 @@ func _carve_rivers(p_seed: int) -> void:
 	var nv := _verts.size()
 	var is_river := PackedByteArray(); is_river.resize(nv)
 	var wlev := PackedFloat32Array(); wlev.resize(nv)
+	# First the great range's rivers: from just below the snowy peaks, down to
+	# the sea. Later ones join earlier ones, so they grow into river systems.
+	var peak_count := Tuning.integer("mountain_continent", "rivers", 16)
+	var sources := []
+	if _vmajor.size() == nv:
+		var cand := PackedInt32Array()
+		for v in nv:
+			if _vmajor[v] > 0.35 and _vert_elev[v] > min_src * 3.0:
+				cand.append(v)
+		var spacing := deg_to_rad(Tuning.num("mountain_continent", "river_spacing_deg", 1.2))
+		var ptries := 0
+		while sources.size() < peak_count and ptries < 4000 and cand.size() > 0:
+			ptries += 1
+			var v := cand[rng.randi() % cand.size()]
+			var dv := _verts[v]
+			var ok := true
+			for s0 in sources:
+				if _verts[s0].angle_to(dv) < spacing:
+					ok = false
+					break
+			if ok:
+				sources.append(v)
+	peak_rivers = 0
+	for src in sources:
+		if Time.get_ticks_msec() - _last_yield > 40:
+			await _pause(peak_rivers, peak_count)
+		if is_river[src] == 0 and _carve_one_river(src, depth * 1.3, is_river, wlev, 10):
+			peak_rivers += 1
 	var made := 0
 	var tries := 0
 	while made < count and tries < count * 300:
@@ -971,28 +1044,35 @@ func _carve_rivers(p_seed: int) -> void:
 ## Traces one river from vertex `src`. Returns false if it got nowhere.
 func _carve_one_river(src: int, depth: float, is_river: PackedByteArray,
 		wlev: PackedFloat32Array, min_len: int) -> bool:
-	var path := PackedInt32Array([src])
-	var visited := {src: true}
-	var cur := src
+	# "Fill the lowest spot first" search: the water always spills over the
+	# lowest point of the basin it is in, so it finds a way out of pits and
+	# high valleys. Stops at the sea or at another river (which it joins).
+	var parent := {src: -1}
+	var heap_e := PackedFloat32Array([_vert_elev[src]])
+	var heap_v := PackedInt32Array([src])
 	var reached := false
-	for _step in 4000:
-		var best := -1
-		var best_e := INF
+	var end_v := -1
+	var expanded := 0
+	while heap_v.size() > 0 and expanded < 80000:
+		var cur := _heap_pop(heap_e, heap_v)
+		expanded += 1
+		if cur != src and (_vert_elev[cur] < 0.0 or is_river[cur] == 1):
+			reached = true
+			end_v = cur
+			break
 		for j in range(_v_face_start[cur] * 2, _v_face_start[cur + 1] * 2):
 			var nb := _v_adj[j]
-			if visited.has(nb):
+			if parent.has(nb):
 				continue
-			if _vert_elev[nb] < best_e:
-				best_e = _vert_elev[nb]
-				best = nb
-		if best == -1:
-			break
-		cur = best
-		visited[cur] = true
-		path.append(cur)
-		if _vert_elev[cur] < 0.0 or is_river[cur] == 1:
-			reached = true
-			break
+			parent[nb] = cur
+			_heap_push(heap_e, heap_v, _vert_elev[nb], nb)
+	var path := PackedInt32Array()
+	if reached:
+		var v := end_v
+		while v != -1:
+			path.append(v)
+			v = parent[v]
+		path.reverse()
 	if not reached or path.size() < min_len:
 		return false
 	var prev_bed := INF
@@ -1004,6 +1084,39 @@ func _carve_one_river(src: int, depth: float, is_river: PackedByteArray,
 		wlev[v] = b + depth * 0.75
 		is_river[v] = 1
 	return true
+
+
+static func _heap_push(he: PackedFloat32Array, hv: PackedInt32Array, e: float, v: int) -> void:
+	he.append(e)
+	hv.append(v)
+	var i := he.size() - 1
+	while i > 0:
+		var p := (i - 1) >> 1
+		if he[p] <= he[i]:
+			break
+		var te := he[p]; he[p] = he[i]; he[i] = te
+		var tv := hv[p]; hv[p] = hv[i]; hv[i] = tv
+		i = p
+
+
+static func _heap_pop(he: PackedFloat32Array, hv: PackedInt32Array) -> int:
+	var top := hv[0]
+	var last := he.size() - 1
+	he[0] = he[last]; hv[0] = hv[last]
+	he.resize(last); hv.resize(last)
+	var i := 0
+	while true:
+		var l := i * 2 + 1
+		var r := l + 1
+		var m := i
+		if l < last and he[l] < he[m]: m = l
+		if r < last and he[r] < he[m]: m = r
+		if m == i:
+			break
+		var te := he[m]; he[m] = he[i]; he[i] = te
+		var tv := hv[m]; hv[m] = hv[i]; hv[i] = tv
+		i = m
+	return top
 
 
 func _apply_river_faces(is_river: PackedByteArray, wlev: PackedFloat32Array) -> void:
@@ -1497,7 +1610,7 @@ func save_world(path := WORLD_PATH) -> Error:
 		"wlevel": _face_wlevel, "wkind": _face_wkind,
 		"ptype": _prop_type, "pface": _prop_face, "pdata": _prop_data,
 		"climate_share": climate_share, "river_share": river_share,
-		"desert_centre": _desert_centre,
+		"desert_centre": _desert_centre, "mount_centre": _mount_centre,
 	})
 	f.close()
 	dirty = false
@@ -1541,6 +1654,8 @@ func load_world(path := WORLD_PATH) -> bool:
 	climate_share = d.get("climate_share", PackedFloat32Array())
 	river_share = d.get("river_share", 0.0)
 	_desert_centre = d.get("desert_centre", Vector3.ZERO)
+	_mount_centre = d.get("mount_centre", Vector3.ZERO)
+	_vmajor = PackedFloat32Array()
 	_face_island = PackedInt32Array()
 	if _vert_elev.size() != _verts.size() or _face_biome.size() != _faces.size() / 3:
 		push_warning("World file %s does not match its own size, generating instead." % path)
