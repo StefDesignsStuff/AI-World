@@ -1042,7 +1042,7 @@ func _face_color(fi: int, a: Vector3, b: Vector3, c: Vector3, snow_h: float) -> 
 	var h := ((a + b + c) / 3.0).length() - radius
 	if fb == Biome.ROCK and h > snow_h:
 		col = SNOW_COLOR
-	elif fb == Biome.GRASS and h < 1.6:
+	elif fb == Biome.GRASS and h < 0.8:
 		col = SAND_COLOR.darkened(clampf(steep * 0.6, 0.0, 0.35))   # beaches
 	elif fb == Biome.GRASS or fb == Biome.FOREST:
 		var t := _face_temp[fi]
