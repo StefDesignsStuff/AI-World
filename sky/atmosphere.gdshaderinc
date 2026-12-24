@@ -3,6 +3,8 @@
 uniform vec3 sun_dir = vec3(0.0, 1.0, 0.0);  // direction to the star
 uniform vec3 up_dir = vec3(0.0, 1.0, 0.0);   // straight up at the camera
 uniform float air = 1.0;                     // 1 = on the ground, 0 = in space
+uniform float eclipse = 0.0;                 // share of the star behind a moon
+uniform float overcast = 0.0;                // how cloudy it is here
 
 vec3 atmosphere(vec3 dir) {
 	float sun_el = dot(sun_dir, up_dir);
@@ -14,5 +16,8 @@ vec3 atmosphere(vec3 dir) {
 	float near_sun = pow(max(dot(dir, sun_dir) * 0.5 + 0.5, 0.0), 4.0);
 	col += vec3(0.75, 0.27, 0.07) * low * near_sun * pow(1.0 - el, 4.0);
 	col += vec3(1.0, 0.7, 0.4) * pow(max(dot(dir, sun_dir), 0.0), 200.0) * 0.4 * day;
-	return col * air;
+	// Under thick clouds the whole sky turns grey.
+	float grey = dot(col, vec3(0.3, 0.5, 0.2));
+	col = mix(col, vec3(0.95, 1.0, 1.06) * grey * 0.75, overcast * 0.85);
+	return col * air * (1.0 - 0.93 * eclipse);
 }

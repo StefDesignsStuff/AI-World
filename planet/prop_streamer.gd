@@ -265,6 +265,7 @@ func _build_tile(t: int, st: int) -> void:
 		mmi.transform = origin
 		if not own.has(m):
 			mmi.material_override = planet._props_material
+		mmi.material_overlay = WeatherView.overlay_for(m)   # fungi and corals glow at night
 		if st == 1:
 			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		elif m.ends_with("_far"):

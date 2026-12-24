@@ -2284,6 +2284,8 @@ func water_at(pos: Vector3, hint := -1) -> Dictionary:
 		return {"depth": -INF, "fresh": false, "face": fi}
 	if level <= 0.0:
 		level = SkySystem.tide_at(pos)
+	else:
+		level += Weather.river_rise_at(pos, level)   # rain
 	return {"depth": radius + level - pos.length(), "fresh": _face_wkind[fi] == 2, "face": fi}
 
 
