@@ -32,12 +32,17 @@ var player_hud: PlayerHud
 var in_body := false
 var _spot_rng := RandomNumberGenerator.new()
 var _watch_timer := 0.0
+var detail: DetailScatter
 
 
 func _ready() -> void:
 	planet = Planet.new()
 	planet.name = "Planet"
 	add_child(planet)
+	detail = DetailScatter.new()
+	detail.name = "GroundDetail"
+	detail.source = planet
+	add_child(detail)
 	physics_world = PhysicsSandboxWorld.new()
 	physics_world.name = "SandboxPhysics"
 	add_child(physics_world)
@@ -77,6 +82,7 @@ func _ready() -> void:
 ## otherwise generates from the seed in tuning.cfg.
 func load_or_generate(path := Planet.WORLD_PATH) -> void:
 	_clear_boulders()
+	detail.clear()
 	var ok := false
 	if Tuning.integer("world", "use_saved_world", 1) == 1:
 		ok = await planet.load_world(path)
@@ -89,6 +95,7 @@ func load_or_generate(path := Planet.WORLD_PATH) -> void:
 
 func regenerate(p_seed: int) -> void:
 	_clear_boulders()
+	detail.clear()
 	await planet.generate(p_seed)
 	_after_planet_built()
 
@@ -106,6 +113,8 @@ func _clear_boulders() -> void:
 
 func _after_planet_built() -> void:
 	var p_seed := planet.seed_used
+	detail.clear()
+	detail.world_seed = p_seed
 	sky.fit_planet()
 	camera.fit_planet()
 	camera.look_at_dir(Vector3(0.3, 0.5, 0.8), Planet.radius * 2.2)
@@ -265,7 +274,7 @@ func _update_hud() -> void:
 			water * 100.0, planet.biome_share[Planet.Biome.OCEAN] * 100.0,
 			planet.biome_share[Planet.Biome.FRESH_WATER] * 100.0, planet.river_share * 100.0, land * 100.0])
 	var sh := planet.biome_share
-	var mtn := sh[Planet.Biome.COLD_FOREST] + sh[Planet.Biome.ROCK]
+	var mtn := sh[Planet.Biome.COLD_FOREST] + sh[Planet.Biome.ROCK] + sh[Planet.Biome.MEADOW]
 	var pct := func(b: int) -> float: return sh[b] / maxf(land, 0.001) * 100.0
 	lines.append("Land: rainforest %.0f%%  mountains %.0f%%  coast %.0f%%  cactus isl. %.0f%%  fungi plateaus %.0f%%  poles %.0f%%  desert %.0f%%   (%d islands)" % [
 			pct.call(Planet.Biome.JUNGLE), mtn / maxf(land, 0.001) * 100.0, pct.call(Planet.Biome.GRASS),

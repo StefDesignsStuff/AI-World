@@ -64,6 +64,7 @@ var _hand_meshes: Array = []
 
 
 func _ready() -> void:
+	add_to_group("detail_watchers")   # small ground plants grow in around agents
 	height = Tuning.num("body", "height_m", height)
 	walk_speed = Tuning.num("body", "walk_speed", walk_speed)
 	run_speed = Tuning.num("body", "run_speed", run_speed)

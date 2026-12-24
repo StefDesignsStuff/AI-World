@@ -23,7 +23,7 @@ func _run() -> void:
 	var s := p.climate_share  # shares before rivers were carved
 	var water := s[Planet.Biome.OCEAN] + s[Planet.Biome.FRESH_WATER]
 	var land := 1.0 - water
-	var mtn := s[Planet.Biome.COLD_FOREST] + s[Planet.Biome.ROCK]
+	var mtn := s[Planet.Biome.COLD_FOREST] + s[Planet.Biome.ROCK] + s[Planet.Biome.MEADOW]
 	print("generated in %d ms, %d props" % [p.generation_ms, p.prop_count])
 	var ok := true
 	var want_w := Tuning.num("surface", "water_share", 0.6)
@@ -34,7 +34,12 @@ func _run() -> void:
 	# Bare rock peaks must stand well above the forested mountain slopes.
 	var h_rock := p.mean_height([Planet.Biome.ROCK])
 	var h_pine := p.mean_height([Planet.Biome.COLD_FOREST])
-	ok = _check(h_rock > h_pine + 30.0, "rock peaks %.0f m above sea vs pine slopes %.0f m" % [h_rock, h_pine]) and ok
+	var h_meadow := p.mean_height([Planet.Biome.MEADOW])
+	ok = _check(h_rock > h_meadow + 10.0 and h_meadow > h_pine + 10.0,
+			"Alps zones: taiga %.0f m < alpine meadow %.0f m < rock %.0f m" % [h_pine, h_meadow, h_rock]) and ok
+	# No summit-to-base walls: almost no land edge steeper than 60 degrees.
+	var st := _steep_edges(p, 60.0)
+	ok = _check(st[0] < 0.002 * st[1], "slopes: %d of %d land edges steeper than 60 deg" % [st[0], st[1]]) and ok
 	# Land shares (Hestia). The heat ladder moves a few faces, so allow 2%.
 	var B := Planet.Biome
 	var want := {
@@ -54,16 +59,18 @@ func _run() -> void:
 	var cac: float = s[B.CACTUS] / land
 	var want_c := Tuning.num("surface", "cactus_share_of_land", 0.08)
 	ok = _check(absf(cac - want_c) < 0.03, "cactus islands %.3f of land ~ %.2f (whole islands)" % [cac, want_c]) and ok
-	ok = _check(absf(s[B.ROCK] / mtn - 0.25) < 0.02, "rock %.3f of mountains ~ 0.25" % (s[B.ROCK] / mtn)) and ok
+	var rk: float = s[B.ROCK] / mtn
+	ok = _check(rk > 0.12 and rk < 0.55, "bare rock %.2f of mountains (zones by height)" % rk) and ok
+	ok = _check(s[B.MEADOW] / mtn > 0.05, "alpine meadows %.2f of mountains" % (s[B.MEADOW] / mtn)) and ok
 	# Archipelago: lots of separate landmasses.
 	ok = _check(p.island_count >= 40, "archipelago: %d islands and continents" % p.island_count) and ok
 	# Mountains come in ranges: few pieces, none tiny.
-	var mp := _pieces(p, [B.COLD_FOREST, B.ROCK])
+	var mp := _pieces(p, [B.COLD_FOREST, B.ROCK, B.MEADOW])
 	ok = _check(mp[0] <= 80 and mp[1] <= mp[0] / 5, "mountains in %d ranges, %d tiny pieces" % [mp[0], mp[1]]) and ok
 	# One desert, never touching mountains, poles or tundra; flat.
 	var dp := _pieces(p, [B.DESERT])
 	ok = _check(dp[0] - dp[1] == 1, "one desert (%d pieces, %d tiny)" % [dp[0], dp[1]]) and ok
-	var touch := _contacts(p, [B.DESERT, B.CACTUS], [B.COLD_FOREST, B.ROCK, B.ICE])
+	var touch := _contacts(p, [B.DESERT, B.CACTUS], [B.COLD_FOREST, B.ROCK, B.MEADOW, B.ICE])
 	ok = _check(touch == 0, "deserts / cactus never touch mountains or tundra (%d contacts)" % touch) and ok
 	var h_desert := p.mean_height([B.DESERT])
 	ok = _check(h_desert > 1.0 and h_desert < 6.0, "desert is low and flat (%.1f m)" % h_desert) and ok
@@ -88,6 +95,52 @@ func _run() -> void:
 		elif Planet.PROP_TYPES[t] == "kelp": n_kelp += 1
 	ok = _check(n_coral > 500 and n_kelp > 300, "shallow seas have coral (%d) and kelp (%d)" % [n_coral, n_kelp]) and ok
 	ok = _check(p.prop_count > 1000, "props scattered (%d)" % p.prop_count) and ok
+	# One volcano (Stef) with a cone, rich soil and obsidian patches.
+	ok = _check(p._volcano_dir != Vector3.ZERO, "one volcano placed") and ok
+	if p._volcano_dir != Vector3.ZERO:
+		var top := p.surface_point(p._volcano_dir, false).length() - p.radius
+		var vtop := 0.0
+		var foot := p.surface_point(p._volcano_dir.rotated(p._volcano_dir.cross(Vector3.UP).normalized(), p.volcano_radius_m * 1.3 / p.radius), false).length() - p.radius
+		for v in p._vert_elev.size():
+			if p._verts[v].angle_to(p._volcano_dir) < p.volcano_radius_m / p.radius:
+				vtop = maxf(vtop, p._vert_elev[v])
+		var obs := 0
+		var t_obs := Planet.PROP_TYPES.find("obsidian")
+		for i in p._prop_type.size():
+			if p._prop_type[i] == t_obs:
+				obs += 1
+		ok = _check(vtop - foot > 50.0 and vtop - top > 3.0, "volcano cone %.0f m over its foot (%.0f m), crater %.0f m deep" % [vtop - foot, foot, vtop - top]) and ok
+		ok = _check(obs > 20, "obsidian patches on the volcano (%d)" % obs) and ok
+	# Small ground detail appears near a watcher on land and goes when it leaves.
+	var watcher := Node3D.new()
+	watcher.add_to_group("detail_watchers")
+	main.add_child(watcher)
+	var land_dir := Vector3.ZERO
+	for fi in range(0, p._face_biome.size(), 97):
+		if p._face_biome[fi] == Planet.Biome.MEADOW or p._face_biome[fi] == Planet.Biome.GRASS:
+			land_dir = p._verts[p._faces[fi * 3]]
+			break
+	var others := []
+	for n in main.get_tree().get_nodes_in_group("detail_watchers"):
+		if n != watcher:
+			n.remove_from_group("detail_watchers")
+			others.append(n)
+	watcher.global_position = p.surface_point(land_dir, false) + land_dir * 1.7
+	var cam_pos: Vector3 = main.camera.global_position
+	main.camera.global_position = land_dir * p.radius * 3.0
+	var t0 := Time.get_ticks_msec()
+	main.detail.fill_all_now()
+	var fill_ms := Time.get_ticks_msec() - t0
+	var near_n: int = main.detail.instance_count()
+	print("detail: %d cells filled in %d ms" % [main.detail._cells.size(), fill_ms])
+	watcher.global_position = land_dir * p.radius * 3.0
+	main.detail.fill_all_now()
+	var far_n: int = main.detail.instance_count()
+	main.camera.global_position = cam_pos
+	watcher.queue_free()
+	for n in others:
+		n.add_to_group("detail_watchers")
+	ok = _check(near_n > 2000 and far_n == 0, "ground detail near watchers only (%d near, %d far away)" % [near_n, far_n]) and ok
 
 	# Gravity: drop boulders at a few spots (incl. the south pole side), they must land.
 	var dirs := [Vector3(0.3, 0.5, 0.8), Vector3(-1, 0.1, 0.2), Vector3(0.2, -0.9, 0.1)]
@@ -177,3 +230,23 @@ func _contacts(p: Planet, ga: Array, gb: Array) -> int:
 			if gb.has(b): hb = true
 		if ha and hb: n += 1
 	return n
+
+
+## [edges steeper than max_deg, all land edges] (each edge counted from both ends).
+func _steep_edges(p: Planet, max_deg: float) -> Array:
+	var edge := (p._verts[p._faces[0]] * p.radius).distance_to(p._verts[p._faces[1]] * p.radius)
+	var lim := tan(deg_to_rad(max_deg)) * edge
+	var steep := 0
+	var total := 0
+	for v in p._vert_elev.size():
+		var e := p._vert_elev[v]
+		if e < 0.5:
+			continue
+		for j in range(p._v_face_start[v] * 2, p._v_face_start[v + 1] * 2):
+			var nb := p._v_adj[j]
+			if p._vert_elev[nb] < 0.5:
+				continue
+			total += 1
+			if absf(e - p._vert_elev[nb]) > lim:
+				steep += 1
+	return [steep, total]
