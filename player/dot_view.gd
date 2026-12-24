@@ -22,7 +22,7 @@ void fragment() { ALBEDO = pow(COLOR.rgb, vec3(2.2)); }
 var eyes: LidarEyes              ## whose dots to show
 var _senses: AgentSenses         ## keeps them alive
 var mode := OFF
-var n_dots := 168
+var n_dots := 1000
 var sight := 15.0
 var stay_s := 15.0
 
@@ -97,15 +97,23 @@ func _physics_process(delta: float) -> void:
 	show_look()
 
 
+## Your own keys for the focus: more = borrow more dots and pack them tighter.
+func focus_more(more: bool) -> void:
+	var step := 0.25 if more else -0.25
+	eyes.borrowed = clampf(eyes.borrowed + step, 0.0, 1.0)
+	eyes.focus_size = 1.0 - eyes.borrowed
+
+
 ## Adds the last look of these eyes to the picture.
 func show_look() -> void:
-	var at := eyes.senses.body.eye_transform().origin
+	var at := eyes.last_eye.origin
 	var v := PackedVector3Array()
 	var c := PackedColorArray()
-	for i in eyes.points.size():
-		if eyes.points[i] != Vector3.INF:
-			v.append(eyes.points[i] - at)
-			var col := eyes.colors[i]
+	for i in eyes.dots.size() / LidarEyes.DOT_DIM:
+		var p := eyes.point(i)
+		if p != Vector3.INF:
+			v.append(p - at)
+			var col := eyes.color(i)
 			var strongest := maxf(maxf(col.r, col.g), maxf(col.b, 0.05))
 			c.append(col * maxf(1.0, 0.75 / strongest))
 	if v.is_empty():

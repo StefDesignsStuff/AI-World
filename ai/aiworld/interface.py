@@ -26,23 +26,31 @@ RAY_FEATURES = (
 )
 RAY_DIM = len(RAY_FEATURES)
 
-# ---- vision 2: lidar dots. Many tiny dots in a fixed pattern that the agent aims, and
-# squeezes tight or spreads wide (actions aim_side, aim_up, focus). How many is one number
-# in tuning.toml; changing it changes the size of the brains, so old brains won't fit. ----
+# ---- vision 2: lidar dots. Many tiny dots cover the whole view. To focus, the agent borrows
+# some of them from all over the view and packs them where it aims; the rest stay put
+# (actions aim_side, aim_up, borrow, focus_size). Each dot has fixed places and a fixed turn
+# to be borrowed. How many dots is one number in tuning.toml; changing it changes the size
+# of the brains, so old brains won't fit. ---------------------------------------------
 DOTS = int(_tuning.load().senses.dots)
 DOT_FEATURES = ("distance", "r", "g", "b")     # distance 1 = nothing within sight
 DOT_DIM = len(DOT_FEATURES)
-GAZE_FEATURES = ("aim_side", "aim_up", "focus")  # where the dots point now; focus 0 wide .. 1 tight
+GAZE_FEATURES = ("aim_side", "aim_up", "borrowed", "focus_size")   # what the eyes do now
 GAZE_DIM = len(GAZE_FEATURES)
 
 
-def dot_pattern(n: int = DOTS) -> np.ndarray:
-    """[n, 2] fixed places in the pattern (right, up), within a circle of radius 1.
-    Same formula as body/lidar_eyes.gd."""
+def dot_places(n: int = DOTS) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Per dot: its place in the wide view and in the focus ([n, 2], right and up, within a
+    circle of radius 1), and its turn: it is borrowed when turn < the borrowed share.
+    Same formula as native/lidar_core.c and body/lidar_eyes.gd."""
     i = np.arange(n)
-    r = ((0.5 + i * 0.7548776662466927) % 1.0) ** 0.65
-    turn = (0.5 + i * 0.5698402909980532) % 1.0 * 2 * np.pi
-    return np.stack([r * np.cos(turn), r * np.sin(turn)], axis=1).astype(np.float32)
+
+    def disc(step_r, step_turn):
+        r = ((0.5 + i * step_r) % 1.0) ** 0.55
+        turn = (0.5 + i * step_turn) % 1.0 * 2 * np.pi
+        return np.stack([r * np.cos(turn), r * np.sin(turn)], axis=1).astype(np.float32)
+
+    return (disc(0.7548776662466927, 0.5698402909980532), disc(0.8191725133961645, 0.6710436067037893),
+            ((0.5 + i * 0.5497004779019703) % 1.0).astype(np.float32))
 
 
 # ---- hearing: loudest few sounds ----------------------------------------------------
@@ -162,9 +170,10 @@ ACTIONS = (
     "hand_side",   # which hand grab/drop/throw/push/hit/eat uses: < 0 left, >= 0 right
     "left_x", "left_y", "left_z",     # where each hand goes, relative to its rest pose:
     "right_x", "right_y", "right_z",  # x right, y up, z back (so -z reaches forward)
-    # The dots: a full step moves them by a quarter of their own width, so a tight focus
-    # moves in small steps. A wide gaze sinks back to straight ahead. focus > 0 squeezes them together, < 0 spreads them.
-    "aim_side", "aim_up", "focus",
+    # The lidar dots. aim: a full step is half the size of the focus, so a tight focus moves in
+    # small steps. borrow: > 0 takes more dots from the wide view for the focus, < 0 gives
+    # them back. focus_size: > 0 makes the focus bigger, < 0 smaller.
+    "aim_side", "aim_up", "borrow", "focus_size",
 )
 ACTION_DIM = len(ACTIONS)
 TRIGGER_THRESHOLD = 0.5

@@ -329,8 +329,9 @@ def test_possessed_agent_sleeps_and_wakes_when_moved(pop):
     assert not pop.drives.asleep[0]
 
 
-def test_dots_can_be_aimed_and_squeezed():
-    """The stand-in world's lidar: a tight focus on a berry puts many dots on it."""
+def test_focus_borrows_dots_from_the_wide_view():
+    """The stand-in world's lidar: a tight focus on a berry puts many dots
+    on it, while the rest keep covering the whole view."""
     from aiworld.interface import DOTS, DOTS_SLICE, GAZE_SLICE
     from aiworld.stubworld import BERRY_RGB
     pop = Population(seed=0, capacity=4)
@@ -347,10 +348,15 @@ def test_dots_can_be_aimed_and_squeezed():
 
     wide, _ = berry_dots()
     w.aim[n] = (np.arctan2(1, 4), -np.arctan2(1.42, np.hypot(4, 1)))
-    w.focus[n] = 1.0
+    w.borrowed[n], w.focus_size[n] = 1.0, 0.0
     tight, gaze = berry_dots()
-    assert tight > 20 > 3 > wide
-    assert gaze[2] == 1.0 and gaze[0] > 0 > gaze[1]
+    assert tight > 0.1 * DOTS > 5 * wide
+    assert gaze[2] == 1.0 and gaze[3] == 0.0 and gaze[0] > 0 > gaze[1]
+    lent = w.turn_to_go < 0.8
+    assert abs(lent.mean() - 0.8) < 0.01
+    left = w.wide_at[~lent]      # what stays still covers all four corners evenly
+    corners = [((left * s) > 0).all(1).mean() for s in ((1, 1), (1, -1), (-1, 1), (-1, -1))]
+    assert min(corners) > 0.2
 
 
 def test_senses_that_do_not_work_yet_are_ignored():

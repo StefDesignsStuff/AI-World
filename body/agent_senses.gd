@@ -40,24 +40,16 @@ func _init(p_body: AgentBody, p_planet: Planet) -> void:
 
 ## The whole sensor block for this moment.
 func read(n_rays: int, sight: float, n_dots := 0) -> PackedFloat32Array:
-	var out := PackedFloat32Array()
-	out.resize(MAX_RAYS * RAY_DIM)
-	var rays := see(n_rays, sight)
-	for i in rays.size():
-		var h: Dictionary = rays[i]
-		var o := i * RAY_DIM
-		out[o + 1] = 1.0
-		if h.is_empty():
-			continue
-		out[o] = 1.0
-		out[o + 1] = h["distance"] / sight
-		out[o + 2] = h["color"].r
-		out[o + 3] = h["color"].g
-		out[o + 4] = h["color"].b
-		out[o + 5] = h["size"]
-		out[o + 6] = h["kin"]
-		out[o + 10] = h["height"]
-	out.append_array(eyes.look(n_dots, sight))
+	eyes.n_slices = mini(n_rays, MAX_RAYS)
+	eyes.look(n_dots, sight)
+	return block()
+
+
+## The sensor block for the look the eyes did last. (With many agents: gather() all eyes,
+## shoot() them on several threads, then ask for the blocks.)
+func block() -> PackedFloat32Array:
+	var out := eyes.slices.duplicate()
+	out.append_array(eyes.dots)
 	out.append_array(eyes.gaze())
 	# Sounds: nothing in the world makes any yet, so the ears stay at zero.
 	var t := out.size() + SOUND_DIM
@@ -74,9 +66,10 @@ func read(n_rays: int, sight: float, n_dots := 0) -> PackedFloat32Array:
 	return out
 
 
-## One Dictionary per slice, left to right. Empty = nothing within sight, otherwise
-## distance (m), color, size (0..1), kin, height (-1 = far below the gaze, 0 = level
-## with it, 1 = far above) and `what` (for the debug view only).
+## The slices the slow way, with names, for the debug view and tests (the brain gets the
+## fast version from native/lidar_core.c). One Dictionary per slice, left to right.
+## Empty = nothing within sight, otherwise distance (m), color, size (0..1), kin, height
+## (-1 = far below the gaze, 0 = level with it, 1 = far above) and `what`.
 func see(n_rays: int, sight: float) -> Array:
 	var eye := body.eye_transform()
 	var n := mini(n_rays, MAX_RAYS)

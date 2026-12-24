@@ -1,34 +1,44 @@
 class_name LidarEyes
 extends RefCounted
-## A lidar view: many tiny dots, each knowing only how far away it landed and which
-## colour is there. The agent aims the whole pattern and squeezes or spreads it: wide
-## covers everything in front of it, tight puts every dot on one berry.
+## A lidar view: about a thousand tiny dots, each knowing only how far away it landed and
+## which colour is there. Unfocused, they cover everything in front of the agent. To focus,
+## the agent borrows some of them, picked from all over the view, and packs them where it
+## wants to look. The others stay put, so it still sees the whole scene, just thinner.
 ##
-## Every dot has a fixed place in the pattern (dot 7 always looks to the same side of
-## the aim), so a brain can learn what each one means. The pattern is a little denser
-## in the middle. The first N dots cover the whole view evenly for any N, so worse
-## eyes simply get fewer dots.
+## Every dot has a fixed place in the wide view, a fixed place in the focus, and a fixed
+## turn in the borrowing order. So the choice looks random but dot 7 always means the
+## same thing to a brain, and "how much is borrowed" tells it which dots are where.
+##
+## The shooting itself is done by native/lidar_core.c. gather() must run on the main
+## thread; shoot() only reads, so many eyes can shoot at once on different threads.
 
 const DOT_DIM := 4        ## distance (0..1, 1 = nothing), r, g, b
-const GAZE_DIM := 3       ## aim_side, aim_up, focus: what the brain is told about its eyes
-const GROUPS := 24        ## dots are looked up in little neighbouring groups (speed only)
+const GAZE_DIM := 4       ## aim_side, aim_up, borrowed, focus_size: what the brain is told about its eyes
+const STEP := 0.5         ## how far one full push moves the aim, in focus sizes
+const RELAX := 0.5        ## how strongly a wide focus returns to straight ahead
 const BERRY_RADIUS := 0.045
-const SPARSE := 0.1       ## radians; dots further apart than this test a whole vine first (speed only)
-const STEP := 0.5         ## how far one full push moves the aim, in pattern sizes
-const RELAX := 0.5        ## how strongly a wide gaze returns to straight ahead
+const SLICES_LEN := 24 * 11
 
 var senses: AgentSenses:      ## (weak: the senses own these eyes)
 	get: return _senses.get_ref()
 var aim_side := 0.0       ## radians right of straight ahead
 var aim_up := 0.0         ## radians above the gaze
-var focus := 0.0          ## 0 = widest, 1 = tightest
+var borrowed := 0.0       ## 0 = all dots in the wide view .. 1 = as many as allowed in the focus
+var focus_size := 1.0     ## 0 = tightest focus, 1 = widest
 
-## The last look, for the dot view: where each dot landed (INF = nothing) and its colour.
-var points := PackedVector3Array()
-var colors := PackedColorArray()
+## The last look: DOT_DIM numbers per dot.
+var dots := PackedFloat32Array()
+## The corner of the eye: the same numbers AgentSenses.see() gives, 11 for each of 24 slices.
+var slices := PackedFloat32Array()
+var n_slices := 24
+var last_eye := Transform3D()
+var last_how := PackedFloat32Array()   ## the `how` of LidarCore.look
 
-static var _pattern := PackedVector2Array()
-static var _groups: Array = []   ## PackedInt32Array of dots per group
+static var _ids := {}             ## plant Mesh -> id
+static var _ground := {}          ## macro face -> [id, what TerrainLOD.sense_face gave]
+static var _water := {}           ## water Mesh -> [id of the sea in it, id of higher water]
+static var _emptied := 0          ## how often _ground was thrown away
+static var _core_ok := -1
 
 var _senses: WeakRef
 var _max_side: float
@@ -37,6 +47,14 @@ var _max_down: float
 var _wide: float
 var _wide_up: float
 var _tight: float
+var _loose: float
+var _most: float
+var _still := PackedFloat32Array()     ## ground, water and plants nearby (LidarCore's mesh list)
+var _sea_at := PackedInt32Array()      ## where in _still the sea pieces are (the tide moves them)
+var _still_for := Vector3.INF
+var _still_emptied := -1
+var _meshes := PackedFloat32Array()
+var _lines := PackedFloat32Array()
 
 
 func _init(p_senses: AgentSenses) -> void:
@@ -46,250 +64,251 @@ func _init(p_senses: AgentSenses) -> void:
 	_max_down = deg_to_rad(Tuning.num("senses", "aim_down_deg", 60.0))
 	_wide = deg_to_rad(Tuning.num("senses", "fov_deg", 160.0)) * 0.5
 	_wide_up = deg_to_rad(Tuning.num("senses", "look_up_down_deg", 50.0))
-	_tight = deg_to_rad(Tuning.num("senses", "tightest_focus_deg", 6.0)) * 0.5
+	_tight = deg_to_rad(Tuning.num("senses", "focus_smallest_deg", 6.0)) * 0.5
+	_loose = deg_to_rad(Tuning.num("senses", "focus_biggest_deg", 60.0)) * 0.5
+	_most = Tuning.num("senses", "most_borrowed", 0.8)
+	if _core_ok < 0:
+		_core_ok = 1 if ClassDB.class_exists("LidarCore") else 0
+		if _core_ok == 0:
+			push_warning("The fast eyes (native/) are missing for this kind of PC: AIs won't see any lidar dots.")
 
 
-## Half the width and half the height of the pattern right now (radians).
-func half_size() -> Vector2:
-	var w := _wide * pow(_tight / _wide, focus)
-	return Vector2(w, w * lerpf(_wide_up / _wide, 1.0, focus))
+## Half the width of the focus (radians).
+func focus_radius() -> float:
+	return _tight * pow(_loose / _tight, focus_size)
 
 
-## Move the eyes (all values -1..1). A full step is half the pattern's size, so a tight
-## focus moves in small steps and doesn't lose what it looks at. A wide, relaxed gaze
-## sinks back to straight ahead by itself; a tight one hardly does. Without that, a
+## Move the eyes (all values -1..1). A full step of the aim is half the size of the focus,
+## so a tight focus moves in small steps and doesn't lose what it looks at. A wide one
+## sinks back to straight ahead by itself, a tight one hardly does. Without that a
 ## newborn's eyes drift into a corner and it stares at the sky all day.
-func steer(side: float, up: float, squeeze: float) -> void:
-	var h := half_size()
-	aim_side = clampf(aim_side + h.x * (side * STEP - RELAX * aim_side / _wide), -_max_side, _max_side)
-	aim_up = clampf(aim_up + h.y * (up * STEP - RELAX * aim_up / _wide_up), -_max_down, _max_up)
-	focus = clampf(focus + squeeze * Tuning.num("senses", "focus_per_tick", 0.35), 0.0, 1.0)
+func steer(side: float, up: float, borrow: float, size: float) -> void:
+	var r := focus_radius()
+	aim_side = clampf(aim_side + r * (side * STEP - RELAX * aim_side / _wide), -_max_side, _max_side)
+	aim_up = clampf(aim_up + r * (up * STEP - RELAX * aim_up / _wide_up), -_max_down, _max_up)
+	var speed := Tuning.num("senses", "focus_per_tick", 0.35)
+	borrowed = clampf(borrowed + borrow * speed, 0.0, 1.0)
+	focus_size = clampf(focus_size + size * speed, 0.0, 1.0)
 
 
-## What the brain is told about where its eyes point, each about -1..1 (focus 0..1).
+## What the brain is told about its eyes: aim about -1..1, the other two 0..1.
 func gaze() -> PackedFloat32Array:
-	return PackedFloat32Array([aim_side / _max_side, aim_up / (_max_up if aim_up > 0.0 else _max_down), focus])
+	return PackedFloat32Array([aim_side / _max_side, aim_up / (_max_up if aim_up > 0.0 else _max_down), borrowed, focus_size])
 
 
-## Point the eyes at a place in the world (tests and tools; a brain has to steer).
-func aim_at(at: Vector3, p_focus: float) -> void:
+## Point the focus at a place in the world (tests and tools; a brain has to steer).
+func aim_at(at: Vector3, p_borrowed: float, p_size: float) -> void:
 	var l := senses.body.eye_transform().affine_inverse() * at
 	aim_side = clampf(atan2(l.x, -l.z), -_max_side, _max_side)
 	aim_up = clampf(atan2(l.y, Vector2(l.x, l.z).length()), -_max_down, _max_up)
-	focus = clampf(p_focus, 0.0, 1.0)
+	borrowed = p_borrowed
+	focus_size = p_size
 
 
-## One look: DOT_DIM numbers per dot. Also fills `points` and `colors`.
+## One look: DOT_DIM numbers per dot.
 func look(n: int, sight: float) -> PackedFloat32Array:
-	_make_pattern(n)
-	var out := PackedFloat32Array()
-	out.resize(n * DOT_DIM)
-	points.resize(n)
-	colors.resize(n)
-	var senses := self.senses   # (looked up once)
-	var eye := senses.body.eye_transform()
-	var from := eye.origin
-	senses._find_near_props(from, sight)
-	var dirs := PackedVector3Array()
-	dirs.resize(n)
-	var h := half_size()
-	for i in n:
-		var side := aim_side + _pattern[i].x * h.x
-		var up := clampf(aim_up + _pattern[i].y * h.y, -1.55, 1.55)
-		dirs[i] = eye.basis * Vector3(sin(side) * cos(up), sin(up), -cos(side) * cos(up))
-	# Everything the dots could touch, as [direction, half its angle, the thing]. First
-	# only what is inside the whole pattern, then per group of dots.
-	var mid := Vector3.ZERO
-	for d in dirs:
-		mid += d
-	mid = mid.normalized()
-	var spread := _spread(mid, dirs)
-	var plants := []
-	for p in senses._near_props:
-		_add_if_seen(plants, p[0] - from, p[1], p, mid, spread, sight)
-	var things := []
-	for t in _things_near(from, sight):
-		_add_if_seen(things, t[0] - from, t[1], t, mid, spread, sight)
-	var space := senses.body.get_world_3d().direct_space_state
-	var q := PhysicsRayQueryParameters3D.new()
-	q.from = from
-	q.collision_mask = Planet.OBJECT_LAYER | AgentBody.BODY_LAYER
-	q.exclude = _not_these()
-	for group in _groups:
-		var its_dirs := PackedVector3Array()
-		mid = Vector3.ZERO
-		for i in group:
-			if i < n:
-				its_dirs.append(dirs[i])
-				mid += dirs[i]
-		if its_dirs.is_empty():
-			continue
-		mid = mid.normalized()
-		spread = _spread(mid, its_dirs)
-		var its_plants := []
-		for c in plants:
-			if mid.angle_to(c[0]) < spread + c[1]:
-				its_plants.append(c[2])
-		var solid := false
-		var small := []
-		for c in things:
-			if mid.angle_to(c[0]) >= spread + c[1]:
-				continue
-			var t: Array = c[2]
-			if t[2] == null:
-				solid = true
-				continue
-			if spread > SPARSE:
-				small.append(t)
-				continue
-			var line: PackedVector3Array = t[2]
-			for k in maxi(1, line.size() - 1):
-				var e := line[mini(k + 1, line.size() - 1)]
-				var to := (line[k] + e) * 0.5 - from
-				var half := line[k].distance_to(e) * 0.5 + float(t[3])
-				if mid.angle_to(to) < spread + asin(minf(1.0, half / maxf(to.length(), 0.001))):
-					small.append([(line[k] + e) * 0.5, half, PackedVector3Array([line[k], e]), t[3], t[4]])
-		for i in group:
-			if i < n:
-				_dot(senses, i, from, dirs[i], sight, its_plants, small, space if solid else null, q, out)
-	return out
+	gather(n, sight)
+	shoot()
+	return dots
 
 
-static func _spread(mid: Vector3, dirs: PackedVector3Array) -> float:
-	var out := 0.0
-	for d in dirs:
-		out = maxf(out, mid.angle_to(d))
-	return out
-
-
-static func _add_if_seen(list: Array, to: Vector3, r: float, what: Array, mid: Vector3, spread: float, sight: float) -> void:
-	var d := to.length()
-	if d > sight + r:
+## Step 1 of a look: note where the eye is and what is around it.
+func gather(n: int, sight: float) -> void:
+	var s := senses
+	last_eye = s.body.eye_transform()
+	last_how = PackedFloat32Array([n, sight, _wide, _wide_up, aim_side, aim_up, borrowed * _most, focus_radius()])
+	if _core_ok == 0:
 		return
-	var half := PI if d <= r else asin(r / d)
-	if mid.angle_to(to) < spread + half:
-		list.append([to, half, what])
+	var from := last_eye.origin
+	s._find_near_props(from, sight)
+	if _still_for != s._near_at or _still_emptied != _emptied:
+		_collect_still(s)
+	if not _sea_at.is_empty():
+		var lift := Planet.up_at(from) * SkySystem.tide_at(from)
+		for k in _sea_at:
+			_still[k + 10] = lift.x
+			_still[k + 11] = lift.y
+			_still[k + 12] = lift.z
+	_meshes = _still.duplicate()
+	_lines.clear()
+	_collect_moving(s, from, sight)
 
 
-func _dot(senses: AgentSenses, i: int, from: Vector3, dir: Vector3, sight: float, plants: Array,
-		small: Array, space: PhysicsDirectSpaceState3D, q: PhysicsRayQueryParameters3D, out: PackedFloat32Array) -> void:
-	var reach := sight
-	var col := Color.BLACK
-	var g := senses._cast_fine_ground(from, dir, reach)
-	if not g.is_empty():
-		reach = g["distance"]
-		col = g["color"]
-	var w := senses._cast_water(from, dir, reach)
-	if not w.is_empty():
-		reach = w["distance"]
-		col = w["color"]
-	if not plants.is_empty():
-		var p := senses._cast_props(from, dir, reach, plants)
-		if not p.is_empty():
-			reach = p["distance"]
-			col = p["color"]
-	for t in small:   # berries, ropes, vines
-		var to: Vector3 = t[0] - from
-		var along := to.dot(dir)
-		if along < -t[1] or along > reach + t[1] or (to - dir * along).length_squared() > t[1] * t[1]:
-			continue
-		var line: PackedVector3Array = t[2]
-		for k in maxi(1, line.size() - 1):
-			var d := _hit_line(from, dir, line[k], line[mini(k + 1, line.size() - 1)], t[3])
-			if d < reach:
-				reach = d
-				col = t[4]
-	if space:
-		q.to = from + dir * reach
-		var r := space.intersect_ray(q)
-		if not r.is_empty():
-			reach = from.distance_to(r["position"])
-			col = _color_of(r["collider"])
-	var o := i * DOT_DIM
-	out[o] = reach / sight
-	if reach < sight:
-		out[o + 1] = col.r
-		out[o + 2] = col.g
-		out[o + 3] = col.b
-	points[i] = from + dir * reach if reach < sight else Vector3.INF
-	colors[i] = col
+## Step 2: shoot the dots gathered for. Safe on any thread.
+func shoot() -> void:
+	if _core_ok == 0:
+		dots.resize(int(last_how[0]) * DOT_DIM)
+		dots.fill(0.0)
+		for i in int(last_how[0]):
+			dots[i * DOT_DIM] = 1.0
+		slices.resize(SLICES_LEN)
+		slices.fill(0.0)
+		return
+	dots = ClassDB.class_call_static("LidarCore", "look", last_eye, last_how, _meshes, _lines)
+	slices = ClassDB.class_call_static("LidarCore", "glance", last_eye,
+			PackedFloat32Array([n_slices, last_how[1], _wide * 2.0, _wide_up]), _meshes, _lines)
 
 
-## [centre, radius, points of a line, thickness, colour]. Berries are a line of one point;
-## null instead of a line means "ask the physics".
-func _things_near(from: Vector3, sight: float) -> Array:
-	var out := []
-	var b := senses.body
+## Where dot i of the last look points, relative to the eye. Same formula as
+## native/lidar_core.c and dot_places() in ai/aiworld/interface.py.
+func direction(i: int) -> Vector3:
+	var side: float
+	var up: float
+	if is_lent(i):
+		var r := last_how[7] * pow(fposmod(0.5 + i * 0.8191725133961645, 1.0), 0.55)
+		var turn := TAU * fposmod(0.5 + i * 0.6710436067037893, 1.0)
+		side = last_how[4] + r * cos(turn)
+		up = last_how[5] + r * sin(turn)
+	else:
+		var r := pow(fposmod(0.5 + i * 0.7548776662466927, 1.0), 0.55)
+		var turn := TAU * fposmod(0.5 + i * 0.5698402909980532, 1.0)
+		side = last_how[2] * r * cos(turn)
+		up = last_how[3] * r * sin(turn)
+	up = clampf(up, -1.55, 1.55)
+	return Vector3(sin(side) * cos(up), sin(up), -cos(side) * cos(up))
+
+
+## Is dot i in the focus right now?
+func is_lent(i: int) -> bool:
+	return fposmod(0.5 + i * 0.5497004779019703, 1.0) < last_how[6]
+
+
+## Where dot i landed in the world (INF = nothing within sight).
+func point(i: int) -> Vector3:
+	var d := dots[i * DOT_DIM]
+	return last_eye * (direction(i) * d * last_how[1]) if d < 1.0 else Vector3.INF
+
+
+func color(i: int) -> Color:
+	return Color(dots[i * DOT_DIM + 1], dots[i * DOT_DIM + 2], dots[i * DOT_DIM + 3])
+
+
+# ---------------------------------------------------------------- what is around
+
+## As `Kind` in native/lidar_core.c.
+enum { GROUND, WATER, PLANT, BUSH, LOOSE }
+
+
+static func _add(list: PackedFloat32Array, id: int, xf: Transform3D, tint: Color, kind: int, size: float) -> void:
+	var b := xf.basis
+	list.append_array(PackedFloat32Array([id, b.x.x, b.x.y, b.x.z, b.y.x, b.y.y, b.y.z, b.z.x, b.z.y, b.z.z,
+			xf.origin.x, xf.origin.y, xf.origin.z, tint.r, tint.g, tint.b, kind, size]))
+
+
+## Ground, water and plants. Redone after walking a few metres.
+func _collect_still(s: AgentSenses) -> void:
+	_still_for = s._near_at
+	_still.clear()
+	_sea_at.clear()
+	if _ground.size() > 4000:   # walked a long way: start afresh
+		for g in _ground.values():
+			ClassDB.class_call_static("LidarCore", "free_mesh", g[0])
+		_ground.clear()
+		_emptied += 1
+	_still_emptied = _emptied
+	for fi in s._near_faces:
+		var sf: Dictionary = s.planet.terrain.sense_face(fi)
+		var g: Array = _ground.get(fi, [])
+		if g.is_empty() or not is_same(g[1], sf["col"]):   # new, or the ground was edited
+			if not g.is_empty():
+				ClassDB.class_call_static("LidarCore", "free_mesh", g[0])
+			g = [ClassDB.class_call_static("LidarCore", "add_mesh", (sf["tm"] as TriangleMesh).get_faces(), sf["col"]), sf["col"]]
+			_ground[fi] = g
+		_add(_still, g[0], Transform3D.IDENTITY, Color.WHITE, GROUND, 1.0)
+	for mesh: Mesh in s._near_water_meshes:
+		var w := _water_ids(s, mesh)
+		if w[0] >= 0:
+			_sea_at.append(_still.size())
+			_add(_still, w[0], Transform3D.IDENTITY, Color.WHITE, WATER, 1.0)
+		if w[1] >= 0:
+			_add(_still, w[1], Transform3D.IDENTITY, Color.WHITE, WATER, 1.0)
+	for p in s._near_props:
+		var mesh: Mesh = s.planet._meshes[p[4]]
+		_add(_still, _plant_id(s, mesh), p[3], p[5], BUSH if p[4] == "bush" else PLANT,
+				AgentSenses.size_of(mesh.get_aabb().get_longest_axis_size() * (p[3] as Transform3D).basis.get_scale().x))
+
+
+## Loose things, other agents, berries, ropes and vines.
+func _collect_moving(s: AgentSenses, from: Vector3, sight: float) -> void:
+	var b := s.body
 	for o in SandboxPhysics.objects:
-		if is_instance_valid(o) and o.collision_layer != 0 and o != b.left.held_object and o != b.right.held_object:
-			var r: float = o.max_dimension() * 0.6
-			if from.distance_to(o.global_position) < sight + r:
-				out.append([o.global_position, r, null])
+		if not is_instance_valid(o) or o.collision_layer == 0 or o == b.left.held_object or o == b.right.held_object:
+			continue
+		if from.distance_to(o.global_position) > sight + o.max_dimension():
+			continue
+		var mi: MeshInstance3D = o._mesh_instance
+		if mi and mi.mesh:
+			_add(_meshes, _thing_id(mi.mesh), mi.global_transform,
+					Color(1.0, 0.55, 0.1) if o.burning else o._render_mat.albedo_color, LOOSE, AgentSenses.size_of(o.max_dimension()))
 	for a in b.get_tree().get_nodes_in_group("detail_watchers"):
 		if a is AgentBody and a != b and from.distance_to(a.global_position) < sight + 2.0:
-			out.append([a.global_position + a.up_dir() * a.height * 0.5, a.height, null])
-	if senses.berries:
+			var up: Vector3 = a.up_dir()
+			_add_line(PackedVector3Array([a.global_position + up * 0.25, a.global_position + up * (a.height - 0.2)]),
+					0.24, Color(0.32, 0.42, 0.55), a.height, 1.0)
+	if s.berries:
 		var red := SandboxPhysics.material("berry").color
-		for at in senses.berries.bunches_near(from, sight):
-			out.append([at, BERRY_RADIUS, PackedVector3Array([at]), BERRY_RADIUS, red])
+		for at in s.berries.bunches_near(from, sight):
+			_add_line(PackedVector3Array([at]), BERRY_RADIUS, red, 0.09)
 	for fb in SandboxPhysics.flex_bodies:
 		if not is_instance_valid(fb) or fb.pos.is_empty() or fb == b.left.held_flex or fb == b.right.held_flex:
 			continue
 		var box: AABB = fb.aabb()
-		var r: float = box.size.length() * 0.5 + fb.radius
-		if box.get_center().distance_to(from) < sight + r:
-			out.append([box.get_center(), r, fb.pos, fb.radius, SandboxPhysics.material(fb.mat.name).color])
-	return out
+		if box.get_center().distance_to(from) < sight + box.size.length() * 0.5:
+			_add_line(fb.pos, fb.radius, SandboxPhysics.material(fb.mat.name).color, fb.total_length())
 
 
-func _not_these() -> Array[RID]:
-	var b := senses.body
-	var out: Array[RID] = [b.get_rid()]
-	for o in [b.left.held_object, b.right.held_object]:
-		if o:
-			out.append(o.get_rid())
-	return out
+func _add_line(points: PackedVector3Array, thick: float, col: Color, long_m: float, kin := 0.0) -> void:
+	_lines.append_array(PackedFloat32Array([points.size(), thick, col.r, col.g, col.b, AgentSenses.size_of(long_m), kin]))
+	_lines.append_array(points.to_byte_array().to_float32_array())
 
 
-static func _color_of(thing: Object) -> Color:
-	if thing is SandboxObject:
-		return Color(1.0, 0.55, 0.1) if thing.burning else thing._render_mat.albedo_color
-	if thing is AgentBody:
-		return Color(0.32, 0.42, 0.55)
-	return Color(0.45, 0.43, 0.4)   # a test boulder
+static func _plant_id(s: AgentSenses, mesh: Mesh) -> int:
+	if not _ids.has(mesh):
+		var t := s._triangles(mesh)
+		var corner_cols: PackedColorArray = t["col"]
+		var cols := PackedColorArray()
+		cols.resize(corner_cols.size() / 3)
+		for i in cols.size():
+			cols[i] = corner_cols[i * 3]
+		_ids[mesh] = ClassDB.class_call_static("LidarCore", "add_mesh", (t["tm"] as TriangleMesh).get_faces(), cols)
+	return _ids[mesh]
 
 
-## How far along the ray it touches a thick line from a to b (INF = misses).
-static func _hit_line(from: Vector3, dir: Vector3, a: Vector3, b: Vector3, thick: float) -> float:
-	var ab := b - a
-	var ao := a - from
-	var s := 0.0
-	var len2 := ab.length_squared()
-	if len2 > 1e-8:
-		var k := ab.dot(dir)
-		var bottom := len2 - k * k
-		if bottom > 1e-8:
-			s = clampf((k * ao.dot(dir) - ab.dot(ao)) / bottom, 0.0, 1.0)
-	var near := ao + ab * s
-	var along := near.dot(dir)
-	var miss2 := near.length_squared() - along * along
-	if along <= 0.0 or miss2 > thick * thick:
-		return INF
-	return along - sqrt(thick * thick - miss2)
+## The shape of a loose thing, all white (its own colour is the tint). Forgotten together
+## with the mesh, because things break into new pieces all the time.
+static func _thing_id(mesh: Mesh) -> int:
+	if not mesh.has_meta("lidar"):
+		var shape := LooseShape.new()
+		var tm := mesh.generate_triangle_mesh()
+		if tm:
+			var faces := tm.get_faces()
+			var white := PackedColorArray()
+			white.resize(faces.size() / 3)
+			white.fill(Color.WHITE)
+			shape.id = ClassDB.class_call_static("LidarCore", "add_mesh", faces, white)
+		mesh.set_meta("lidar", shape)
+	return (mesh.get_meta("lidar") as LooseShape).id
 
 
-## Same formula as `dot_pattern` in ai/aiworld/interface.py.
-static func _make_pattern(n: int) -> void:
-	if _pattern.size() >= n:
-		return
-	_pattern.resize(n)
-	_groups.clear()
-	for k in GROUPS:
-		_groups.append(PackedInt32Array())
-	for i in n:
-		var r := pow(fposmod(0.5 + i * 0.7548776662466927, 1.0), 0.65)
-		var turn := fposmod(0.5 + i * 0.5698402909980532, 1.0)
-		_pattern[i] = Vector2.from_angle(turn * TAU) * r
-		# 8 in the middle, 16 around the edge.
-		var k := int(turn * 8.0) if r < 0.6 else 8 + int(turn * 16.0)
-		_groups[k].append(i)
+class LooseShape extends RefCounted:
+	var id := -1
+	func _notification(what: int) -> void:
+		if what == NOTIFICATION_PREDELETE and id >= 0:
+			ClassDB.class_call_static("LidarCore", "free_mesh", id)
+
+
+## The sea in a water mesh moves with the tide, rivers and lakes above it don't.
+static func _water_ids(s: AgentSenses, mesh: Mesh) -> Array:
+	if not _water.has(mesh):
+		var t := s._triangles(mesh)
+		var faces: PackedVector3Array = (t["tm"] as TriangleMesh).get_faces()
+		var corner_cols: PackedColorArray = t["col"]
+		var part := [PackedVector3Array(), PackedVector3Array()]
+		var cols := [PackedColorArray(), PackedColorArray()]
+		for i in range(0, faces.size(), 3):
+			var k := 0 if absf(faces[i].length() - Planet.radius) < 0.05 else 1
+			part[k].append_array(faces.slice(i, i + 3))
+			cols[k].append(corner_cols[i])
+		_water[mesh] = [ClassDB.class_call_static("LidarCore", "add_mesh", part[0], cols[0]),
+				ClassDB.class_call_static("LidarCore", "add_mesh", part[1], cols[1])]
+	return _water[mesh]

@@ -6,8 +6,12 @@
 //   free_mesh(id)
 //   look(eye, how, meshes, lines) -> 4 numbers per dot       distance 0..1, r, g, b
 //     how    = [dots, sight, wide, wide_up, aim_side, aim_up, borrowed share, focus size]
-//     meshes = 16 numbers each: id, basis x, y, z, origin, tint
-//     lines  = for each: point count, thickness, r, g, b, then the points (one point = a ball)
+//     meshes = 18 numbers each: id, basis x, y, z, origin, tint, kind (see Kind), size 0..1
+//     lines  = for each: point count, thickness, r, g, b, size, kin, then the points
+//              (one point = a ball)
+//   glance(eye, how, meshes, lines) -> 11 numbers for each of 24 slices of the view: the thing
+//     that stands out most there (what AgentSenses.see() does, but fast)
+//     how    = [slices, sight, fov, tall]
 // look() only reads, so many agents can look at once from different threads, as long as
 // nobody adds or frees meshes meanwhile.
 //
@@ -18,6 +22,8 @@
 #include <string.h>
 
 typedef struct { float x, y, z; } V3;
+static inline float lo2(float a, float b) { return a < b ? a : b; }
+static inline float hi2(float a, float b) { return a > b ? a : b; }
 static inline V3 sub(V3 a, V3 b) { return (V3){a.x - b.x, a.y - b.y, a.z - b.z}; }
 static inline V3 add(V3 a, V3 b) { return (V3){a.x + b.x, a.y + b.y, a.z + b.z}; }
 static inline V3 mul(V3 a, float s) { return (V3){a.x * s, a.y * s, a.z * s}; }
@@ -26,10 +32,13 @@ static inline V3 cross(V3 a, V3 b) {
 	return (V3){a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
 }
 
+enum { MESH_LEN = 18, LINE_HEAD = 7 };
+enum Kind { GROUND, WATER, PLANT, BUSH, LOOSE };   // a bush hides nothing that hangs on it
+
 // ------------------------------------------------------------------ meshes
 enum { LEAF = 4, STACK = 64 };
 
-typedef struct { V3 lo, hi; int first, count, right; } Node;   // count > 0: leaf; else left = next node
+typedef struct { V3 lo, hi; int first, count, right, axis; } Node;   // count > 0: leaf; else left = next node
 typedef struct { V3 a, ab, ac; float col[3]; } Tri;            // corners relative to the mesh middle
 typedef struct { V3 mid; float radius; int n_nodes; Node *nodes; Tri *tris; } Mesh;
 
@@ -54,16 +63,17 @@ static int build_node(Mesh *m, int first, int count) {
 		const Tri *t = &m->tris[i];
 		V3 p[3] = {t->a, add(t->a, t->ab), add(t->a, t->ac)};
 		for (int k = 0; k < 3; k++) {
-			lo.x = fminf(lo.x, p[k].x); lo.y = fminf(lo.y, p[k].y); lo.z = fminf(lo.z, p[k].z);
-			hi.x = fmaxf(hi.x, p[k].x); hi.y = fmaxf(hi.y, p[k].y); hi.z = fmaxf(hi.z, p[k].z);
+			lo.x = lo2(lo.x, p[k].x); lo.y = lo2(lo.y, p[k].y); lo.z = lo2(lo.z, p[k].z);
+			hi.x = hi2(hi.x, p[k].x); hi.y = hi2(hi.y, p[k].y); hi.z = hi2(hi.z, p[k].z);
 		}
 	}
 	V3 size = sub(hi, lo);
-	m->nodes[me] = (Node){lo, hi, first, count, 0};
+	m->nodes[me] = (Node){lo, hi, first, count, 0, 0};
 	if (count <= LEAF)
 		return me;
 	sort_axis = size.x > size.y ? (size.x > size.z ? 0 : 2) : (size.y > size.z ? 1 : 2);
 	qsort(m->tris + first, count, sizeof(Tri), by_axis);
+	m->nodes[me].axis = sort_axis;
 	int half = count / 2;
 	m->nodes[me].count = 0;
 	build_node(m, first, half);
@@ -78,8 +88,8 @@ static int add_mesh(const V3 *v, int n_tris, const float *rgba, int n_cols) {
 	Mesh *m = calloc(1, sizeof(Mesh));
 	V3 lo = v[0], hi = v[0];
 	for (int i = 1; i < n_tris * 3; i++) {
-		lo.x = fminf(lo.x, v[i].x); lo.y = fminf(lo.y, v[i].y); lo.z = fminf(lo.z, v[i].z);
-		hi.x = fmaxf(hi.x, v[i].x); hi.y = fmaxf(hi.y, v[i].y); hi.z = fmaxf(hi.z, v[i].z);
+		lo.x = lo2(lo.x, v[i].x); lo.y = lo2(lo.y, v[i].y); lo.z = lo2(lo.z, v[i].z);
+		hi.x = hi2(hi.x, v[i].x); hi.y = hi2(hi.y, v[i].y); hi.z = hi2(hi.z, v[i].z);
 	}
 	m->mid = mul(add(lo, hi), 0.5f);
 	m->tris = malloc(sizeof(Tri) * n_tris);
@@ -94,7 +104,7 @@ static int add_mesh(const V3 *v, int n_tris, const float *rgba, int n_cols) {
 	}
 	for (int i = 0; i < n_tris * 3; i++) {
 		V3 d = sub(v[i], m->mid);
-		m->radius = fmaxf(m->radius, sqrtf(dot(d, d)));
+		m->radius = hi2(m->radius, sqrtf(dot(d, d)));
 	}
 	build_node(m, 0, n_tris);
 	for (int i = 0; i < n_meshes; i++)
@@ -131,14 +141,16 @@ static const Tri *hit_mesh(const Mesh *m, V3 o, V3 d, float *t) {
 		float x0 = (n->lo.x - o.x) * inv.x, x1 = (n->hi.x - o.x) * inv.x;
 		float y0 = (n->lo.y - o.y) * inv.y, y1 = (n->hi.y - o.y) * inv.y;
 		float z0 = (n->lo.z - o.z) * inv.z, z1 = (n->hi.z - o.z) * inv.z;
-		float in = fmaxf(fmaxf(fminf(x0, x1), fminf(y0, y1)), fmaxf(fminf(z0, z1), 0.0f));
-		float out = fminf(fminf(fmaxf(x0, x1), fmaxf(y0, y1)), fminf(fmaxf(z0, z1), *t));
+		float in = hi2(hi2(lo2(x0, x1), lo2(y0, y1)), hi2(lo2(z0, z1), 0.0f));
+		float out = lo2(lo2(hi2(x0, x1), hi2(y0, y1)), lo2(hi2(z0, z1), *t));
 		if (in > out * 1.00001f + 1e-6f)
 			continue;
 		if (!n->count) {
 			if (top + 2 <= STACK) {
-				stack[top++] = n->right;
-				stack[top++] = at + 1;
+				// The half the ray meets first goes first: a hit there saves the other.
+				int back = (n->axis == 0 ? d.x : n->axis == 1 ? d.y : d.z) < 0.0f;
+				stack[top++] = back ? at + 1 : n->right;
+				stack[top++] = back ? n->right : at + 1;
 			}
 			continue;
 		}
@@ -174,7 +186,7 @@ static float hit_line(V3 d, V3 a, V3 b, float thick) {
 	if (len2 > 1e-8f) {
 		float k = dot(ab, d), bottom = len2 - k * k;
 		if (bottom > 1e-8f)
-			s = fminf(1.0f, fmaxf(0.0f, (k * dot(a, d) - dot(ab, a)) / bottom));
+			s = lo2(1.0f, hi2(0.0f, (k * dot(a, d) - dot(ab, a)) / bottom));
 	}
 	V3 c = add(a, mul(ab, s));
 	float along = dot(c, d), miss2 = dot(c, c) - along * along;
@@ -207,22 +219,66 @@ typedef struct {
 	const Mesh *mesh;       // NULL = a line
 	V3 origin;              // eye in mesh space
 	float inv[9];           // world direction -> mesh direction
-	const float *look;      // tint or colour
+	const float *look;      // tint or colour (then kind and size, or size and kin)
 	const float *points;
 	int n_points;
 	float thick;
 } Thing;
 
-static void look(const float *eye, const float *how, const float *inst, int n_inst,
-		const float *lines, int n_lines, float *out) {
-	int n = (int)how[0];
-	float sight = how[1];
+enum { PIECE = 4 };   // rope segments per piece
+
+// Is a ball anywhere the dots could go? They reach a little behind the shoulders.
+static inline int in_view(V3 at, float r, V3 ahead, float sight) {
+	float d2 = dot(at, at);
+	return d2 < (sight + r) * (sight + r) && dot(at, ahead) > -r - 0.2f * sqrtf(d2);
+}
+
+typedef struct { float key; int i; } Order;
+static int by_key(const void *p, const void *q) {
+	float a = ((const Order *)p)->key, b = ((const Order *)q)->key;
+	return (a > b) - (a < b);
+}
+
+// Near things first: once a dot has hit one, most of what is behind can be skipped.
+static void sort_near_first(Thing *things, float *buf, int cap, int count) {
+	Order *order = malloc(sizeof(Order) * (count + 1));
+	Thing *t = malloc(sizeof(Thing) * (count + 1));
+	float *b = malloc(sizeof(float) * 4 * (count + 1));
+	for (int k = 0; k < count; k++) {
+		V3 at = {buf[k], buf[cap + k], buf[cap * 2 + k]};
+		order[k] = (Order){sqrtf(dot(at, at)) - buf[cap * 3 + k], k};
+	}
+	qsort(order, count, sizeof(Order), by_key);
+	for (int k = 0; k < count; k++) {
+		t[k] = things[order[k].i];
+		for (int c = 0; c < 4; c++)
+			b[k * 4 + c] = buf[cap * c + order[k].i];
+	}
+	for (int k = 0; k < count; k++)
+		for (int c = 0; c < 4; c++)
+			buf[cap * c + k] = b[k * 4 + c];
+	memcpy(things, t, sizeof(Thing) * count);
+	free(order);
+	free(t);
+	free(b);
+}
+
+typedef struct {
+	Thing *things;
+	float *cx, *cy, *cz, *cr, *cs, *score, *buf;
+	int count;
+} Scene;
+
+// Everything within sight, ready to shoot at.
+static Scene collect(const float *eye, float sight, const float *inst, int n_inst, const float *lines, int n_lines) {
 	V3 from = {eye[9], eye[10], eye[11]};   // Transform3D: three rows of the basis, then the origin
-	int cap = n_inst / 16 + n_lines / 8 + 1, count = 0;
+	V3 ahead = {-eye[2], -eye[5], -eye[8]};
+	int cap = n_inst / MESH_LEN + n_lines / (LINE_HEAD + 3) + n_lines / (3 * PIECE) + 1, count = 0;
+	Scene sc = {0};
 	Thing *things = malloc(sizeof(Thing) * cap);
-	float *buf = malloc(sizeof(float) * cap * 5);
-	float *cx = buf, *cy = buf + cap, *cz = buf + cap * 2, *cr = buf + cap * 3, *score = buf + cap * 4;
-	for (int i = 0; i + 16 <= n_inst; i += 16) {
+	float *buf = malloc(sizeof(float) * cap * 6);
+	float *cx = buf, *cy = buf + cap, *cz = buf + cap * 2, *cr = buf + cap * 3, *score = buf + cap * 4, *cs = buf + cap * 5;
+	for (int i = 0; i + MESH_LEN <= n_inst; i += MESH_LEN) {
 		const float *p = inst + i;
 		int id = (int)p[0];
 		if (id < 0 || id >= n_meshes || !meshes[id])
@@ -231,8 +287,8 @@ static void look(const float *eye, const float *how, const float *inst, int n_in
 		V3 bx = {p[1], p[2], p[3]}, by = {p[4], p[5], p[6]}, bz = {p[7], p[8], p[9]};
 		V3 at = sub((V3){p[10], p[11], p[12]}, from);
 		at = add(at, add(add(mul(bx, m->mid.x), mul(by, m->mid.y)), mul(bz, m->mid.z)));
-		float r = m->radius * sqrtf(fmaxf(dot(bx, bx), fmaxf(dot(by, by), dot(bz, bz))));
-		if (dot(at, at) > (sight + r) * (sight + r))
+		float r = m->radius * sqrtf(hi2(dot(bx, bx), hi2(dot(by, by), dot(bz, bz))));
+		if (!in_view(at, r, ahead, sight))
 			continue;
 		V3 c0 = cross(by, bz), c1 = cross(bz, bx), c2 = cross(bx, by);
 		float det = dot(bx, c0);
@@ -251,70 +307,195 @@ static void look(const float *eye, const float *how, const float *inst, int n_in
 		cx[count] = at.x; cy[count] = at.y; cz[count] = at.z; cr[count] = r * 1.0001f;
 		count++;
 	}
-	for (int i = 0; i + 8 <= n_lines;) {
+	for (int i = 0; i + LINE_HEAD + 3 <= n_lines;) {
 		const float *p = lines + i;
 		int k = (int)p[0];
-		if (k < 1 || i + 5 + k * 3 > n_lines)
+		if (k < 1 || i + LINE_HEAD + k * 3 > n_lines)
 			break;
-		i += 5 + k * 3;
-		V3 lo = {p[5], p[6], p[7]}, hi = lo;
-		for (int j = 1; j < k; j++) {
-			const float *q = p + 5 + j * 3;
-			lo.x = fminf(lo.x, q[0]); lo.y = fminf(lo.y, q[1]); lo.z = fminf(lo.z, q[2]);
-			hi.x = fmaxf(hi.x, q[0]); hi.y = fmaxf(hi.y, q[1]); hi.z = fmaxf(hi.z, q[2]);
+		i += LINE_HEAD + k * 3;
+		// Long ropes and vines are cut into pieces, so most of each can be skipped.
+		for (int first = 0; first == 0 || first < k - 1; first += PIECE) {
+			const float *pts = p + LINE_HEAD + first * 3;
+			int m = k - first < PIECE + 1 ? k - first : PIECE + 1;
+			V3 lo = {pts[0], pts[1], pts[2]}, hi = lo;
+			for (int j = 1; j < m; j++) {
+				const float *q = pts + j * 3;
+				lo.x = lo2(lo.x, q[0]); lo.y = lo2(lo.y, q[1]); lo.z = lo2(lo.z, q[2]);
+				hi.x = hi2(hi.x, q[0]); hi.y = hi2(hi.y, q[1]); hi.z = hi2(hi.z, q[2]);
+			}
+			V3 at = sub(mul(add(lo, hi), 0.5f), from), size = sub(hi, lo);
+			float r = sqrtf(dot(size, size)) * 0.5f + p[1];
+			if (!in_view(at, r, ahead, sight))
+				continue;
+			things[count] = (Thing){.look = p + 2, .points = pts, .n_points = m, .thick = p[1]};
+			cx[count] = at.x; cy[count] = at.y; cz[count] = at.z; cr[count] = r;
+			count++;
 		}
-		V3 at = sub(mul(add(lo, hi), 0.5f), from), size = sub(hi, lo);
-		float r = sqrtf(dot(size, size)) * 0.5f + p[1];
-		if (dot(at, at) > (sight + r) * (sight + r))
-			continue;
-		things[count] = (Thing){.look = p + 2, .points = p + 5, .n_points = k, .thick = p[1]};
-		cx[count] = at.x; cy[count] = at.y; cz[count] = at.z; cr[count] = r;
-		count++;
 	}
+	sort_near_first(things, buf, cap, count);
+	for (int k = 0; k < count; k++)
+		cs[k] = cr[k] * cr[k] - cx[k] * cx[k] - cy[k] * cy[k] - cz[k] * cz[k];
+	sc = (Scene){things, cx, cy, cz, cr, cs, score, buf, count};
+	return sc;
+}
+
+static void drop(Scene *s) {
+	free(s->things);
+	free(s->buf);
+}
+
+// Shoots one ray at the kinds of mesh in `kinds` (bit per Kind) and, if asked, at lines.
+// Returns what it hit nearer than *t, or NULL. col = its colour there.
+static const Thing *shoot(const Scene *s, V3 from, V3 d, int kinds, int with_lines, float *t, float *col) {
+	const float *cx = s->cx, *cy = s->cy, *cz = s->cz, *cr = s->cr, *cs = s->cs;
+	float *score = s->score;
+	const Thing *best = NULL;
+	for (int k = 0; k < s->count; k++) {   // > 0: the ray goes through its ball
+		float along = cx[k] * d.x + cy[k] * d.y + cz[k] * d.z;
+		float a = cs[k] + along * along, b = along + cr[k];
+		score[k] = a < b ? a : b;
+	}
+	for (int k = 0; k < s->count; k++) {
+		if (score[k] <= 0.0f)
+			continue;
+		const Thing *q = &s->things[k];
+		if (q->mesh) {
+			if (!(kinds >> (int)q->look[3] & 1))
+				continue;
+			const float *v = q->inv;
+			V3 dir = {v[0] * d.x + v[1] * d.y + v[2] * d.z, v[3] * d.x + v[4] * d.y + v[5] * d.z,
+					v[6] * d.x + v[7] * d.y + v[8] * d.z};
+			const Tri *h = hit_mesh(q->mesh, q->origin, dir, t);
+			if (h) {
+				best = q;
+				for (int c = 0; c < 3; c++)
+					col[c] = h->col[c] * q->look[c];
+			}
+			continue;
+		}
+		if (!with_lines)
+			continue;
+		for (int j = 0; j < (q->n_points > 1 ? q->n_points - 1 : 1); j++) {
+			const float *a = q->points + j * 3, *b = q->n_points > 1 ? a + 3 : a;
+			float at = hit_line(d, sub((V3){a[0], a[1], a[2]}, from), sub((V3){b[0], b[1], b[2]}, from), q->thick);
+			if (at < *t) {
+				*t = hi2(at, 0.0f);
+				best = q;
+				memcpy(col, q->look, sizeof(float) * 3);
+			}
+		}
+	}
+	return best;
+}
+
+// Angles (right, up) from straight ahead -> direction in the world.
+static V3 direction(const float *eye, float side, float up) {
+	float x = sinf(side) * cosf(up), y = sinf(up), z = -cosf(side) * cosf(up);
+	return (V3){eye[0] * x + eye[1] * y + eye[2] * z, eye[3] * x + eye[4] * y + eye[5] * z,
+			eye[6] * x + eye[7] * y + eye[8] * z};
+}
+
+static void look(const float *eye, const float *how, const float *inst, int n_inst,
+		const float *lines, int n_lines, float *out) {
+	int n = (int)how[0];
+	float sight = how[1];
+	V3 from = {eye[9], eye[10], eye[11]};
+	Scene s = collect(eye, sight, inst, n_inst, lines, n_lines);
 	for (int i = 0; i < n; i++) {
-		float side, up;
+		float side, up, t = sight, col[3] = {0, 0, 0};
 		place_dot(i, how, &side, &up);
-		up = fminf(1.55f, fmaxf(-1.55f, up));
-		float lx = sinf(side) * cosf(up), ly = sinf(up), lz = -cosf(side) * cosf(up);
-		V3 d = {eye[0] * lx + eye[1] * ly + eye[2] * lz, eye[3] * lx + eye[4] * ly + eye[5] * lz,
-				eye[6] * lx + eye[7] * ly + eye[8] * lz};
-		for (int k = 0; k < count; k++) {   // > 0: the ray goes through its ball
-			float along = cx[k] * d.x + cy[k] * d.y + cz[k] * d.z;
-			float miss2 = cx[k] * cx[k] + cy[k] * cy[k] + cz[k] * cz[k] - along * along;
-			float a = cr[k] * cr[k] - miss2, b = along + cr[k];
-			score[k] = a < b ? a : b;
-		}
-		float t = sight;
-		float col[3] = {0, 0, 0};
-		for (int k = 0; k < count; k++) {
-			if (score[k] <= 0.0f)
-				continue;
-			const Thing *q = &things[k];
-			if (q->mesh) {
-				const float *v = q->inv;
-				V3 dir = {v[0] * d.x + v[1] * d.y + v[2] * d.z, v[3] * d.x + v[4] * d.y + v[5] * d.z,
-						v[6] * d.x + v[7] * d.y + v[8] * d.z};
-				const Tri *h = hit_mesh(q->mesh, q->origin, dir, &t);
-				if (h)
-					for (int c = 0; c < 3; c++)
-						col[c] = h->col[c] * q->look[c];
-				continue;
-			}
-			for (int j = 0; j < (q->n_points > 1 ? q->n_points - 1 : 1); j++) {
-				const float *a = q->points + j * 3, *b = q->n_points > 1 ? a + 3 : a;
-				float at = hit_line(d, sub((V3){a[0], a[1], a[2]}, from), sub((V3){b[0], b[1], b[2]}, from), q->thick);
-				if (at < t) {
-					t = fmaxf(at, 0.0f);
-					memcpy(col, q->look, sizeof(col));
-				}
-			}
-		}
+		up = lo2(1.55f, hi2(-1.55f, up));
+		shoot(&s, from, direction(eye, side, up), ~0, 1, &t, col);
 		out[i * 4] = t / sight;
 		for (int c = 0; c < 3; c++)
 			out[i * 4 + 1 + c] = t < sight ? col[c] : 0.0f;
 	}
-	free(things);
-	free(buf);
+	drop(&s);
+}
+
+enum { SLICES = 24, SLICE_LEN = 11 };
+
+static void put(float *o, float t, float sight, const float *col, float size, float kin, float height) {
+	o[0] = 1.0f;
+	o[1] = t / sight;
+	memcpy(o + 2, col, sizeof(float) * 3);
+	o[5] = size;
+	o[6] = kin;
+	o[10] = height;
+}
+
+static void glance(const float *eye, const float *how, const float *inst, int n_inst,
+		const float *lines, int n_lines, float *out) {
+	int n = (int)how[0] < SLICES ? (int)how[0] : SLICES;
+	float sight = how[1], fov = how[2], tall = how[3];
+	V3 from = {eye[9], eye[10], eye[11]};
+	Scene s = collect(eye, sight, inst, n_inst, lines, n_lines);
+	float standout[SLICES];   // how near the thing that stands out is, per slice
+	memset(out, 0, sizeof(float) * SLICES * SLICE_LEN);
+	for (int i = 0; i < SLICES; i++)
+		out[i * SLICE_LEN + 1] = 1.0f;
+	// Plants, else water, else ground: three rays per slice, level and downwards.
+	const float tilts[3] = {0.0f, -0.2617994f, -0.6108652f};
+	for (int i = 0; i < n; i++) {
+		float *o = out + i * SLICE_LEN, side = -fov * 0.5f + fov * (i + 0.5f) / n;
+		float plant = sight, water = sight;
+		int has_ground = 0;
+		for (int k = 0; k < 3; k++) {
+			V3 d = direction(eye, side, tilts[k]);
+			float t = sight, col[3], high = hi2(-1.0f, lo2(1.0f, tilts[k] / tall));
+			const Thing *flat = shoot(&s, from, d, 1 << GROUND | 1 << WATER, 0, &t, col);
+			if (flat && plant == sight) {
+				if ((int)flat->look[3] == WATER) {
+					if (t < water)
+						put(o, water = t, sight, col, 1.0f, 0.0f, high);
+				} else if (!has_ground && water == sight) {
+					put(o, t, sight, col, 1.0f, 0.0f, high);
+					has_ground = 1;
+				}
+			}
+			if (t > plant)
+				t = plant;
+			const Thing *p = shoot(&s, from, d, 1 << PLANT | 1 << BUSH, 0, &t, col);
+			if (p)
+				put(o, plant = t, sight, col, p->look[4], 0.0f, high);
+		}
+		standout[i] = plant;
+	}
+	// Loose things, berries, ropes and bodies: whatever has its middle (or nearest bit) in
+	// a slice, so small things can't slip through between the rays.
+	for (int k = 0; k < s.count; k++) {
+		const Thing *q = &s.things[k];
+		if (q->mesh && (int)q->look[3] != LOOSE)
+			continue;
+		V3 at = {s.cx[k], s.cy[k], s.cz[k]};
+		if (!q->mesh && q->n_points > 1) {
+			float best = 1e30f;
+			for (int j = 0; j < q->n_points; j++) {
+				V3 a = sub((V3){q->points[j * 3], q->points[j * 3 + 1], q->points[j * 3 + 2]}, from);
+				if (dot(a, a) < best) {
+					best = dot(a, a);
+					at = a;
+				}
+			}
+		}
+		float dist = sqrtf(dot(at, at));
+		if (dist > sight || dist < 0.05f)
+			continue;
+		float x = eye[0] * at.x + eye[3] * at.y + eye[6] * at.z, y = eye[1] * at.x + eye[4] * at.y + eye[7] * at.z;
+		float z = eye[2] * at.x + eye[5] * at.y + eye[8] * at.z;
+		float side = atan2f(x, -z), high = atan2f(y, sqrtf(x * x + z * z));
+		if (fabsf(side) >= fov * 0.5f || fabsf(high) > tall)
+			continue;
+		int i = (int)((side + fov * 0.5f) / fov * n);
+		if (i < 0 || i >= n || dist >= standout[i])
+			continue;
+		float t = hi2(dist - 0.12f, 0.0f), col[3];
+		if (shoot(&s, from, mul(at, 1.0f / dist), 1 << GROUND | 1 << PLANT, 0, &t, col))
+			continue;   // hidden
+		standout[i] = dist;
+		put(out + i * SLICE_LEN, dist, sight, q->look, q->mesh ? q->look[4] : q->look[3], q->mesh ? 0.0f : q->look[4], high / tall);
+	}
+	drop(&s);
 }
 
 // ------------------------------------------------------------------ talking to Godot
@@ -351,14 +532,18 @@ static void p_free_mesh(void *u, GDExtensionClassInstancePtr s, const GDExtensio
 	free_mesh((int)*(const int64_t *)a[0]);
 }
 
+typedef void (*Look)(const float *, const float *, const float *, int, const float *, int, float *);
+
 static void p_look(void *u, GDExtensionClassInstancePtr s, const GDExtensionConstTypePtr *a, GDExtensionTypePtr ret) {
+	int quick = u != NULL;   // glance() instead of look()
 	int64_t n_how = size_of(gd.f32_size, a[1]), n_inst = size_of(gd.f32_size, a[2]), n_lines = size_of(gd.f32_size, a[3]);
-	const float *how = n_how >= 8 ? gd.f32(a[1], 0) : NULL;
-	int64_t want = how && how[0] > 0 ? (int64_t)how[0] * 4 : 0, done = 0;
+	const float *how = n_how >= (quick ? 4 : 8) ? gd.f32(a[1], 0) : NULL;
+	int64_t want = !how || how[0] <= 0 ? 0 : quick ? SLICES * SLICE_LEN : (int64_t)how[0] * 4, done = 0;
 	const void *arg[1] = {&want};
 	gd.f32_resize(ret, arg, &done, 1);
+	Look f = quick ? glance : look;
 	if (want)
-		look(a[0], how, n_inst ? gd.f32(a[2], 0) : NULL, n_inst, n_lines ? gd.f32(a[3], 0) : NULL, n_lines, gd.f32w(ret, 0));
+		f(a[0], how, n_inst ? gd.f32(a[2], 0) : NULL, n_inst, n_lines ? gd.f32(a[3], 0) : NULL, n_lines, gd.f32w(ret, 0));
 }
 
 // The same through Variants (Godot uses this when it doesn't know the types beforehand).
@@ -401,7 +586,7 @@ static void c_look(void *u, GDExtensionClassInstancePtr s, const GDExtensionCons
 static void *no_instance(void *u, GDExtensionBool notify) { return NULL; }
 static void no_free(void *u, GDExtensionClassInstancePtr p) {}
 
-static void method(void *cls, const char *name, GDExtensionClassMethodCall call, GDExtensionClassMethodPtrCall ptrcall,
+static void method(void *cls, const char *name, void *userdata, GDExtensionClassMethodCall call, GDExtensionClassMethodPtrCall ptrcall,
 		GDExtensionVariantType ret, int n, const GDExtensionVariantType *types) {
 	static uint64_t empty_name, empty_string;   // kept for the whole run
 	if (!empty_name) {
@@ -418,7 +603,7 @@ static void method(void *cls, const char *name, GDExtensionClassMethodCall call,
 		args[i] = (GDExtensionPropertyInfo){types[i], &arg_names[i], &empty_name, 0, &empty_string, 6};
 	}
 	GDExtensionPropertyInfo r = {ret, &empty_name, &empty_name, 0, &empty_string, 6};
-	GDExtensionClassMethodInfo info = {.name = &its_name, .call_func = call, .ptrcall_func = ptrcall,
+	GDExtensionClassMethodInfo info = {.name = &its_name, .method_userdata = userdata, .call_func = call, .ptrcall_func = ptrcall,
 			.method_flags = GDEXTENSION_METHOD_FLAG_NORMAL | GDEXTENSION_METHOD_FLAG_STATIC,
 			.has_return_value = ret != GDEXTENSION_VARIANT_TYPE_NIL, .return_value_info = &r,
 			.argument_count = n, .arguments_info = args, .arguments_metadata = meta};
@@ -435,10 +620,11 @@ static void start(void *u, GDExtensionInitializationLevel level) {
 			.create_instance_func = no_instance, .free_instance_func = no_free};
 	gd.reg_class(gd.lib, &cls, &parent, &info);
 	const GDExtensionVariantType F = GDEXTENSION_VARIANT_TYPE_PACKED_FLOAT32_ARRAY, I = GDEXTENSION_VARIANT_TYPE_INT;
-	method(&cls, "add_mesh", c_add_mesh, p_add_mesh, I, 2, (GDExtensionVariantType[]){
+	method(&cls, "add_mesh", NULL, c_add_mesh, p_add_mesh, I, 2, (GDExtensionVariantType[]){
 			GDEXTENSION_VARIANT_TYPE_PACKED_VECTOR3_ARRAY, GDEXTENSION_VARIANT_TYPE_PACKED_COLOR_ARRAY});
-	method(&cls, "free_mesh", c_free_mesh, p_free_mesh, GDEXTENSION_VARIANT_TYPE_NIL, 1, &I);
-	method(&cls, "look", c_look, p_look, F, 4, (GDExtensionVariantType[]){GDEXTENSION_VARIANT_TYPE_TRANSFORM3D, F, F, F});
+	method(&cls, "free_mesh", NULL, c_free_mesh, p_free_mesh, GDEXTENSION_VARIANT_TYPE_NIL, 1, &I);
+	method(&cls, "look", NULL, c_look, p_look, F, 4, (GDExtensionVariantType[]){GDEXTENSION_VARIANT_TYPE_TRANSFORM3D, F, F, F});
+	method(&cls, "glance", &gd, c_look, p_look, F, 4, (GDExtensionVariantType[]){GDEXTENSION_VARIANT_TYPE_TRANSFORM3D, F, F, F});
 }
 
 static void stop(void *u, GDExtensionInitializationLevel level) {
@@ -454,7 +640,11 @@ static void stop(void *u, GDExtensionInitializationLevel level) {
 	n_meshes = cap_meshes = 0;
 }
 
+#ifdef _WIN32
+__declspec(dllexport)
+#else
 __attribute__((visibility("default")))
+#endif
 GDExtensionBool lidar_core_init(GDExtensionInterfaceGetProcAddress get, GDExtensionClassLibraryPtr lib,
 		GDExtensionInitialization *init) {
 	gd.lib = lib;

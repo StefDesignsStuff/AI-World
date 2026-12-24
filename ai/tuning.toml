@@ -39,7 +39,7 @@ per_hidden = 0.0000004
 per_memory = 0.0000006
 
 [senses]
-dots = 168                    # lidar dots per agent. Changing it changes brain size: old brains won't fit
+dots = 1000                   # lidar dots per agent. Changing it changes brain size: old brains won't fit
 
 [genome]
 polygenic_loci = 6            # small genes per sliding trait

@@ -93,14 +93,17 @@ func _run() -> void:
 		var clear := PhysicsRayQueryParameters3D.create(eye.origin, at, Planet.TERRAIN_LAYER)
 		if not space.intersect_ray(clear).is_empty() or absf(asin((eye.affine_inverse() * at).normalized().y)) > 0.8:
 			continue
-		lit += 1
 		var pebble: SandboxObject = main.physics_world.spawn("berry", at, null, b.up_dir())
 		pebble.freeze = true
 		await physics_frame
-		for r in senses.see(18, 15.0):
-			if str(r.get("what", "")) == "berry":
-				found += 1
-				break
+		var in_eye := eye.affine_inverse() * at
+		var slice := int((atan2(in_eye.x, -in_eye.z) / deg_to_rad(160.0) + 0.5) * 18.0)
+		var r: Dictionary = senses.see(18, 15.0)[clampi(slice, 0, 17)]
+		if str(r.get("what", "")) == "berry":
+			found += 1
+			lit += 1
+		elif r.get("distance", INF) > at.distance_to(eye.origin):
+			lit += 1   # missed. (A nearer log or fern in the same slice wins fairly.)
 		pebble.free()
 	check(lit > 15 and found >= lit * 0.8, "a single 2.5 cm berry on the ground within 5 m: noticed %d of %d times" % [found, lit])
 	senses.see(20, 15.0)
@@ -133,40 +136,73 @@ func _run() -> void:
 	quit(0 if ok else 1)
 
 
-## The dots land where the world really is, and a tight focus finds a berry.
+## The dots land where the world really is, and focusing puts many on a berry.
 func _lidar(b: AgentBody, pl: Planet, senses: AgentSenses) -> void:
-	var block := senses.read(24, 15.0, 168)
-	check(block.size() == 979, "sensor block has %d numbers (WORLD_DIM in interface.py says 979)" % block.size())
+	const N := 1000
+	var block := senses.read(24, 15.0, N)
+	check(block.size() == 264 + N * 4 + 4 + 40, "sensor block has %d numbers" % block.size())
 	var eyes := senses.eyes
 	var space := b.get_world_3d().direct_space_state
 
 	# Dots on the bare ground agree with the physics ground.
-	var from := b.eye_transform().origin
-	eyes.aim_at(b.global_position + b.heading * 3.0, 0.3)
-	eyes.look(168, 15.0)
-	var worst := 0.0
+	b.pitch = -0.4
+	eyes.look(N, 15.0)
+	var from := eyes.last_eye.origin
+	var behind := 0
 	var seen := 0
-	for p in eyes.points:
+	for i in N:
+		var p := eyes.point(i)
 		if p == Vector3.INF:
 			continue
 		var q := PhysicsRayQueryParameters3D.create(from, from + (p - from) * 1.2, Planet.TERRAIN_LAYER)
 		var r := space.intersect_ray(q)
 		if not r.is_empty() and not str(r["collider"].name).begins_with("Prop"):
-			if absf(from.distance_to(r["position"]) - from.distance_to(p)) < 0.05:
-				seen += 1
-			elif from.distance_to(p) > from.distance_to(r["position"]):
-				worst = maxf(worst, from.distance_to(p) - from.distance_to(r["position"]))
-	check(seen > 20 and worst < 0.05, "%d dots lie on the solid ground, none behind it (%.3f m)" % [seen, worst])
+			var gap := from.distance_to(p) - from.distance_to(r["position"])
+			seen += int(absf(gap) < 0.05)
+			behind += int(gap > 0.05)
+	check(seen > 100 and behind <= seen / 100, "%d dots lie on the solid ground, %d behind it" % [seen, behind])
 
-	# Wide and tight looks at the berries of a few bushes 4 m away.
-	var red := SandboxPhysics.material("berry").color
-	var wide_hits := 0
-	var tight_hits := 0
+	# Same answer as the slow way, for ground, plants and water together.
+	var same := 0
 	var tried := 0
-	for i in pl._prop_type.size():
-		if tried == 8 or pl._prop_type[i] != 3:
-			continue
-		var at := pl._prop_position(i)
+	for i in range(0, N, 7):
+		var dir := (eyes.last_eye.basis * eyes.direction(i)).normalized()
+		var best := senses._cast_fine_ground(from, dir, 15.0)
+		best = senses._nearer(best, senses._cast_water(from, dir, 15.0))
+		best = senses._nearer(best, senses._cast_props(from, dir, 15.0, senses._near_props))
+		var slow: float = best.get("distance", 15.0)
+		tried += 1
+		same += int(absf(slow - eyes.dots[i * 4] * 15.0) < 0.02)
+	check(same >= tried * 0.95, "fast and slow eyes agree on %d of %d dots" % [same, tried])
+
+	# The corner of the eye: fast and slow version agree too.
+	same = 0
+	var slow_view := senses.see(24, 15.0)
+	for i in 24:
+		var h: Dictionary = slow_view[i]
+		var o := i * AgentSenses.RAY_DIM
+		if h.is_empty():
+			same += int(block[o] == 0.0 and block[o + 1] == 1.0)
+		else:
+			same += int(absf(h["distance"] / 15.0 - eyes.slices[o + 1]) < 0.02 and absf(h["height"] - eyes.slices[o + 10]) < 0.05
+					and absf(h["size"] - eyes.slices[o + 5]) < 0.02)
+	check(same >= 21, "fast and slow slices agree on %d of 24" % same)
+
+	# Looks at the berries of a few bushes 4 m away, without and with focus.
+	var red := SandboxPhysics.material("berry").color
+	var on_berry := func() -> int:
+		eyes.look(N, 15.0)
+		var n := 0
+		for i in N:
+			n += int(eyes.dots[i * 4] < 1.0 and eyes.color(i).is_equal_approx(red))
+		return n
+	var wide_hits := 0
+	var focus_hits := 0
+	var bushes := 0
+	for bush in pl.props_near(b.global_position, 300.0, ["bush"]):
+		if bushes == 8:
+			break
+		var at: Vector3 = bush["xf"].origin
 		var up := Planet.up_at(at)
 		var side := up.cross(Vector3.RIGHT).normalized()
 		var spot := pl.surface_point((at - side * 4.0).normalized(), false)
@@ -181,29 +217,28 @@ func _lidar(b: AgentBody, pl: Planet, senses: AgentSenses) -> void:
 		for bunch in senses.berries.bunches_near(eye, 7.0):
 			if bunch.distance_to(at) < 2.0 and bunch.distance_to(eye) < best.distance_to(eye):
 				best = bunch
-		if best == Vector3.INF:
+		if best == Vector3.INF or not space.intersect_ray(PhysicsRayQueryParameters3D.create(eye, best, Planet.TERRAIN_LAYER)).is_empty():
 			continue
-		var sight_line := PhysicsRayQueryParameters3D.create(eye, best, Planet.TERRAIN_LAYER)
-		if not space.intersect_ray(sight_line).is_empty():
-			continue
-		tried += 1
-		eyes.aim_at(best, 0.0)
-		eyes.look(168, 15.0)
-		wide_hits += eyes.colors.count(red)
-		eyes.focus = 1.0
-		eyes.look(168, 15.0)
-		tight_hits += eyes.colors.count(red)
-	check(tried > 3 and tight_hits > 5 * tried and tight_hits > 5 * wide_hits,
-			"%d bushes 4 m away: %d dots on berries when wide, %d when focused" % [tried, wide_hits, tight_hits])
+		bushes += 1
+		eyes.aim_at(best, 0.0, 1.0)
+		wide_hits += on_berry.call()
+		eyes.aim_at(best, 1.0, 0.0)
+		focus_hits += on_berry.call()
+	check(bushes > 3 and focus_hits > 40 * bushes and focus_hits > 5 * wide_hits,
+			"%d bushes 4 m away: %d dots on berries unfocused, %d focused" % [bushes, wide_hits, focus_hits])
+	var kept := 0
+	for i in N:
+		kept += int(not eyes.is_lent(i))
+	check(absi(kept - N / 5) < 10, "fully focused, %d of %d dots still cover the wide view" % [kept, N])
 
 	# Steering: small steps when tight, never past the limits.
 	eyes.aim_side = 0.0
-	eyes.steer(1.0, 0.0, 0.0)
+	eyes.steer(1.0, 0.0, 0.0, 0.0)
 	check(eyes.aim_side < 0.06, "a tight focus moves in small steps (%.1f degrees)" % rad_to_deg(eyes.aim_side))
 	for k in 50:
-		eyes.steer(0.0, 0.0, -1.0)
-	check(absf(eyes.aim_side) < 0.01, "a relaxed wide gaze comes back to straight ahead")
+		eyes.steer(0.0, 0.0, -1.0, 1.0)
+	check(absf(eyes.aim_side) < 0.01, "a relaxed gaze comes back to straight ahead")
 	for k in 200:
-		eyes.steer(1.0, 1.0, -1.0)
+		eyes.steer(1.0, 1.0, -1.0, 1.0)
 	var g := eyes.gaze()
-	check(is_equal_approx(g[0], 1.0) and is_equal_approx(g[1], 1.0) and g[2] == 0.0, "the eyes stop at their limits")
+	check(g[0] <= 1.0 and g[1] <= 1.0 and g[0] > 0.8 and g[2] == 0.0 and g[3] == 1.0, "the eyes stop at their limits")

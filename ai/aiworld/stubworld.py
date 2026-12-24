@@ -10,15 +10,17 @@ from __future__ import annotations
 import numpy as np
 
 from .interface import (DOTS, DOTS_SLICE, GAZE_SLICE, RAY_DIM, SensorFrame, WorldEvents,
-                        action_index, dot_pattern, ray_index, touch_index)
+                        action_index, dot_places, ray_index, touch_index)
 
 BERRY_RGB = np.array([0.9, 0.1, 0.2], np.float32)
 WATER_RGB = np.array([0.1, 0.3, 0.9], np.float32)
 
 GRASS_RGB = np.array([0.2, 0.35, 0.15], np.float32)
 EYE_HEIGHT = 1.5
-# Eye limits in radians, as in tuning.cfg: widest half width/height, tightest half width, aim.
-WIDE, WIDE_UP, TIGHT = np.deg2rad(80.0), np.deg2rad(50.0), np.deg2rad(3.0)
+# Eye limits in radians, as in tuning.cfg: half the wide view, half the focus, aim.
+WIDE = np.deg2rad([80.0, 50.0])
+TIGHT, LOOSE = np.deg2rad(3.0), np.deg2rad(30.0)
+MOST_BORROWED = 0.8
 AIM_LIMIT = np.deg2rad([70.0, 50.0])
 
 
@@ -39,9 +41,10 @@ class BerryField:
         self.pond_radius = pond_radius
         self.fov = np.deg2rad(fov_degrees)
         self.sight = sight
-        self.pattern = dot_pattern()
-        self.aim = np.zeros((cap, 2), np.float32)      # where the dots point (right, up)
-        self.focus = np.zeros(cap, np.float32)         # 0 wide .. 1 tight
+        self.wide_at, self.focus_at, self.turn_to_go = dot_places()
+        self.aim = np.zeros((cap, 2), np.float32)      # where the focus points (right, up)
+        self.borrowed = np.zeros(cap, np.float32)      # 0 all dots wide .. 1 most in the focus
+        self.focus_size = np.ones(cap, np.float32)     # 0 tight .. 1 wide
         self.regrow = regrow_seconds
         self.eaten = 0
         self.drunk = 0
@@ -101,7 +104,7 @@ class BerryField:
                 x[n, base: base + RAY_DIM] = (1.0, bd[r] / sight[n], *RGB[o], S[o], K[o], *MK[o], 0.0)
             self._dots(x[n, DOTS_SLICE].reshape(DOTS, -1), n, ang[n], dist[n], RGB, S,
                        (dist[n] < sight[n]) & ~me[n])
-        x[:, GAZE_SLICE] = np.column_stack([self.aim / AIM_LIMIT, self.focus])
+        x[:, GAZE_SLICE] = np.column_stack([self.aim / AIM_LIMIT, self.borrowed, self.focus_size])
         # touch: something right next to me
         x[:, touch_index("torso", "temperature")] = 0.5
         # neighbors for social feelings
@@ -114,13 +117,13 @@ class BerryField:
         ev.neighbors = nb
         return frame, ev
 
-    def _half_size(self):
-        w = WIDE * (TIGHT / WIDE) ** self.focus
-        return np.stack([w, w * (WIDE_UP / WIDE + (1 - WIDE_UP / WIDE) * self.focus)], axis=1)
+    def _focus_radius(self):
+        return (TIGHT * (LOOSE / TIGHT) ** self.focus_size)[:, None]
 
     def _dots(self, out, n, ang, dist, rgb, size, near):
         """The lidar dots of agent n: things are balls lying on flat ground."""
-        at = self.aim[n] + self.pattern * self._half_size()[n]          # [DOTS, 2] angles
+        lent = (self.turn_to_go < self.borrowed[n] * MOST_BORROWED)[:, None]
+        at = np.where(lent, self.aim[n] + self.focus_at * self._focus_radius()[n], self.wide_at * WIDE)
         down = np.maximum(-np.sin(at[:, 1]), 1e-6)
         reach = np.minimum(EYE_HEIGHT / down, self.sight * self.pop.ph.eyesight[n])
         ground = reach < self.sight * self.pop.ph.eyesight[n]
@@ -144,9 +147,10 @@ class BerryField:
         alive = pop.alive & ~actions.asleep
         speed = 1.5 * pop.ph.speed
         push = np.stack([a[:, action_index("aim_side")], a[:, action_index("aim_up")]], 1)
-        look = self._half_size() * 0.5 * (push - self.aim / np.array([WIDE, WIDE_UP]))   # as lidar_eyes.gd
+        look = self._focus_radius() * 0.5 * (push - self.aim / WIDE)   # as lidar_eyes.gd
         self.aim = np.clip(self.aim + look * alive[:, None], -AIM_LIMIT, AIM_LIMIT).astype(np.float32)
-        self.focus = np.clip(self.focus + 0.35 * a[:, action_index("focus")] * alive, 0, 1).astype(np.float32)
+        for now, name in ((self.borrowed, "borrow"), (self.focus_size, "focus_size")):
+            now[:] = np.clip(now + 0.35 * a[:, action_index(name)] * alive, 0, 1)
         self.heading += np.where(alive, a[:, action_index("turn")] * 0.6, 0.0).astype(np.float32)
         step = np.where(alive, a[:, action_index("move")] * speed * dt, 0.0)
         self.pos += np.stack([np.cos(self.heading), np.sin(self.heading)], 1) * step[:, None]

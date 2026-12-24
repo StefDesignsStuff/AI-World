@@ -8,7 +8,7 @@ extends RefCounted
 const ACTIONS := ["move", "strafe", "turn", "look", "jump", "swim", "grab", "drop", "push", "throw",
 		"eat", "hit", "voice_volume", "voice_pitch", "voice_length", "gesture_a", "gesture_b",
 		"attach", "sleep", "mate", "run", "crouch", "press", "hand_side",
-		"left_x", "left_y", "left_z", "right_x", "right_y", "right_z", "aim_side", "aim_up", "focus"]
+		"left_x", "left_y", "left_z", "right_x", "right_y", "right_z", "aim_side", "aim_up", "borrow", "focus_size"]
 const TRIGGER := 0.5
 const TURN_PER_TICK := 0.6      ## radians at full turn (as in the AI core's test world)
 const LOOK_PER_TICK := 0.6
@@ -40,7 +40,7 @@ func act(values: Array) -> void:
 	c.swim_up = _a["swim"] > TRIGGER
 	c.jump = _a["jump"] > TRIGGER
 	if not asleep:
-		senses.eyes.steer(_a["aim_side"], _a["aim_up"], _a["focus"])
+		senses.eyes.steer(_a["aim_side"], _a["aim_up"], _a["borrow"], _a["focus_size"])
 	c.attach = _a["attach"] > TRIGGER
 	c.hand_target = [BodyControls.REST[0] + Vector3(_a["left_x"], _a["left_y"], _a["left_z"]) * HAND_RANGE,
 			BodyControls.REST[1] + Vector3(_a["right_x"], _a["right_y"], _a["right_z"]) * HAND_RANGE]
