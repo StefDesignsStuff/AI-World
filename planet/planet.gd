@@ -5,22 +5,33 @@ extends Node3D
 ## (see world_editor.gd). Builds terrain, water, rivers, collision, point
 ## gravity and props. All the numbers come from res://tuning.cfg.
 
-enum Biome { OCEAN, FRESH_WATER, FOREST, COLD_FOREST, ROCK, GRASS, DESERT, ICE, JUNGLE }
+## ICE is the cool ice-free tundra of Hestia's poles (kept as ICE so old ids stay).
+enum Biome { OCEAN, FRESH_WATER, FOREST, COLD_FOREST, ROCK, GRASS, DESERT, ICE, JUNGLE, CACTUS, FUNGI }
 
-const BIOME_NAMES := ["Ocean (salty)", "Lakes (fresh)", "Forest", "Cold forest",
-		"Rock", "Grass + bushes", "Desert", "Frozen pole", "Jungle"]
+const BIOME_NAMES := ["Sea (salty)", "Lakes (fresh)", "Temperate forest", "Mountain forest",
+		"Rock", "Coast + grass", "Desert", "Tundra", "Rainforest", "Cactus forest", "Fungi plateau"]
+
+## Heat ladder (Stef): biomes that touch may differ by at most [climate]
+## max_heat_step. -1 = water (no heat).
+const BIOME_HEAT := [-1, -1, 2, 1, 1, 3, 4, 0, 3, 4, 2]
+## What a too-hot face becomes when it touches something too cold.
+const STEP_DOWN := [0, 1, 2, 3, 4, 2, 5, 7, 2, 5, 10]
 
 const GROUND_COLORS := [
 	Color(0.55, 0.52, 0.40),  # ocean floor
 	Color(0.45, 0.50, 0.38),  # lake floor
-	Color(0.27, 0.52, 0.22),  # forest
+	Color(0.20, 0.40, 0.17),  # temperate forest
 	Color(0.22, 0.38, 0.30),  # cold forest
 	Color(0.52, 0.50, 0.50),  # rock
-	Color(0.52, 0.70, 0.30),  # grass
+	Color(0.38, 0.54, 0.24),  # coast grass
 	Color(0.88, 0.74, 0.45),  # desert
-	Color(0.93, 0.96, 1.00),  # ice
-	Color(0.16, 0.40, 0.12),  # jungle
+	Color(0.50, 0.52, 0.40),  # tundra (ice-free)
+	Color(0.12, 0.30, 0.10),  # rainforest (dark: orange-dwarf light)
+	Color(0.48, 0.50, 0.28),  # cactus forest (dry scrub)
+	Color(0.38, 0.30, 0.36),  # fungi plateau (mossy purple)
 ]
+const SNOW_COLOR := Color(0.93, 0.96, 1.00)
+const SAND_COLOR := Color(0.86, 0.80, 0.58)
 const OCEAN_COLOR := Color(0.09, 0.28, 0.55, 0.93)
 const FRESH_COLOR := Color(0.18, 0.52, 0.62, 0.9)
 
@@ -52,6 +63,10 @@ var _faces := PackedInt32Array()     # 3 indices per face
 var _vert_elev := PackedFloat32Array()  # vertex height above sea level (m)
 var _face_biome := PackedByteArray()
 var _face_temp := PackedFloat32Array()  # climate: ~1 hot equator, ~0 cold poles
+var _face_island := PackedInt32Array()  # land face -> island id, -1 = water
+var _desert_centre := Vector3.ZERO
+var island_count := 0
+var heat_fixes := 0
 var _props_material: StandardMaterial3D
 var _subdiv := 7
 var _fresh_score := PackedFloat32Array()  # per face, higher = more likely fresh
@@ -64,7 +79,9 @@ var _face_wlevel := PackedFloat32Array()  # water surface height (m) or NO_WATER
 var _face_wkind := PackedByteArray()      # 0 none, 1 salty, 2 fresh
 # Props: one entry per object. type index into PROP_TYPES, face, and
 # 8 floats each: u, v, yaw, lean, scale, tint r, g, b.
-const PROP_TYPES := ["tree", "pine", "jungle", "bush", "rock", "cactus"]
+## Order matters: saved worlds store the index. Trees first (index <= 2), new types at the end.
+const PROP_TYPES := ["tree", "pine", "jungle", "bush", "rock", "cactus", "fungus", "coral", "kelp"]
+const PLANTS := [0, 1, 2, 3, 5, 6, 8]   # get the dark Hestia tint + per-island colours
 var _prop_type := PackedByteArray()
 var _prop_face := PackedInt32Array()
 var _prop_data := PackedFloat32Array()
@@ -89,6 +106,10 @@ var _terrain_holder: Node3D
 var _prop_holder: Node3D
 
 const WORLD_PATH := "res://world/planet.world"
+## Bumped when the generator changes what a world means (2 = Hestia biomes).
+## Older files are not loaded: the game generates a new planet instead.
+const WORLD_VERSION := 2
+var old_world_file := false   # a saved world exists but is from an older version
 
 
 ## Gravity vector at a world position (planet centre is the origin).
@@ -317,36 +338,83 @@ func _make_noise(p_seed: int, freq: float, octaves: int, ridged := false) -> Fas
 
 
 func _classify_and_shape(p_seed: int) -> void:
-	var continent := _make_noise(p_seed, Tuning.num("terrain", "continent_frequency", 1.1), 5)
-	var ridge := _make_noise(p_seed + 1, Tuning.num("terrain", "mountain_frequency", 2.4), 4, true)
+	# --- noise fields -------------------------------------------------------
+	# Hestia is an archipelago: many mid-size continents and lots of islands in
+	# long arcs, instead of a few huge continents with dry middles.
+	var continent := _make_noise(p_seed, Tuning.num("terrain", "continent_frequency", 2.4), 5)
+	var arc_n := _make_noise(p_seed + 11, Tuning.num("terrain", "island_arc_frequency", 1.4), 2)
+	var islet := _make_noise(p_seed + 12, Tuning.num("terrain", "islet_frequency", 9.0), 2)
+	var range_n := _make_noise(p_seed + 13, Tuning.num("terrain", "mountain_range_frequency", 1.7), 2)
+	var warp := _make_noise(p_seed + 14, 1.2, 2)
+	var ridge := _make_noise(p_seed + 1, Tuning.num("terrain", "mountain_frequency", 5.0), 3, true)
 	var detail := _make_noise(p_seed + 2, Tuning.num("terrain", "detail_frequency", 9.0), 3)
-	var moist := _make_noise(p_seed + 3, Tuning.num("terrain", "moisture_frequency", 1.6), 4)
 	var freshn := _make_noise(p_seed + 4, Tuning.num("terrain", "fresh_water_frequency", 2.2), 3)
-	# Same continents but only the big shapes: high here = "inside a landmass".
-	var big_land := _make_noise(p_seed, Tuning.num("terrain", "continent_frequency", 1.1), 1)
 	var tnoise := _make_noise(p_seed + 5, Tuning.num("climate", "temperature_noise_frequency", 2.0), 3)
+	var plateau_n := _make_noise(p_seed + 6, Tuning.num("terrain", "plateau_frequency", 3.0), 2)
+	var dune := _make_noise(p_seed + 7, 30.0, 1)
+	var coast_n := _make_noise(p_seed + 8, 3.0, 3)    # wobbly desert-continent coast
+	var dry_n := _make_noise(p_seed + 9, 4.0, 2)      # wobbly edge of the desert itself
 	var detail_k := Tuning.num("terrain", "detail_strength", 0.06)
+	var arc_k := Tuning.num("terrain", "island_arc_strength", 0.55)
+	var range_k := Tuning.num("terrain", "mountain_range_strength", 0.6)
+	var range_w := Tuning.num("terrain", "mountain_range_width", 0.16)
 
-	# Raw height per vertex: continents, plus ridged mountain ranges on land.
+	# The one desert continent (Stef: one continent with a desert, about the
+	# size of Australia). Centre in the hot dry belt, 15-28 degrees from the equator.
+	var rng := RandomNumberGenerator.new()
+	rng.seed = p_seed + 21
+	var dlat := deg_to_rad(rng.randf_range(15.0, 28.0)) * (1.0 if rng.randf() < 0.5 else -1.0)
+	var dlon := rng.randf() * TAU
+	_desert_centre = Vector3(cos(dlat) * cos(dlon), sin(dlat), cos(dlat) * sin(dlon))
+	var cont_ang := deg_to_rad(Tuning.num("desert", "continent_radius_deg", 21.0))
+	var keep_out := deg_to_rad(Tuning.num("desert", "no_mountains_within_deg", 9.0))
+	var has_desert := Tuning.num("surface", "desert_share_of_land", 0.04) > 0.0
+
+	# --- raw height per vertex --------------------------------------------------
 	var nv := _verts.size()
-	var vraw := PackedFloat32Array()
-	vraw.resize(nv)
+	var vraw := PackedFloat32Array(); vraw.resize(nv)
+	var vdome := PackedFloat32Array(); vdome.resize(nv)   # 1 inside the desert continent
+	var vrange := PackedFloat32Array(); vrange.resize(nv)  # mountain range uplift 0..1
 	for i in nv:
 		if (i & 4095) == 0 and Time.get_ticks_msec() - _last_yield > 40:
 			await _pause(i, nv)
 		var p := _verts[i]
+		var q := p + 0.35 * Vector3(warp.get_noise_3dv(p), warp.get_noise_3dv(p + Vector3(5, 1, 3)), warp.get_noise_3dv(p - Vector3(2, 7, 4)))
 		var c := continent.get_noise_3dv(p)
+		# Island arcs: thin bands along the zero lines of a slow noise, broken
+		# into beads by a fast one.
+		var band := 1.0 - absf(arc_n.get_noise_3dv(q))
+		var arcs := pow(clampf((band - 0.86) / 0.14, 0.0, 1.0), 2.0) * clampf(0.55 + islet.get_noise_3dv(p) * 1.4, 0.0, 1.0)
+		var r := c + arc_k * arcs + detail_k * detail.get_noise_3dv(p)
+		# Desert continent: a solid round-ish landmass with a wobbly coast.
+		var ang := p.angle_to(_desert_centre) * (1.0 + 0.55 * coast_n.get_noise_3dv(p))
+		var dome := 0.0
+		if has_desert:
+			dome = 1.0 - smoothstep(cont_ang * 0.75, cont_ang * 1.05, ang)
+			r = lerpf(r, maxf(r, 0.45), dome)
+		vdome[i] = dome
+		# Mountain ranges: long thin uplift lines, only on land, never on the
+		# desert continent (deserts must not touch mountains).
+		var rb := 1.0 - absf(range_n.get_noise_3dv(q))
+		var u := smoothstep(1.0 - range_w, 1.0, rb)
+		var landness := smoothstep(-0.05, 0.2, c)
+		var far_from_desert := smoothstep(cont_ang + keep_out * 0.6, cont_ang + keep_out, ang) if has_desert else 1.0
 		var m := ridge.get_noise_3dv(p) * 0.5 + 0.5
-		vraw[i] = c + 0.9 * maxf(c + 0.1, 0.0) * m * m + detail_k * detail.get_noise_3dv(p)
+		var up := u * landness * far_from_desert
+		vrange[i] = up
+		r += range_k * up * (0.55 + 0.45 * m)
+		vraw[i] = r
 
-	# Per-face values. Every share below is measured by area.
+	# --- per-face values (all shares are by area) ---------------------------------
 	var nf := _faces.size() / 3
 	var raw := PackedFloat32Array(); raw.resize(nf)
 	var area := PackedFloat32Array(); area.resize(nf)
 	var lat := PackedFloat32Array(); lat.resize(nf)
-	var wet := PackedFloat32Array(); wet.resize(nf)
 	var fnoise := PackedFloat32Array(); fnoise.resize(nf)
 	var tn := PackedFloat32Array(); tn.resize(nf)
+	var dome_f := PackedFloat32Array(); dome_f.resize(nf)
+	var plat := PackedFloat32Array(); plat.resize(nf)
+	var rng_f := PackedFloat32Array(); rng_f.resize(nf)
 	var total_area := 0.0
 	for fi in nf:
 		if (fi & 4095) == 0 and Time.get_ticks_msec() - _last_yield > 40:
@@ -362,134 +430,249 @@ func _classify_and_shape(p_seed: int) -> void:
 		area[fi] = (b - a).cross(c - a).length() * 0.5
 		total_area += area[fi]
 		lat[fi] = absf(cen.normalized().y)
-		wet[fi] = moist.get_noise_3dv(cen)
-		fnoise[fi] = big_land.get_noise_3dv(cen) + 0.35 * freshn.get_noise_3dv(cen)
+		fnoise[fi] = freshn.get_noise_3dv(cen)
 		tn[fi] = tnoise.get_noise_3dv(cen)
+		dome_f[fi] = (vdome[ia] + vdome[ib] + vdome[ic]) / 3.0
+		plat[fi] = plateau_n.get_noise_3dv(cen)
+		rng_f[fi] = (vrange[ia] + vrange[ib] + vrange[ic]) / 3.0
 
 	_face_biome = PackedByteArray(); _face_biome.resize(nf)
 	_face_biome.fill(255)  # 255 = not decided yet
 	var free := PackedByteArray(); free.resize(nf); free.fill(1)
-
-	var water_share := Tuning.num("surface", "water_share", 0.45)
+	var water_share := Tuning.num("surface", "water_share", 0.6)
 	var land_area := total_area * (1.0 - water_share)
 	var water_area := total_area * water_share
 
-	# 1. Water = the lowest 60% of the surface.
-	var neg_raw := PackedFloat32Array(); neg_raw.resize(nf)
+	# 1. Water = the lowest part of the surface (shallow seas, see heights).
+	var neg := PackedFloat32Array(); neg.resize(nf)
 	for fi in nf:
-		if (fi & 4095) == 0 and Time.get_ticks_msec() - _last_yield > 40:
-			await _pause(fi, nf)
-		neg_raw[fi] = -raw[fi]
-	var sea_thr := -await _assign_top(neg_raw, free, area, water_area, Biome.OCEAN)
+		neg[fi] = -raw[fi]
+	var sea_thr := -await _assign_top(neg, free, area, water_area, Biome.OCEAN)
 	var raw_min := INF
 	var raw_max := -INF
 	for fi in nf:
-		if (fi & 4095) == 0 and Time.get_ticks_msec() - _last_yield > 40:
-			await _pause(fi, nf)
 		raw_min = minf(raw_min, raw[fi])
 		raw_max = maxf(raw_max, raw[fi])
 
-	# 2. Fresh water: water sitting inside the big landmasses (lakes, inland
-	#    seas) and shallow, rather than open deep ocean.
+	# 2. Fresh water: shallow water that the fresh-water noise likes, best when
+	#    it is surrounded by land (lakes, lagoons). The rest is salty sea.
+	var vland := PackedByteArray(); vland.resize(nv)
+	for fi in nf:
+		if _face_biome[fi] != Biome.OCEAN:
+			for k in 3:
+				vland[_faces[fi * 3 + k]] = 1
+	var land_ring := await _rings_from(vland, 6)   # vertex distance (edges) to land
 	var water_mask := PackedByteArray(); water_mask.resize(nf)
 	var fresh_score := PackedFloat32Array(); fresh_score.resize(nf)
 	for fi in nf:
-		if (fi & 4095) == 0 and Time.get_ticks_msec() - _last_yield > 40:
-			await _pause(fi, nf)
 		water_mask[fi] = 1 if _face_biome[fi] == Biome.OCEAN else 0
 		var depth := clampf((sea_thr - raw[fi]) / maxf(sea_thr - raw_min, 0.0001), 0.0, 1.0)
-		fresh_score[fi] = fnoise[fi] - 0.25 * depth
+		var near_land := 1.0 - float(mini(land_ring[_faces[fi * 3]], 6)) / 6.0
+		fresh_score[fi] = fnoise[fi] * 0.5 + near_land - 2.0 * depth
 	var fresh_thr := await _assign_top(fresh_score, water_mask, area,
-			water_area * Tuning.num("surface", "fresh_share_of_water", 0.25), Biome.FRESH_WATER)
+			water_area * Tuning.num("surface", "fresh_share_of_water", 0.06), Biome.FRESH_WATER)
 
-	# Everything left in `free` is land now.
-	# Climate: hot at the equator, cold at the poles, colder the higher you go,
-	# with some noise so the bands are not perfect stripes.
-	var lat_k := Tuning.num("climate", "latitude_cooling", 0.95)
+	# Climate: Hestia is warm (poles cool but ice-free), colder up high.
+	var lat_k := Tuning.num("climate", "latitude_cooling", 0.75)
 	var alt_k := Tuning.num("climate", "altitude_cooling", 0.6)
-	var noise_k := Tuning.num("climate", "temperature_noise", 0.15)
+	var noise_k := Tuning.num("climate", "temperature_noise", 0.12)
+	var warm := Tuning.num("climate", "warmth", 0.1)
 	_face_temp = PackedFloat32Array(); _face_temp.resize(nf)
-	for fi in nf:
-		if (fi & 4095) == 0 and Time.get_ticks_msec() - _last_yield > 40:
-			await _pause(fi, nf)
-		var alt := clampf((raw[fi] - sea_thr) / maxf(raw_max - sea_thr, 0.0001), 0.0, 1.0)
-		_face_temp[fi] = 1.0 - lat_k * pow(lat[fi], 1.3) - alt_k * alt + noise_k * tn[fi]
 	var cold := PackedFloat32Array(); cold.resize(nf)
 	for fi in nf:
-		if (fi & 4095) == 0 and Time.get_ticks_msec() - _last_yield > 40:
-			await _pause(fi, nf)
+		var alt := clampf((raw[fi] - sea_thr) / maxf(raw_max - sea_thr, 0.0001), 0.0, 1.0)
+		_face_temp[fi] = warm + 1.0 - lat_k * pow(lat[fi], 1.3) - alt_k * alt + noise_k * tn[fi]
 		cold[fi] = -_face_temp[fi]
 
-	# 3. Frozen poles: the coldest land.
-	await _assign_top(cold, free, area, land_area * Tuning.num("surface", "pole_share_of_land", 0.05), Biome.ICE)
+	# 3. The desert: the dry middle of the desert continent.
+	var desert_area := land_area * Tuning.num("surface", "desert_share_of_land", 0.04)
+	if has_desert and desert_area > 0.0:
+		var dscore := PackedFloat32Array(); dscore.resize(nf)
+		var dmask := PackedByteArray(); dmask.resize(nf)
+		for fi in nf:
+			if free[fi] == 1 and dome_f[fi] > 0.5:
+				dmask[fi] = 1
+				var cen := _verts[_faces[fi * 3]]
+				dscore[fi] = -cen.angle_to(_desert_centre) * (1.0 + 0.6 * dry_n.get_noise_3dv(cen))
+		await _assign_top(dscore, dmask, area, desert_area, Biome.DESERT)
+		for fi in nf:
+			if _face_biome[fi] == Biome.DESERT:
+				free[fi] = 0
 
-	# 4. Mountains: the highest remaining land. Top part is bare rock.
-	var mtn_area := land_area * Tuning.num("surface", "mountain_share_of_land", 0.3)
-	var mtn_thr := await _assign_top(raw, free, area, mtn_area, Biome.COLD_FOREST)
+	# 4. Cool ice-free poles: the coldest land. Coldest part = tundra, rest = temperate forest.
+	var pole_area := land_area * Tuning.num("surface", "pole_share_of_land", 0.07)
+	var pole_mask := PackedByteArray(); pole_mask.resize(nf)
+	var before := _face_biome.duplicate()
+	await _assign_top(cold, free, area, pole_area, Biome.FOREST)
+	for fi in nf:
+		pole_mask[fi] = 1 if (_face_biome[fi] == Biome.FOREST and before[fi] != Biome.FOREST) else 0
+	await _assign_top(cold, pole_mask, area, pole_area * Tuning.num("surface", "tundra_share_of_poles", 0.4), Biome.ICE)
+
+	# 5. Mountains: along the range lines (not lone lumps). Pieces of range too
+	#    small to count as a range are dropped and the area goes to the next
+	#    best range faces, which grows the real ranges instead.
+	var mtn_area := land_area * Tuning.num("surface", "mountain_share_of_land", 0.15)
+	var mscore := PackedFloat32Array(); mscore.resize(nf)
+	for fi in nf:
+		mscore[fi] = rng_f[fi] + 0.15 * clampf((raw[fi] - sea_thr) / maxf(raw_max - sea_thr, 0.0001), 0.0, 1.0)
+	var min_piece := Tuning.num("terrain", "min_range_piece_of_mountains", 0.01)
+	var have := 0.0
+	var mfree := free.duplicate()   # dropped pieces are never picked again
+	for _round in 4:
+		await _assign_top(mscore, mfree, area, mtn_area - have, Biome.COLD_FOREST)
+		var dropped := _drop_small_pieces(Biome.COLD_FOREST, area, mtn_area * min_piece)
+		for fi in dropped:
+			_face_biome[fi] = 255
+		have = 0.0
+		for fi in nf:
+			if _face_biome[fi] == Biome.COLD_FOREST:
+				have += area[fi]
+		if have >= mtn_area * 0.97:
+			break
+	for fi in nf:
+		if _face_biome[fi] == Biome.COLD_FOREST:
+			free[fi] = 0
+	# Height threshold of mountain ground (used for heights below).
+	var mtn_thr := INF
+	for fi in nf:
+		if _face_biome[fi] == Biome.COLD_FOREST:
+			mtn_thr = minf(mtn_thr, raw[fi])
+	var land_raw := PackedFloat32Array()
+	for fi in nf:
+		if _face_biome[fi] == Biome.COLD_FOREST:
+			land_raw.append(raw[fi])
+	land_raw.sort()
+	if land_raw.size() > 0:
+		mtn_thr = land_raw[int(land_raw.size() * 0.15)]
 	var mtn_mask := PackedByteArray(); mtn_mask.resize(nf)
 	for fi in nf:
-		if (fi & 4095) == 0 and Time.get_ticks_msec() - _last_yield > 40:
-			await _pause(fi, nf)
 		mtn_mask[fi] = 1 if _face_biome[fi] == Biome.COLD_FOREST else 0
 	var rock_thr := await _assign_top(raw, mtn_mask, area, mtn_area * Tuning.num("surface", "mountain_rock_share", 0.25), Biome.ROCK)
 
-	# 5. Hot band: the warmest remaining land. Wet part = jungle, dry part = desert.
-	var jungle_area := land_area * Tuning.num("surface", "jungle_share_of_land", 0.12)
-	var desert_area := land_area * Tuning.num("surface", "desert_share_of_land", 0.07)
-	var hot_mask := PackedByteArray(); hot_mask.resize(nf)
-	var before := _face_biome.duplicate()
-	await _assign_top(_face_temp, free, area, jungle_area + desert_area, Biome.DESERT)
+	# 6. High plateaus with fungi forests: blobs of fairly high land.
+	var fungi_area := land_area * Tuning.num("surface", "fungi_share_of_land", 0.08)
+	var pscore := PackedFloat32Array(); pscore.resize(nf)
 	for fi in nf:
-		if (fi & 4095) == 0 and Time.get_ticks_msec() - _last_yield > 40:
-			await _pause(fi, nf)
-		hot_mask[fi] = 1 if (_face_biome[fi] == Biome.DESERT and before[fi] != Biome.DESERT) else 0
-	await _assign_top(wet, hot_mask, area, jungle_area, Biome.JUNGLE)
+		pscore[fi] = plat[fi] + 0.6 * clampf((raw[fi] - sea_thr) / maxf(mtn_thr - sea_thr, 0.0001), 0.0, 1.0)
+	await _assign_top(pscore, free, area, fungi_area, Biome.FUNGI)
 
-	# 6. Temperate band: the wettest is forest, the rest is grass with bushes.
-	await _assign_top(wet, free, area, land_area * Tuning.num("surface", "forest_share_of_land", 0.23), Biome.FOREST)
+	# 7. Cactus forest islands: whole small and mid islands that have no
+	#    mountains, poles or plateaus on them (hot and dry, see the heat ladder).
+	_label_islands()
+	var isl_area := {}
+	var isl_free := {}
+	var isl_temp := {}
 	for fi in nf:
-		if (fi & 4095) == 0 and Time.get_ticks_msec() - _last_yield > 40:
-			await _pause(fi, nf)
+		var id := _face_island[fi]
+		if id < 0:
+			continue
+		isl_area[id] = isl_area.get(id, 0.0) + area[fi]
+		isl_temp[id] = isl_temp.get(id, 0.0) + _face_temp[fi] * area[fi]
 		if free[fi] == 1:
-			_face_biome[fi] = Biome.GRASS
+			isl_free[id] = isl_free.get(id, 0.0) + area[fi]
+	var cactus_target := land_area * Tuning.num("surface", "cactus_share_of_land", 0.08)
+	var ids := isl_area.keys()
+	var irng := RandomNumberGenerator.new()
+	irng.seed = p_seed + 31
+	for k in range(ids.size() - 1, 0, -1):   # shuffle (same seed = same picks)
+		var j := irng.randi_range(0, k)
+		var t = ids[k]; ids[k] = ids[j]; ids[j] = t
+	var cactus_ids := {}
+	var got := 0.0
+	# First only islands that are fully free and small; then, if that is not
+	# enough, bigger and partly claimed ones (only their free part turns cactus).
+	for pass_i in 3:
+		var need_free: float = [0.85, 0.6, 0.4][pass_i]
+		var max_size: float = [0.03, 0.06, 0.1][pass_i]
+		for id in ids:
+			if got >= cactus_target:
+				break
+			if cactus_ids.has(id) or isl_temp[id] / isl_area[id] <= 0.5:
+				continue
+			var fa: float = isl_free.get(id, 0.0)
+			if fa > need_free * isl_area[id] and isl_area[id] < land_area * max_size and got + fa < cactus_target * 1.15:
+				cactus_ids[id] = true
+				got += fa
+	for fi in nf:
+		if free[fi] == 1 and cactus_ids.has(_face_island[fi]):
+			_face_biome[fi] = Biome.CACTUS
 			free[fi] = 0
 
-	# Measure the real shares (shown in the HUD, checked by the test).
+	# 8. Coasts and grassy flats: the land closest to the sea.
+	var vwater := PackedByteArray(); vwater.resize(nv)
+	for fi in nf:
+		if _face_biome[fi] == Biome.OCEAN or _face_biome[fi] == Biome.FRESH_WATER:
+			for k in 3:
+				vwater[_faces[fi * 3 + k]] = 1
+	var sea_ring := await _rings_from(vwater, 30)
+	var cscore := PackedFloat32Array(); cscore.resize(nf)
+	for fi in nf:
+		var rr := mini(sea_ring[_faces[fi * 3]], mini(sea_ring[_faces[fi * 3 + 1]], sea_ring[_faces[fi * 3 + 2]]))
+		cscore[fi] = -float(rr) + 1.5 * tn[fi] - 2.0 * clampf((raw[fi] - sea_thr) / maxf(mtn_thr - sea_thr, 0.0001), 0.0, 1.0)
+	await _assign_top(cscore, free, area, land_area * Tuning.num("surface", "coast_share_of_land", 0.15), Biome.GRASS)
+
+	# 9. Everything left is dense tropical rainforest.
+	for fi in nf:
+		if free[fi] == 1:
+			_face_biome[fi] = Biome.JUNGLE
+			free[fi] = 0
+
+	# 10. Heat ladder: neighbours may differ by at most `max_heat_step`.
+	await _apply_heat_ladder()
+
 	climate_share = PackedFloat32Array(); climate_share.resize(BIOME_NAMES.size())
 	for fi in nf:
-		if (fi & 4095) == 0 and Time.get_ticks_msec() - _last_yield > 40:
-			await _pause(fi, nf)
 		climate_share[_face_biome[fi]] += area[fi] / total_area
 
-	# Heights in metres per vertex. Sea level = 0.
-	var low_h := Tuning.num("terrain", "lowland_height_m", 14.0)
+	# --- heights in metres per vertex. Sea level = 0. -------------------------
+	var low_h := Tuning.num("terrain", "lowland_height_m", 12.0)
 	var mtn_h := Tuning.num("terrain", "mountain_height_m", 120.0)
-	var depth_m := Tuning.num("terrain", "ocean_depth_m", 55.0)
-	# Bare rock peaks shoot up well above the forested slopes (tree line).
+	var depth_m := Tuning.num("terrain", "ocean_depth_m", 25.0)
 	var peak_h := Tuning.num("terrain", "peak_extra_height_m", 90.0)
+	var plateau_h := Tuning.num("terrain", "plateau_height_m", 26.0)
+	var desert_h := Tuning.num("desert", "height_m", 3.0)
+	var dune_h := Tuning.num("desert", "dune_height_m", 0.6)
+	var shelf_k := Tuning.num("terrain", "shelf_shape", 1.8)
 	_vert_elev = PackedFloat32Array(); _vert_elev.resize(nv)
 	for i in nv:
 		if (i & 4095) == 0 and Time.get_ticks_msec() - _last_yield > 40:
 			await _pause(i, nv)
 		var r := vraw[i]
+		# Share of this vertex's faces per kind, so edges blend smoothly.
+		var n := 0.0
+		var fm := 0.0
+		var fr := 0.0
+		var fd := 0.0
+		var fp := 0.0
+		for j in range(_v_face_start[i], _v_face_start[i + 1]):
+			var b := int(_face_biome[_v_faces[j]])
+			n += 1.0
+			if b == Biome.COLD_FOREST or b == Biome.ROCK: fm += 1.0
+			if b == Biome.ROCK: fr += 1.0
+			elif b == Biome.DESERT: fd += 1.0
+			elif b == Biome.FUNGI: fp += 1.0
+		fm /= n; fr /= n; fd /= n; fp /= n
 		var e: float
 		if r < sea_thr:
-			e = -depth_m * pow((sea_thr - r) / maxf(sea_thr - raw_min, 0.0001), 0.7)
-		elif r < mtn_thr:
-			e = low_h * (r - sea_thr) / maxf(mtn_thr - sea_thr, 0.0001)
+			# Shallow seas: most of the sea floor is a sunlit shelf.
+			e = -depth_m * pow((sea_thr - r) / maxf(sea_thr - raw_min, 0.0001), shelf_k)
 		else:
-			e = low_h + mtn_h * pow(clampf((r - mtn_thr) / maxf(raw_max - mtn_thr, 0.0001), 0.0, 1.0), 0.8)
-			if r > rock_thr:
-				e += peak_h * pow(clampf((r - rock_thr) / maxf(raw_max - rock_thr, 0.0001), 0.0, 1.0), 0.9)
+			e = low_h * clampf((r - sea_thr) / maxf(mtn_thr - sea_thr, 0.0001), 0.0, 1.0)
+			var em := low_h + mtn_h * pow(clampf((r - mtn_thr) / maxf(raw_max - mtn_thr, 0.0001), 0.0, 1.0), 0.8)
+			if fr > 0.0 and r > rock_thr:
+				em += peak_h * fr * pow(clampf((r - rock_thr) / maxf(raw_max - rock_thr, 0.0001), 0.0, 1.0), 0.9)
+			e = lerpf(e, em, fm)
+			# Flat-topped plateaus with steep edges.
+			e = lerpf(e, low_h + plateau_h + 1.5 * detail.get_noise_3dv(_verts[i]), smoothstep(0.0, 0.7, fp))
+			# Big flat desert with low dunes.
+			e = lerpf(e, desert_h + dune_h * dune.get_noise_3dv(_verts[i]), smoothstep(0.0, 0.8, fd))
 		_vert_elev[i] = e
 	_fresh_thr = fresh_thr
 	_fresh_score = fresh_score
-	# Water per face: oceans/lakes and the drowned edges of coast faces sit at 0 m.
+	# Water per face: seas/lakes and the drowned edges of coast faces sit at 0 m.
 	_face_wlevel = PackedFloat32Array(); _face_wlevel.resize(nf); _face_wlevel.fill(NO_WATER)
 	_face_wkind = PackedByteArray(); _face_wkind.resize(nf)
 	for fi in nf:
-		if (fi & 4095) == 0 and Time.get_ticks_msec() - _last_yield > 40:
-			await _pause(fi, nf)
 		var ia := _faces[fi * 3]
 		var ib := _faces[fi * 3 + 1]
 		var ic := _faces[fi * 3 + 2]
@@ -501,6 +684,117 @@ func _classify_and_shape(p_seed: int) -> void:
 			elif _face_biome[fi] == Biome.FRESH_WATER:
 				fresh = true
 			_face_wkind[fi] = 2 if fresh else 1
+
+
+## Vertex distance (in edges, capped at max_rings) to the nearest marked vertex.
+func _rings_from(mark: PackedByteArray, max_rings: int) -> PackedByteArray:
+	var nv := _verts.size()
+	var out := PackedByteArray(); out.resize(nv); out.fill(255)
+	var front := PackedInt32Array()
+	for v in nv:
+		if mark[v] == 1:
+			out[v] = 0
+			front.append(v)
+	for ring in range(1, max_rings + 1):
+		if Time.get_ticks_msec() - _last_yield > 40:
+			await _pause(ring, max_rings)
+		var nxt := PackedInt32Array()
+		for v in front:
+			for j in range(_v_face_start[v] * 2, _v_face_start[v + 1] * 2):
+				var nb := _v_adj[j]
+				if out[nb] == 255:
+					out[nb] = ring
+					nxt.append(nb)
+		front = nxt
+	return out
+
+
+## Finds connected pieces of `biome` smaller than `min_area` and returns their faces.
+func _drop_small_pieces(biome: int, area: PackedFloat32Array, min_area: float) -> PackedInt32Array:
+	var nf := _faces.size() / 3
+	var seen := PackedByteArray(); seen.resize(nf)
+	var out := PackedInt32Array()
+	var stack := PackedInt32Array()
+	for f0 in nf:
+		if seen[f0] == 1 or _face_biome[f0] != biome:
+			continue
+		var piece := PackedInt32Array()
+		var a := 0.0
+		seen[f0] = 1
+		stack.append(f0)
+		while not stack.is_empty():
+			var f := stack[stack.size() - 1]
+			stack.resize(stack.size() - 1)
+			piece.append(f)
+			a += area[f]
+			for k in 3:
+				var v := _faces[f * 3 + k]
+				for j in range(_v_face_start[v], _v_face_start[v + 1]):
+					var g := _v_faces[j]
+					if seen[g] == 0 and _face_biome[g] == biome:
+						seen[g] = 1
+						stack.append(g)
+		if a < min_area:
+			out.append_array(piece)
+	return out
+
+
+## Connected land faces (sharing a vertex) get the same island id; water = -1.
+func _label_islands() -> void:
+	var nf := _faces.size() / 3
+	_face_island = PackedInt32Array(); _face_island.resize(nf); _face_island.fill(-1)
+	var next_id := 0
+	var stack := PackedInt32Array()
+	for f0 in nf:
+		var b0 := _face_biome[f0]
+		if _face_island[f0] != -1 or b0 == Biome.OCEAN or b0 == Biome.FRESH_WATER:
+			continue
+		_face_island[f0] = next_id
+		stack.append(f0)
+		while not stack.is_empty():
+			var f := stack[stack.size() - 1]
+			stack.resize(stack.size() - 1)
+			for k in 3:
+				var v := _faces[f * 3 + k]
+				for j in range(_v_face_start[v], _v_face_start[v + 1]):
+					var g := _v_faces[j]
+					var bg := _face_biome[g]
+					if _face_island[g] == -1 and bg != Biome.OCEAN and bg != Biome.FRESH_WATER:
+						_face_island[g] = next_id
+						stack.append(g)
+		next_id += 1
+	island_count = next_id
+
+
+## Biomes that touch may differ by at most max_heat_step on the heat ladder
+## (e.g. desert never right next to mountains). Offending hot faces step down
+## to an in-between biome.
+func _apply_heat_ladder() -> void:
+	var step := Tuning.integer("climate", "max_heat_step", 2)
+	var nv := _verts.size()
+	heat_fixes = 0
+	for _pass in 4:
+		var changed := 0
+		for v in nv:
+			if (v & 4095) == 0 and Time.get_ticks_msec() - _last_yield > 40:
+				await _pause(v, nv)
+			var lo := 99
+			for j in range(_v_face_start[v], _v_face_start[v + 1]):
+				var h: int = BIOME_HEAT[_face_biome[_v_faces[j]]]
+				if h >= 0:
+					lo = mini(lo, h)
+			if lo == 99:
+				continue
+			for j in range(_v_face_start[v], _v_face_start[v + 1]):
+				var f := _v_faces[j]
+				var b := int(_face_biome[f])
+				var h: int = BIOME_HEAT[b]
+				if h > lo + step:
+					_face_biome[f] = STEP_DOWN[b]
+					changed += 1
+		heat_fixes += changed
+		if changed == 0:
+			break
 
 
 ## Gives `biome` to the eligible faces with the highest score until their
@@ -600,7 +894,10 @@ func _build_gravity() -> void:
 	area.gravity_point_unit_distance = radius
 	area.gravity = surface_gravity
 	area.collision_layer = 0
-	area.collision_mask = 0xFFFFFFFF  # pull on everything
+	# Pull on everything that moves. Not the terrain layer: the ground and the
+	# ~100k solid trees/rocks never move, and tracking them all as overlaps
+	# overflows Jolt's pair cache (then nothing falls at all).
+	area.collision_mask = 0xFFFFFFFF & ~TERRAIN_LAYER
 	var cs := CollisionShape3D.new()
 	var sphere := SphereShape3D.new()
 	sphere.radius = radius * 4.0
@@ -664,7 +961,7 @@ func _carve_rivers(p_seed: int) -> void:
 		if _vert_elev[src] < min_src or is_river[src] == 1:
 			continue
 		var b0 := int(_face_biome[_v_faces[_v_face_start[src]]])
-		if b0 == Biome.ROCK or b0 == Biome.ICE or b0 == Biome.DESERT:
+		if b0 == Biome.ROCK or b0 == Biome.DESERT or b0 == Biome.CACTUS:
 			continue
 		if _carve_one_river(src, depth, is_river, wlev, 6):
 			made += 1
@@ -744,13 +1041,15 @@ func _face_color(fi: int, a: Vector3, b: Vector3, c: Vector3, snow_h: float) -> 
 	col = col.darkened(clampf(steep * 0.6, 0.0, 0.35))
 	var h := ((a + b + c) / 3.0).length() - radius
 	if fb == Biome.ROCK and h > snow_h:
-		col = GROUND_COLORS[Biome.ICE]
-	if fb == Biome.GRASS or fb == Biome.FOREST:
+		col = SNOW_COLOR
+	elif fb == Biome.GRASS and h < 1.6:
+		col = SAND_COLOR.darkened(clampf(steep * 0.6, 0.0, 0.35))   # beaches
+	elif fb == Biome.GRASS or fb == Biome.FOREST:
 		var t := _face_temp[fi]
 		if t < 0.45:
 			col = col.lerp(Color(0.42, 0.52, 0.40), clampf((0.45 - t) * 1.6, 0.0, 0.6))
-		elif t > 0.75:
-			col = col.lerp(Color(0.70, 0.68, 0.30), clampf((t - 0.75) * 1.6, 0.0, 0.5))
+		elif t > 0.85:
+			col = col.lerp(Color(0.62, 0.62, 0.30), clampf((t - 0.85) * 1.6, 0.0, 0.4))
 	var shade := 0.95 + 0.1 * fposmod(sin(fi * 12.9898) * 43758.5453, 1.0)
 	col = col * shade
 	col.a = 1.0
@@ -837,17 +1136,27 @@ func _rules() -> Dictionary:
 		Biome.FOREST: [["tree", Tuning.num("props", "forest_trees", 0.9), true],
 				["bush", Tuning.num("props", "forest_bushes", 0.3), true],
 				["rock", Tuning.num("props", "forest_rocks", 0.02), false]],
-		Biome.COLD_FOREST: [["pine", Tuning.num("props", "cold_forest_pines", 0.8), true],
-				["rock", Tuning.num("props", "cold_forest_rocks", 0.04), false]],
+		Biome.COLD_FOREST: [["pine", Tuning.num("props", "mountain_pines", 0.8), true],
+				["rock", Tuning.num("props", "mountain_rocks", 0.04), false]],
 		Biome.ROCK: [["rock", Tuning.num("props", "rock_rocks", 0.3), false]],
-		Biome.GRASS: [["bush", Tuning.num("props", "grass_bushes", 0.22), true],
-				["tree", Tuning.num("props", "grass_trees", 0.03), true],
-				["rock", Tuning.num("props", "grass_rocks", 0.02), false]],
-		Biome.DESERT: [["cactus", Tuning.num("props", "desert_cacti", 0.04), true],
-				["rock", Tuning.num("props", "desert_rocks", 0.05), false]],
-		Biome.JUNGLE: [["jungle", Tuning.num("props", "jungle_trees", 1.1), true],
-				["tree", Tuning.num("props", "jungle_small_trees", 0.3), true],
-				["bush", Tuning.num("props", "jungle_bushes", 0.6), true]],
+		Biome.GRASS: [["bush", Tuning.num("props", "coast_bushes", 0.25), true],
+				["jungle", Tuning.num("props", "coast_palms", 0.02), true],
+				["rock", Tuning.num("props", "coast_rocks", 0.02), false]],
+		Biome.ICE: [["bush", Tuning.num("props", "tundra_bushes", 0.12), true],
+				["rock", Tuning.num("props", "tundra_rocks", 0.05), false]],
+		Biome.DESERT: [["cactus", Tuning.num("props", "desert_cacti", 0.03), true],
+				["rock", Tuning.num("props", "desert_rocks", 0.04), false]],
+		Biome.JUNGLE: [["jungle", Tuning.num("props", "rainforest_trees", 0.9), true],
+				["tree", Tuning.num("props", "rainforest_small_trees", 0.3), true],
+				["bush", Tuning.num("props", "rainforest_bushes", 0.5), true]],
+		Biome.CACTUS: [["cactus", Tuning.num("props", "cactus_forest_cacti", 1.0), true],
+				["bush", Tuning.num("props", "cactus_forest_bushes", 0.3), true],
+				["rock", Tuning.num("props", "cactus_forest_rocks", 0.03), false]],
+		Biome.FUNGI: [["fungus", Tuning.num("props", "fungi_giants", 0.45), true],
+				["bush", Tuning.num("props", "fungi_bushes", 0.1), true]],
+		# Shallow seas: corals in the sunny shallows, kelp a bit deeper.
+		Biome.OCEAN: [["coral", Tuning.num("props", "corals", 0.12), false],
+				["kelp", Tuning.num("props", "kelp", 0.1), false]],
 	}
 	return _rules_cache
 
@@ -860,25 +1169,36 @@ func _clear_props_data() -> void:
 
 ## Adds props to one face following its biome's rules (`mult` scales density).
 func _scatter_on_face(fi: int, rng: RandomNumberGenerator, mult: float) -> void:
-	if _face_wlevel[fi] != NO_WATER:
-		return
 	var b := int(_face_biome[fi])
+	var under_water := _face_wlevel[fi] != NO_WATER
+	if under_water and b != Biome.OCEAN:
+		return
 	var rules := _rules()
 	if not rules.has(b):
 		return
 	var pa := _vpos(_faces[fi * 3])
 	var pb := _vpos(_faces[fi * 3 + 1])
 	var pc := _vpos(_faces[fi * 3 + 2])
+	var depth := 0.0
+	if under_water:
+		depth = _face_wlevel[fi] - (((pa + pb + pc) / 3.0).length() - radius)
 	var cross := (pb - pa).cross(pc - pa)
 	var area_m2 := cross.length() * 0.5
 	var flatness := absf(cross.normalized().dot(((pa + pb + pc) / 3.0).normalized()))
-	var boreal_temp := Tuning.num("climate", "pine_forest_below_temperature", 0.25)
+	var boreal_temp := Tuning.num("climate", "pine_forest_below_temperature", 0.3)
+	var dark := Tuning.num("props", "foliage_darkness", 0.78)
+	var isl := _island_look(fi)
 	for rule in rules[b]:
 		if rule[2] and flatness < 0.8:
 			continue
 		var pname: String = rule[0]
+		if pname == "coral" and (depth < 0.8 or depth > 7.0):
+			continue
+		if pname == "kelp" and (depth < 3.0 or depth > 22.0):
+			continue
 		if b == Biome.FOREST and pname == "tree" and _face_temp[fi] < boreal_temp:
 			pname = "pine"
+		var t := PROP_TYPES.find(pname)
 		var expected: float = area_m2 * rule[1] * mult / 100.0
 		var n := int(expected)
 		if rng.randf() < expected - n:
@@ -889,11 +1209,45 @@ func _scatter_on_face(fi: int, rng: RandomNumberGenerator, mult: float) -> void:
 			if u + v > 1.0:
 				u = 1.0 - u
 				v = 1.0 - v
-			_prop_type.append(PROP_TYPES.find(pname))
+			var sc := rng.randf_range(0.7, 1.3)
+			var col := Color(rng.randf_range(0.85, 1.1), rng.randf_range(0.88, 1.08), rng.randf_range(0.85, 1.05))
+			if pname == "kelp":
+				sc = clampf(depth * rng.randf_range(0.55, 0.9) / 4.0, 0.4, 3.0)  # stays under the surface
+			elif pname == "coral":
+				col = CORAL_COLORS[rng.randi() % CORAL_COLORS.size()] * rng.randf_range(0.85, 1.1)
+			elif pname == "fungus":
+				col = FUNGUS_COLORS[(isl[3] + rng.randi() % 2) % FUNGUS_COLORS.size()] * rng.randf_range(0.85, 1.1)
+				sc = rng.randf_range(0.45, 1.35)
+			if PLANTS.has(t) and pname != "fungus":
+				col = Color(col.r * isl[0] * dark, col.g * isl[1] * dark, col.b * isl[2] * dark)
+			if t <= 2 or pname == "cactus":
+				sc *= isl[4]
+			_prop_type.append(t)
 			_prop_face.append(fi)
 			_prop_data.append_array(PackedFloat32Array([u, v, rng.randf() * TAU,
-					rng.randf_range(-0.06, 0.06), rng.randf_range(0.7, 1.3),
-					rng.randf_range(0.85, 1.1), rng.randf_range(0.88, 1.08), rng.randf_range(0.85, 1.05)]))
+					rng.randf_range(-0.06, 0.06) * isl[5], sc, col.r, col.g, col.b]))
+
+
+const CORAL_COLORS := [Color(0.95, 0.45, 0.55), Color(1.0, 0.62, 0.30), Color(0.70, 0.45, 0.85),
+		Color(0.95, 0.85, 0.40), Color(0.40, 0.80, 0.75)]
+const FUNGUS_COLORS := [Color(0.85, 0.45, 0.30), Color(0.55, 0.40, 0.75), Color(0.35, 0.70, 0.65),
+		Color(0.90, 0.75, 0.45)]
+
+
+## Every island gets its own look (Hestia: each island its own strange trees):
+## [r, g, b tint, fungus colour index, plant size, lean]. Same island = same look.
+func _island_look(fi: int) -> Array:
+	if _face_island.size() != _face_biome.size():
+		_label_islands()
+	var id := _face_island[fi]
+	if id < 0:
+		return [1.0, 1.0, 1.0, 0, 1.0, 1.0]
+	var h := hash(id * 7919 + seed_used)
+	var k := Tuning.num("props", "island_variety", 1.0)
+	var f := func(shift: int) -> float: return float((h >> shift) & 255) / 255.0
+	return [1.0 + k * (f.call(0) - 0.5) * 0.35, 1.0 + k * (f.call(8) - 0.5) * 0.2,
+			1.0 + k * (f.call(16) - 0.5) * 0.45, (h >> 24) & 3,
+			1.0 + k * (f.call(4) - 0.5) * 0.5, 1.0 + k * f.call(12) * 2.5]
 
 
 func _prop_position(i: int) -> Vector3:
@@ -961,7 +1315,7 @@ func _rebuild_prop_chunk(ch: int, idx: PackedInt32Array) -> void:
 		var variants := [[pname, 0.0, 0.0]]
 		if _meshes.has(pname + "_far"):
 			variants = [[pname, 0.0, swap], [pname + "_far", swap, 0.0]]
-		elif pname == "bush" or pname == "rock":
+		elif ["bush", "rock", "coral", "kelp"].has(pname):
 			variants = [[pname, 0.0, small_dist]]
 		for vi in variants:
 			var mm := MultiMesh.new()
@@ -1053,7 +1407,7 @@ func _collider_for(t: int) -> Dictionary:
 	var pname: String = PROP_TYPES[t]
 	var info := {}
 	var mesh: Mesh = _meshes.get(pname)
-	if mesh and pname != "bush":
+	if mesh and not ["bush", "coral", "kelp"].has(pname):
 		var verts := PackedVector3Array()
 		for si in mesh.get_surface_count():
 			verts.append_array(mesh.surface_get_arrays(si)[Mesh.ARRAY_VERTEX])
@@ -1090,12 +1444,13 @@ func save_world(path := WORLD_PATH) -> Error:
 	if f == null:
 		return FileAccess.get_open_error()
 	f.store_var({
-		"version": 1, "seed": seed_used, "radius": radius, "subdiv": _subdiv,
+		"version": WORLD_VERSION, "seed": seed_used, "radius": radius, "subdiv": _subdiv,
 		"gravity": surface_gravity,
 		"elev": _vert_elev, "biome": _face_biome, "temp": _face_temp,
 		"wlevel": _face_wlevel, "wkind": _face_wkind,
 		"ptype": _prop_type, "pface": _prop_face, "pdata": _prop_data,
 		"climate_share": climate_share, "river_share": river_share,
+		"desert_centre": _desert_centre,
 	})
 	f.close()
 	dirty = false
@@ -1112,8 +1467,9 @@ func load_world(path := WORLD_PATH) -> bool:
 		return false
 	var d = f.get_var()
 	f.close()
-	if not (d is Dictionary) or d.get("version", 0) != 1:
-		push_warning("World file %s is not readable, generating instead." % path)
+	if not (d is Dictionary) or d.get("version", 0) != WORLD_VERSION:
+		push_warning("World file %s is from an older planet generator, generating instead." % path)
+		old_world_file = true
 		return false
 	var t0 := Time.get_ticks_msec()
 	building = true
@@ -1137,6 +1493,8 @@ func load_world(path := WORLD_PATH) -> bool:
 	_prop_data = d.pdata
 	climate_share = d.get("climate_share", PackedFloat32Array())
 	river_share = d.get("river_share", 0.0)
+	_desert_centre = d.get("desert_centre", Vector3.ZERO)
+	_face_island = PackedInt32Array()
 	if _vert_elev.size() != _verts.size() or _face_biome.size() != _faces.size() / 3:
 		push_warning("World file %s does not match its own size, generating instead." % path)
 		building = false
@@ -1372,6 +1730,13 @@ func mean_height(biomes: Array) -> float:
 				sum += _vert_elev[_faces[fi * 3 + k]]
 			n += 3
 	return sum / maxf(n, 1)
+
+
+## True inside the desert continent's dry middle (agents shouldn't start there).
+func is_in_desert(pos: Vector3) -> bool:
+	if _desert_centre == Vector3.ZERO or Tuning.num("surface", "desert_share_of_land", 0.04) <= 0.0:
+		return false
+	return pos.normalized().angle_to(_desert_centre) < deg_to_rad(Tuning.num("desert", "continent_radius_deg", 21.0))
 
 
 ## The ground point right under a direction (found with a ray, so it matches

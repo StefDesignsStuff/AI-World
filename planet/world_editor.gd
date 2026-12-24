@@ -13,7 +13,8 @@ extends Node3D
 
 const TOOLS := ["Raise", "Lower", "Flatten", "Smooth", "Paint biome", "Plant", "Remove props", "River"]
 const PAINTABLE := [Planet.Biome.GRASS, Planet.Biome.FOREST, Planet.Biome.COLD_FOREST,
-		Planet.Biome.JUNGLE, Planet.Biome.DESERT, Planet.Biome.ROCK, Planet.Biome.ICE]
+		Planet.Biome.JUNGLE, Planet.Biome.DESERT, Planet.Biome.ROCK, Planet.Biome.ICE,
+		Planet.Biome.CACTUS, Planet.Biome.FUNGI]
 
 var active := false
 var tool := 0
