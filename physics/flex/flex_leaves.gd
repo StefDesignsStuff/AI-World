@@ -17,7 +17,8 @@ const LEAF_SIZE := Vector2(0.12, 0.07)
 static func grow(on: FlexBody, count: int, rng_seed: int = 0) -> FlexLeaves:
 	var l := FlexLeaves.new()
 	l.fb = on
-	l._rng.seed = rng_seed if rng_seed != 0 else on.get_instance_id()
+	# Same branch in the same place grows the same leaves (and tests repeat).
+	l._rng.seed = rng_seed if rng_seed != 0 else hash(Vector3i((on.pos[0] * 100.0).round()))
 	var n := on.pos.size()
 	for k in count:
 		# From a third of the way out to the tip, where real leaves sit.
