@@ -37,6 +37,9 @@ func after(hours: float, pos: Vector3, under := 0.0, soaked := false) -> BodyCon
 
 
 func _run() -> void:
+	# Calm and dry: these checks set their own wind and rain.
+	Tuning.num("weather", "enabled", 0)   # makes sure the file is loaded
+	Tuning._cfg.set_value("weather", "enabled", 0)
 	main = load("res://main.tscn").instantiate()
 	root.add_child(main)
 	while main.body == null or main.planet.building:
