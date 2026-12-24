@@ -350,6 +350,56 @@ func collide_objects(candidates: Array, h: float, push_bodies: bool) -> void:
 			contact_timer[i] = memory
 
 
+## Segment vs stick: particles alone let a rope segment straddle a thin stick (the
+## gap between two particles is wider than the stick), so a rope pulled by a hand
+## slides right through it. This pushes whole segments out of long round things
+## (sticks, bones, logs), which is what lets a wrap build up turn by turn.
+func collide_segments(candidates: Array) -> void:
+	var memory: float = SandboxPhysics.t("flex", "contact_memory", 0.15)
+	var n := pos.size()
+	for o in candidates:
+		if not is_instance_valid(o) or o.shape_kind != SandboxObject.Shape.CYLINDER:
+			continue
+		var axis: Vector3 = o.long_axis_global()
+		var half: float = o.size.y * 0.5
+		var c: Vector3 = o.global_position
+		var a0 := c - axis * half
+		var a1 := c + axis * half
+		var reach: float = o.size.x * 0.5 + radius
+		var near := reach + segment_length
+		for i in n - 1:
+			var j := i + 1
+			var wi := inv_mass[i]
+			var wj := inv_mass[j]
+			if wi + wj <= 0.0:
+				continue
+			var p := pos[i]
+			var q := pos[j]
+			# Cheap reject: segment midpoint far from the stick's axis line.
+			var m := (p + q) * 0.5 - c
+			if (m - axis * m.dot(axis)).length() > near or absf(m.dot(axis)) > half + near:
+				continue
+			var cl := Geometry3D.get_closest_points_between_segments(p, q, a0, a1)
+			var d: Vector3 = cl[0] - cl[1]
+			var dist := d.length()
+			if dist >= reach or dist < 1e-7:
+				continue
+			var pq := q - p
+			var l2 := pq.length_squared()
+			var t := clampf((cl[0] - p).dot(pq) / l2, 0.0, 1.0) if l2 > 1e-12 else 0.0
+			if t < 0.02 or t > 0.98:
+				continue   # an end point touches: the particle test handles that
+			var nrm := d / dist
+			var depth := reach - dist
+			var lam := depth / (wi * (1.0 - t) * (1.0 - t) + wj * t * t)
+			pos[i] += nrm * (wi * (1.0 - t) * lam)
+			pos[j] += nrm * (wj * t * lam)
+			contact_body[i] = o
+			contact_body[j] = o
+			contact_timer[i] = memory
+			contact_timer[j] = memory
+
+
 ## Analytic shape test: returns [normal, depth] in world space, or [] if not touching.
 func _penetration(p: Vector3, o: SandboxObject) -> Array:
 	var xf := o.global_transform

@@ -82,6 +82,8 @@ var _prop_chunk_shift := 8   # face >> shift = prop chunk
 var _terrain_nodes := {}     # chunk -> [MeshInstance3D, StaticBody3D, MeshInstance3D water]
 var _prop_nodes := {}        # prop chunk -> Array[MultiMeshInstance3D]
 var _meshes := {}
+var _collider_info := {}     # prop type -> {"kind": "cyl"/"box", ...} measured from its mesh
+var _collider_shapes := {}   # "type:scale" -> Shape3D (shared between props)
 var _water_material: StandardMaterial3D
 var _terrain_holder: Node3D
 var _prop_holder: Node3D
@@ -180,6 +182,8 @@ func _build_visuals() -> void:
 	_chunk_shift = 2 * maxi(_subdiv - 2, 0)        # 320 terrain chunks
 	_prop_chunk_shift = 2 * maxi(_subdiv - 3, 0)   # 1280 prop chunks
 	_meshes = PlanetProps.build_all(seed_used)
+	_collider_info.clear()
+	_collider_shapes.clear()
 	_terrain_holder = Node3D.new()
 	_terrain_holder.name = "Terrain"
 	add_child(_terrain_holder)
@@ -983,7 +987,88 @@ func _rebuild_prop_chunk(ch: int, idx: PackedInt32Array) -> void:
 				mmi.visibility_range_end_margin = 30.0
 			_prop_holder.add_child(mmi)
 			nodes.append(mmi)
+	var body := _prop_collision(ch, idx, tree_scale)
+	if body:
+		nodes.append(body)
 	_prop_nodes[ch] = nodes
+
+
+# ---------------------------------------------------------------- prop collision
+
+## One static body per prop chunk: tree trunks and cacti are cylinders, rocks are
+## boxes, bushes have none (you push through them). Sizes are measured from the
+## meshes, so Blender models get matching collision automatically.
+## Terrain layer, so bodies, loose objects and ropes all bump into them.
+func _prop_collision(ch: int, idx: PackedInt32Array, tree_scale: float) -> StaticBody3D:
+	if Tuning.integer("props", "collision", 1) != 1:
+		return null
+	var body := StaticBody3D.new()
+	body.name = "PropCollision_%d" % ch
+	body.collision_layer = TERRAIN_LAYER
+	body.collision_mask = 0
+	var pm := PhysicsMaterial.new()
+	pm.friction = 0.8
+	body.physics_material_override = pm
+	var n := 0
+	for i in idx:
+		var t := int(_prop_type[i])
+		var info := _collider_for(t)
+		if info.is_empty():
+			continue
+		var xf := _prop_transform(i, tree_scale)
+		var b := xf.basis.orthonormalized()
+		var q := snappedf(xf.basis.get_scale().x, 0.05)
+		var key := "%d:%.2f" % [t, q]
+		var shape: Shape3D = _collider_shapes.get(key)
+		var centre: Vector3
+		if info["kind"] == "cyl":
+			if shape == null:
+				var cyl := CylinderShape3D.new()
+				cyl.radius = info["r"] * q
+				cyl.height = info["h"] * q
+				shape = cyl
+			centre = xf.origin + b.y * (info["h"] * q * 0.5)
+		else:
+			if shape == null:
+				var box := BoxShape3D.new()
+				box.size = info["size"] * q
+				shape = box
+			centre = xf.origin + b * (info["centre"] * q)
+		_collider_shapes[key] = shape
+		# One shape owner per prop (no extra nodes, so 50k props stay cheap).
+		var so := body.create_shape_owner(body)
+		body.shape_owner_add_shape(so, shape)
+		body.shape_owner_set_transform(so, Transform3D(b, centre))
+		n += 1
+	if n == 0:
+		body.free()
+		return null
+	_prop_holder.add_child(body)
+	return body
+
+
+func _collider_for(t: int) -> Dictionary:
+	if _collider_info.has(t):
+		return _collider_info[t]
+	var pname: String = PROP_TYPES[t]
+	var info := {}
+	var mesh: Mesh = _meshes.get(pname)
+	if mesh and pname != "bush":
+		var verts := PackedVector3Array()
+		for si in mesh.get_surface_count():
+			verts.append_array(mesh.surface_get_arrays(si)[Mesh.ARRAY_VERTEX])
+		var aabb := mesh.get_aabb()
+		if pname == "rock":
+			info = {"kind": "box", "size": aabb.size * 0.85, "centre": aabb.get_center()}
+		else:
+			# Trunk: widest point of the mesh in the bottom metre.
+			var r := 0.0
+			for v in verts:
+				if v.y < 1.0:
+					r = maxf(r, Vector2(v.x, v.z).length())
+			info = {"kind": "cyl", "r": clampf(r, 0.06, 0.6), "h": clampf(aabb.end.y, 1.0, 4.0)}
+	_collider_info[t] = info
+	return info
 
 
 func _measure_shares() -> void:

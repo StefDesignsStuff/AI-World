@@ -30,8 +30,10 @@ func _step_bonds(delta: float) -> void:
 
 
 ## God power: spawn items. Returns the new object or rope.
-func spawn(kind: String, at: Vector3, parent: Node = null) -> Node3D:
-	var n := ObjectFactory.make(kind, at)
+## `up` is "up" at that spot (on the planet: Planet.up_at(at)), so vines lie flat
+## and saplings grow straight up.
+func spawn(kind: String, at: Vector3, parent: Node = null, up: Vector3 = Vector3.UP) -> Node3D:
+	var n := ObjectFactory.make(kind, at, up)
 	if n == null:
 		return null
 	(parent if parent else self).add_child(n)

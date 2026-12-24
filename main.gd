@@ -1,10 +1,12 @@
 extends Node3D
 ## The planet. Loads the saved world (res://world/planet.world) or, if there is
-## none yet, generates one from the seed. Builds the camera and the HUD.
+## none yet, generates one from the seed. Then puts you in the test body (step 2).
 ##
-##   Tab .. edit mode (sculpt, paint biomes, plant, rivers - see world_editor.gd)
+##   Enter  go into the body / leave it for the overview camera
+##   Tab .. edit mode, overview only (sculpt, paint biomes, plant, rivers - see world_editor.gd)
 ##   Ctrl+S save the world (this is THE planet the agents will live on)
-##   R .... new random planet (not saved until you press Ctrl+S)
+##   R .... new random planet, overview only (not saved until you press Ctrl+S)
+##   N .... put the body on a new spot of land
 ##   B .... drop a test boulder where you look (checks gravity + ground)
 ##   H .... hide / show the HUD
 ##   F9 ... run the PC benchmark (physics objects + bigger planets)
@@ -21,6 +23,13 @@ var benchmark: Benchmark
 var editor: WorldEditor
 var _note := ""        # short message shown in the HUD (e.g. "Saved")
 var _note_until := 0
+var physics_world: PhysicsSandboxWorld
+var body: AgentBody
+var player: HumanPlayer
+var player_hud: PlayerHud
+var in_body := false
+var _spot_rng := RandomNumberGenerator.new()
+var _watch_timer := 0.0
 
 
 func _ready() -> void:
@@ -28,11 +37,25 @@ func _ready() -> void:
 	planet = Planet.new()
 	planet.name = "Planet"
 	add_child(planet)
+	physics_world = PhysicsSandboxWorld.new()
+	physics_world.name = "SandboxPhysics"
+	add_child(physics_world)
+	SandboxPhysics.gravity_provider = Planet.gravity_at
 	camera = OverviewCamera.new()
 	camera.name = "OverviewCamera"
 	camera.planet = planet
 	add_child(camera)
 	camera.make_current()
+	camera.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	player = HumanPlayer.new()
+	player.name = "HumanPlayer"
+	player.world = physics_world
+	add_child(player)
+	player_hud = PlayerHud.new()
+	player_hud.player = player
+	player_hud.visible = false
+	add_child(player_hud)
+	player.message.connect(player_hud.log_event)
 	_build_hud()
 	editor = WorldEditor.new()
 	editor.name = "WorldEditor"
@@ -64,6 +87,10 @@ func regenerate(p_seed: int) -> void:
 
 
 func _clear_boulders() -> void:
+	_clear_sandbox()
+	if body:
+		body.queue_free()
+		body = null
 	for b in boulders:
 		if is_instance_valid(b):
 			b.queue_free()
@@ -84,6 +111,114 @@ func _after_planet_built() -> void:
 	_boulder_physics.rough = true
 	_boulder_physics.bounce = 0.05
 	_update_hud()
+	_spawn_body(p_seed)
+
+
+# ---------------------------------------------------------------- the body (step 2)
+
+func _clear_sandbox() -> void:
+	for o in SandboxPhysics.objects.duplicate():
+		if is_instance_valid(o):
+			o.queue_free()
+	for fb in SandboxPhysics.flex_bodies.duplicate():
+		if is_instance_valid(fb):
+			fb.queue_free()
+	SandboxPhysics.reset_registries()
+
+
+func _spawn_body(p_seed: int) -> void:
+	_spot_rng.seed = p_seed
+	body = AgentBody.new()
+	body.name = "PlayerBody"
+	add_child(body)
+	body.event.connect(player_hud.log_event)
+	body.hurt.connect(func(part, p): player_hud.log_event("Ouch! %s hurts (%d%%)" % [part.replace("_", " "), int(p * 100.0)]))
+	player.attach_body(body)
+	move_body_to_new_spot()
+	if Tuning.integer("player", "start_in_body", 1) == 1:
+		enter_body()
+
+
+## Finds a flat, dry, not-too-high spot of land and puts the body there.
+func move_body_to_new_spot() -> void:
+	var best := Vector3.ZERO
+	var best_score := -INF
+	for attempt in 600:
+		var dir := Vector3(_spot_rng.randf_range(-1, 1), _spot_rng.randf_range(-0.6, 0.6), _spot_rng.randf_range(-1, 1)).normalized()
+		var p := planet.surface_point(dir, false)
+		var h := p.length() - Planet.radius
+		if h < 2.5 or h > 30.0:
+			continue
+		# Flat: the ground 3 m around is about as high.
+		var up := Planet.up_at(p)
+		var side := up.cross(Vector3.RIGHT if absf(up.x) < 0.9 else Vector3.FORWARD).normalized()
+		var fwd := side.cross(up)
+		var bump := 0.0
+		for off in [side, -side, fwd, -fwd]:
+			var q := planet.surface_point((p + off * 3.0).normalized(), false)
+			bump = maxf(bump, absf(q.length() - p.length()))
+		var score := -bump - absf(h - 8.0) * 0.05
+		if score > best_score:
+			best_score = score
+			best = p
+		if bump < 0.4 and attempt > 40:
+			break
+	if best == Vector3.ZERO:
+		best = planet.surface_point(Vector3(0.3, 0.5, 0.8), true)
+	var up2 := Planet.up_at(best)
+	body.place_at(best, up2.cross(Vector3.UP if absf(up2.y) < 0.9 else Vector3.RIGHT))
+	if Tuning.integer("player", "starter_items", 1) == 1:
+		_lay_out_starter_items()
+
+
+## A little pile of stuff in front of you: fire-plough board, sticks, dry grass,
+## flint, stones, a green stick, vines, berries and a sapling. Plain materials only.
+func _lay_out_starter_items() -> void:
+	var up := body.up_dir()
+	var fwd := body.heading
+	var side := fwd.cross(up).normalized()
+	var at := func(f: float, s: float, lift := 0.2) -> Vector3:
+		var p: Vector3 = body.global_position + fwd * f + side * s
+		return planet.surface_point(p.normalized(), false) + Planet.up_at(p) * lift
+	var flat := Basis(side, up, side.cross(up)).orthonormalized()
+	var lying := Basis(side, fwd, up).orthonormalized()
+	var items := [
+		["board", 1.4, -0.6, flat], ["stick", 1.3, 0.1, lying], ["stick", 1.3, 0.25, lying],
+		["grass_bundle", 1.6, -1.1, flat], ["grass_bundle", 1.8, -1.1, flat],
+		["flint", 1.5, 0.7, flat], ["stone", 1.7, 0.9, flat], ["stone", 1.4, 1.0, flat],
+		["green_stick", 2.0, 0.5, lying], ["resin", 1.9, 1.2, flat],
+		["berry", 1.2, -1.5, flat], ["berry", 1.25, -1.6, flat], ["berry", 1.15, -1.7, flat],
+	]
+	for it in items:
+		var n := physics_world.spawn(it[0], at.call(it[1], it[2]), null, up)
+		if n:
+			n.global_basis = it[3]
+	for k in 2:
+		physics_world.spawn("vine", at.call(2.3, -0.3 + k * 0.5, 0.1), null, up)
+	physics_world.spawn("sapling", at.call(2.6, -1.4, -0.05), null, up)
+
+
+func enter_body() -> void:
+	if body == null:
+		return
+	if editor and editor.active:
+		editor.active = false
+		editor._ring.visible = false
+	in_body = true
+	player.set_active(true)
+	player_hud.visible = true
+	hud.visible = false
+
+
+func leave_body() -> void:
+	in_body = false
+	player.set_active(false)
+	player_hud.visible = false
+	hud.visible = true
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	if body:
+		camera.look_at_dir(body.global_position.normalized(), 25.0)
+	camera.make_current()
 
 
 func _build_environment() -> void:
@@ -149,7 +284,7 @@ func _update_hud() -> void:
 			sh[Planet.Biome.ICE] / land * 100.0])
 	lines.append("")
 	lines.append("Wheel zoom | Left drag move | Right drag turn+tilt | WASD move (Shift fast) | Q/E turn")
-	lines.append("Tab edit mode | Ctrl+S save world | R new random planet | B boulder | H hide | F9 benchmark")
+	lines.append("Enter go into the body | Tab edit mode | Ctrl+S save world | R new random planet | B boulder | H hide | F9 benchmark")
 	if editor and editor.active:
 		lines.append("")
 		lines.append_array(editor.help_lines())
@@ -162,22 +297,43 @@ func _update_hud() -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
 		match event.physical_keycode:
+			KEY_ENTER, KEY_KP_ENTER:
+				if planet.building or _benchmark_busy():
+					return
+				if in_body:
+					leave_body()
+				else:
+					enter_body()
 			KEY_R:
-				if not planet.building and not _benchmark_busy() and not event.ctrl_pressed:
+				if not in_body and not planet.building and not _benchmark_busy() and not event.ctrl_pressed:
 					await regenerate(randi())
 					show_note("New random planet. Press Ctrl+S to keep it (replaces the saved one).", 6.0)
 			KEY_S:
 				if event.ctrl_pressed and not planet.building:
 					var err := planet.save_world()
 					show_note("Saved to %s" % Planet.WORLD_PATH if err == OK else "Could not save (error %d)" % err, 4.0)
+			KEY_N:
+				if body and not planet.building:
+					move_body_to_new_spot()
+					player_hud.log_event("Moved to a new spot")
 			KEY_B:
-				drop_boulder()
+				if in_body and player.aim_point != Vector3.INF:
+					drop_boulder(player.aim_point.normalized(), 12.0)
+				else:
+					drop_boulder()
 			KEY_H:
-				hud.visible = not hud.visible
+				if in_body:
+					player_hud.visible = not player_hud.visible
+				else:
+					hud.visible = not hud.visible
+			KEY_F1:
+				player_hud.help_label.visible = not player_hud.help_label.visible
 			KEY_F9:
 				# One key: start the benchmark, or close its results when it's done.
 				if _benchmark_busy() or planet.building:
 					return
+				if in_body:
+					leave_body()
 				if is_instance_valid(benchmark):
 					benchmark.queue_free()
 					benchmark = null
@@ -194,7 +350,17 @@ func _benchmark_busy() -> bool:
 	return is_instance_valid(benchmark) and benchmark.running
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
+	# Hook new objects and ropes into the event log (fire, breaking, knots).
+	_watch_timer += delta
+	if _watch_timer > 0.5 and player_hud:
+		_watch_timer = 0.0
+		for o in SandboxPhysics.objects:
+			if is_instance_valid(o):
+				player_hud.watch(o)
+		for fb in SandboxPhysics.flex_bodies:
+			if is_instance_valid(fb):
+				player_hud.watch_flex(fb)
 	# Live progress while a planet is being built.
 	if planet and planet.building:
 		hud.visible = true

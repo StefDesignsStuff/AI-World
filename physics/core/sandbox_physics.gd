@@ -88,6 +88,16 @@ static func wetness_at(pos: Vector3) -> float:
 const FOCUS_GROUP := &"physics_focus"
 
 
+## Flat test scenes (playground, tests, benchmark): the project turns world gravity
+## off because the planet makes its own (point gravity to the centre). A flat scene
+## calls this to get ordinary straight-down gravity back, for rigid bodies (the
+## physics space) and for ropes / hands (gravity_provider).
+static func use_flat_gravity(world: World3D, g: float = 9.81) -> void:
+	PhysicsServer3D.area_set_param(world.space, PhysicsServer3D.AREA_PARAM_GRAVITY, g)
+	PhysicsServer3D.area_set_param(world.space, PhysicsServer3D.AREA_PARAM_GRAVITY_VECTOR, Vector3.DOWN)
+	gravity_provider = func(_p: Vector3) -> Vector3: return Vector3.DOWN * g
+
+
 static func reset_registries() -> void:
 	objects.clear()
 	flex_bodies.clear()

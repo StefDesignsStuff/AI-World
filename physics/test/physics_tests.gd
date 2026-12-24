@@ -43,6 +43,7 @@ func _run_all() -> void:
 
 func _setup_scene() -> void:
 	SandboxPhysics.reset_registries()
+	SandboxPhysics.use_flat_gravity(root.get_world_3d())
 	_root = Node3D.new()
 	root.add_child(_root)
 	var ground := StaticBody3D.new()

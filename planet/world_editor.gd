@@ -61,6 +61,8 @@ func help_lines() -> PackedStringArray:
 
 func _unhandled_input(event: InputEvent) -> void:
 	var planet: Planet = _main.planet
+	if _main.get("in_body"):
+		return   # no editing while you are inside the test body
 	if event is InputEventKey and event.pressed and not event.echo:
 		if event.physical_keycode == KEY_TAB:
 			active = not active

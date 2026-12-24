@@ -17,6 +17,8 @@ window/size/viewport_height=900
 
 [physics]
 
+common/physics_interpolation=true
+
 3d/physics_engine="Jolt Physics"
 3d/default_gravity=0.0
 

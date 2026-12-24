@@ -176,6 +176,15 @@
       "toughness": 0.1, "brittleness": 0.0,
       "flammability": 0.0, "ignition_temp": 99999.0, "burn_temp": 0.0, "burn_rate": 0.0,
       "specific_heat": 800.0, "absorbency": 0.8, "stickiness": 0.0
+    },
+    "berry": {
+      "_comment": "Soft juicy fruit. The only material so far with food energy (kcal per kg, real berries ~500-600).",
+      "color": [0.62, 0.08, 0.18], "density": 1000.0, "hardness": 0.2, "friction": 0.6,
+      "flexibility": 0.0, "max_bend_deg": 0.0, "tensile_strength": 0.0,
+      "toughness": 0.3, "brittleness": 0.0,
+      "flammability": 0.0, "ignition_temp": 99999.0, "burn_temp": 0.0, "burn_rate": 0.0,
+      "specific_heat": 3600.0, "absorbency": 0.0, "stickiness": 0.0,
+      "food_kcal_per_kg": 550.0
     }
   }
 }
