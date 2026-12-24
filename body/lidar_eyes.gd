@@ -155,17 +155,21 @@ func direction(i: int) -> Vector3:
 	var side: float
 	var up: float
 	if is_lent(i):
-		var r := last_how[7] * pow(fposmod(0.5 + i * 0.8191725133961645, 1.0), 0.55)
-		var turn := TAU * fposmod(0.5 + i * 0.6710436067037893, 1.0)
+		var r := last_how[7] * pow(_shaken(i, 0.8191725133961645, 12.9898), 0.55)
+		var turn := TAU * _shaken(i, 0.6710436067037893, 78.233)
 		side = last_how[4] + r * cos(turn)
 		up = last_how[5] + r * sin(turn)
 	else:
-		var r := pow(fposmod(0.5 + i * 0.7548776662466927, 1.0), 0.55)
-		var turn := TAU * fposmod(0.5 + i * 0.5698402909980532, 1.0)
+		var r := pow(_shaken(i, 0.7548776662466927, 39.425), 0.55)
+		var turn := TAU * _shaken(i, 0.5698402909980532, 93.989)
 		side = last_how[2] * r * cos(turn)
 		up = last_how[3] * r * sin(turn)
 	up = clampf(up, -1.55, 1.55)
 	return Vector3(sin(side) * cos(up), sin(up), -cos(side) * cos(up))
+
+
+static func _shaken(i: int, step: float, shake: float) -> float:
+	return fposmod(0.5 + i * step + 0.08 * fposmod(sin((i + 1) * shake) * 43758.5453, 1.0), 1.0)
 
 
 ## Is dot i in the focus right now?

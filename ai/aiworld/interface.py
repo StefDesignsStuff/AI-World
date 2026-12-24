@@ -44,12 +44,15 @@ def dot_places(n: int = DOTS) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     Same formula as native/lidar_core.c and body/lidar_eyes.gd."""
     i = np.arange(n)
 
-    def disc(step_r, step_turn):
-        r = ((0.5 + i * step_r) % 1.0) ** 0.55
-        turn = (0.5 + i * step_turn) % 1.0 * 2 * np.pi
+    def shaken(step, shake):   # evenly spread, then shaken a little (always the same way)
+        return (0.5 + i * step + 0.08 * (np.sin((i + 1) * shake) * 43758.5453 % 1.0)) % 1.0
+
+    def disc(r, turn):
+        r, turn = shaken(*r) ** 0.55, shaken(*turn) * 2 * np.pi
         return np.stack([r * np.cos(turn), r * np.sin(turn)], axis=1).astype(np.float32)
 
-    return (disc(0.7548776662466927, 0.5698402909980532), disc(0.8191725133961645, 0.6710436067037893),
+    return (disc((0.7548776662466927, 39.425), (0.5698402909980532, 93.989)),
+            disc((0.8191725133961645, 12.9898), (0.6710436067037893, 78.233)),
             ((0.5 + i * 0.5497004779019703) % 1.0).astype(np.float32))
 
 

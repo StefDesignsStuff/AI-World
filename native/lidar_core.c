@@ -198,18 +198,24 @@ static float hit_line(V3 d, V3 a, V3 b, float thick) {
 // ------------------------------------------------------------------ the dots
 static inline float part(double x) { return (float)(x - floor(x)); }
 
+// Evenly spread steps, shaken a little (always the same way), or you see spiral arms.
+static inline float shaken(int i, double step, double shake) {
+	double s = sin((i + 1) * shake) * 43758.5453;
+	return part(0.5 + i * step + 0.08 * (s - floor(s)));
+}
+
 // Where dot i looks, in angles. Same formula as body/lidar_eyes.gd and dot_places()
 // in ai/aiworld/interface.py.
 static void place_dot(int i, const float *how, float *side, float *up) {
 	double k = i;
 	if (part(0.5 + k * 0.5497004779019703) < how[6]) {      // lent to the focus
-		float r = how[7] * powf(part(0.5 + k * 0.8191725133961645), 0.55f);
-		float turn = 6.2831853f * part(0.5 + k * 0.6710436067037893);
+		float r = how[7] * powf(shaken(i, 0.8191725133961645, 12.9898), 0.55f);
+		float turn = 6.2831853f * shaken(i, 0.6710436067037893, 78.233);
 		*side = how[4] + r * cosf(turn);
 		*up = how[5] + r * sinf(turn);
 	} else {
-		float r = powf(part(0.5 + k * 0.7548776662466927), 0.55f);
-		float turn = 6.2831853f * part(0.5 + k * 0.5698402909980532);
+		float r = powf(shaken(i, 0.7548776662466927, 39.425), 0.55f);
+		float turn = 6.2831853f * shaken(i, 0.5698402909980532, 93.989);
 		*side = how[2] * r * cosf(turn);
 		*up = how[3] * r * sinf(turn);
 	}
