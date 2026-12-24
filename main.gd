@@ -167,7 +167,7 @@ func move_body_to_new_spot() -> void:
 		var dir := Vector3(_spot_rng.randf_range(-1, 1), _spot_rng.randf_range(-0.6, 0.6), _spot_rng.randf_range(-1, 1)).normalized()
 		var p := planet.surface_point(dir, false)
 		var h := p.length() - Planet.radius
-		if h < 2.5 or h > 30.0 or planet.is_in_desert(p):
+		if h < 2.5 * Planet._height_k() or h > 30.0 * Planet._height_k() or planet.is_in_desert(p):
 			continue
 		# Flat: the ground 3 m around is about as high.
 		var up := Planet.up_at(p)
@@ -177,7 +177,7 @@ func move_body_to_new_spot() -> void:
 		for off in [side, -side, fwd, -fwd]:
 			var q := planet.surface_point((p + off * 3.0).normalized(), false)
 			bump = maxf(bump, absf(q.length() - p.length()))
-		var score := -bump - absf(h - 8.0) * 0.05
+		var score := -bump - absf(h - 8.0 * Planet._height_k()) * 0.05 / Planet._height_k()
 		if score > best_score:
 			best_score = score
 			best = p
@@ -392,6 +392,7 @@ func drop_boulder(at_dir := Vector3.ZERO, height := 25.0, keep := true) -> Rigid
 	body.angular_damp = Tuning.num("debug", "boulder_angular_damp", 0.8)
 	body.collision_layer = Planet.OBJECT_LAYER
 	body.collision_mask = Planet.TERRAIN_LAYER | Planet.OBJECT_LAYER
+	body.add_to_group("ground_watchers")   # the ground under it gets collision
 	add_child(body)
 	body.global_position = ground + Planet.up_at(ground) * height
 	body.global_basis = Basis.from_euler(Vector3(randf() * TAU, randf() * TAU, randf() * TAU))
