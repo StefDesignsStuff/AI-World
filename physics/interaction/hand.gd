@@ -83,6 +83,20 @@ func grab(point: Vector3 = Vector3.INF) -> bool:
 			best_d = d2
 			best = fb
 			best_i = i
+	# A leaf on a branch, closer than anything else: pluck it.
+	var leaf_fb: FlexBody = null
+	var leaf_k := -1
+	for fb in SandboxPhysics.flex_bodies:
+		if not is_instance_valid(fb) or fb.dormant or fb.leaves == null:
+			continue
+		var k: int = fb.leaves.nearest(p, best_d)
+		if k >= 0:
+			best_d = fb.leaves.world_transform(k).origin.distance_to(p)
+			leaf_fb = fb
+			leaf_k = k
+	if leaf_fb != null:
+		var leaf: SandboxObject = leaf_fb.leaves.detach(leaf_k)
+		return leaf != null and grab_object(leaf, leaf.global_position)
 	if best is SandboxObject:
 		return grab_object(best, p)
 	if best is FlexBody:

@@ -40,6 +40,7 @@ var last_max_impulse: float = 0.0
 var prev_velocity := Vector3.ZERO        ## velocity at the previous physics step
 var _older_velocity := Vector3.ZERO
 var _vel_frame := -1
+const _air_angular_damp := 0.1
 
 var _mesh_instance: MeshInstance3D
 var _render_mat: StandardMaterial3D
@@ -69,10 +70,15 @@ func setup(material_name: String, kind: Shape, obj_size: Vector3) -> void:
 	physics_material_override = pm
 	contact_monitor = true
 	max_contacts_reported = 6
-	continuous_cd = min_dimension() < 0.06
+	# Jolt only sweeps when something moves more than a part of its size in one
+	# step, so this costs nothing for things lying still. Without it a stone
+	# thrown hard went through tree trunks and the ground.
+	continuous_cd = true
 	collision_layer = int(SandboxPhysics.t("world", "object_collision_layer", 2))
 	collision_mask = 3
 	can_sleep = true
+	angular_damp_mode = RigidBody3D.DAMP_MODE_REPLACE
+	angular_damp = _air_angular_damp
 
 
 func _ready() -> void:
@@ -304,10 +310,43 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 			if closing < float(SandboxPhysics.t("impact", "min_hit_speed", 1.5)):
 				imp_len = 0.0
 		_check_impact(imp_len, other, other_mat)
+	_rolling_resistance(state, pairs, dt)
+	_air_drag(state, dt)
 	_push_velocity(state.linear_velocity, state.angular_velocity)
 	_older_velocity = prev_velocity
 	prev_velocity = state.linear_velocity
 	_vel_frame = _frame
+
+
+## Real things squash a little where they touch, so rolling and rocking cost
+## energy. The engine has no such loss: stones rolled forever on flat ground and
+## a stick on a stone see-sawed for ages. While touching something, spin is
+## damped (the engine does it, so things still fall asleep normally).
+func _rolling_resistance(_state: PhysicsDirectBodyState3D, pairs: Dictionary, _dt: float) -> void:
+	var want: float = SandboxPhysics.t("contact", "rolling_damping", 2.0) if not pairs.is_empty() else _air_angular_damp
+	if want != angular_damp:
+		angular_damp = want
+
+
+## Air pushes back on big light things (a leaf flutters down, a stone doesn't).
+## Uses the area facing the wind; never more than stops it.
+func _air_drag(state: PhysicsDirectBodyState3D, dt: float) -> void:
+	var v := state.linear_velocity
+	var sp := v.length()
+	if sp < 0.3:
+		return
+	var local := state.transform.basis.inverse() * (v / sp)
+	var area: float
+	match shape_kind:
+		Shape.SPHERE:
+			area = PI * size.x * size.x * 0.25
+		Shape.CYLINDER:
+			area = absf(local.y) * PI * size.x * size.x * 0.25 + sqrt(maxf(0.0, 1.0 - local.y * local.y)) * size.x * size.y
+		_:
+			area = absf(local.x) * size.y * size.z + absf(local.y) * size.x * size.z + absf(local.z) * size.x * size.y
+	var k: float = 0.5 * float(SandboxPhysics.t("air", "density", 1.8)) * float(SandboxPhysics.t("air", "drag", 1.0)) * area
+	var dv := minf(k * sp * sp / maxf(mass, 1e-4) * dt, sp)
+	state.linear_velocity = v - v / sp * dv
 
 
 func _push_velocity(v: Vector3, w: Vector3) -> void:
@@ -397,12 +436,19 @@ func take_impact(from_id: int, impulse: float, other_mat: SandboxMaterial, other
 	if impulse <= already:
 		return
 	_hits[from_id] = impulse
-	apply_damage(_impact_damage(impulse, other_mat, other_sharp) - _impact_damage(already, other_mat, other_sharp))
+	var dmg := _impact_damage(impulse, other_mat, other_sharp) - _impact_damage(already, other_mat, other_sharp)
+	# Lying on the ground, a tough or bendy thing can't bend round the hit, so
+	# it squashes instead of snapping (a log dropped on a board or a leaf). Brittle
+	# things still crack on an anvil: that is how knapping works.
+	if mat.brittleness < 0.35 and _is_supported(touching):
+		dmg *= float(SandboxPhysics.t("impact", "supported_damage_factor", 0.15))
+	apply_damage(dmg)
 
 
 func _impact_damage(impulse: float, other_mat: SandboxMaterial, other_sharp: float) -> float:
 	var min_imp: float = SandboxPhysics.t("impact", "min_impulse", 1.5)
 	var threshold: float = max(min_imp, mat.toughness * pow(max(mass, 0.01), 0.33))
+	threshold = maxf(threshold, mass * float(SandboxPhysics.t("impact", "safe_drop_speed", 3.5)))
 	if impulse <= threshold:
 		return 0.0
 	var hardness_factor := clampf((other_mat.hardness + 0.5) / (mat.hardness + 0.5), 0.3, 3.0)
@@ -440,9 +486,12 @@ func break_apart() -> void:
 	var piece_min: float = piece_size.x if shape_kind != Shape.BOX else min(piece_size.x, min(piece_size.y, piece_size.z))
 	if piece_min >= min_piece:
 		var sharp_gain: float = mat.brittleness * float(SandboxPhysics.t("impact", "sharp_bonus_on_break", 0.5))
-		var offset := global_transform.basis * (axis * max_dimension() * 0.25)
+		# Pieces must not start inside each other: overlapping halves were shot
+		# apart by the engine at hundreds of m/s.
+		var gap: float = 0.003
+		var offset := global_transform.basis * (axis * (max_dimension() * 0.25 + gap))
 		if shape_kind == Shape.SPHERE:
-			offset = global_transform.basis * Vector3(piece_size.x * 0.5, 0, 0)
+			offset = global_transform.basis * Vector3(piece_size.x * 0.5 + gap, 0, 0)
 		for side in [-1.0, 1.0]:
 			var p := SandboxObject.create(mat.name, shape_kind, piece_size)
 			get_parent().add_child(p)
@@ -580,6 +629,38 @@ func _process(_delta: float) -> void:
 		if up == Vector3.ZERO:
 			up = Vector3.UP
 		_flame.global_transform = Transform3D(Basis(Quaternion(Vector3.UP, up)), global_position)
+
+
+## Moves a freshly spawned thing up until it doesn't stick into the ground or
+## anything else. Spawned half inside a slope, the engine shoved it out at speed:
+## items jumped up by themselves and the hit could break them.
+func lift_clear(up: Vector3 = Vector3.UP, max_lift: float = 1.5) -> void:
+	if not is_inside_tree():
+		return
+	var space := get_world_3d().direct_space_state
+	var q := PhysicsShapeQueryParameters3D.new()
+	q.shape = (get_child(0) as CollisionShape3D).shape
+	q.exclude = [get_rid()]
+	q.collision_mask = collision_mask
+	q.margin = 0.0
+	var lifted := 0.0
+	while lifted <= max_lift:
+		q.transform = global_transform
+		var pts := space.collide_shape(q, 8)
+		var deepest := 0.0
+		var i := 0
+		while i + 1 < pts.size():
+			deepest = maxf(deepest, (pts[i] as Vector3).distance_to(pts[i + 1]))
+			i += 2
+		if deepest < 0.003:
+			break
+		var dz := maxf(deepest, 0.01)
+		global_position += up * dz
+		lifted += dz
+	if lifted > 0.0:
+		reset_physics_interpolation()
+		linear_velocity = Vector3.ZERO
+		angular_velocity = Vector3.ZERO
 
 
 # ---------------------------------------------------------------- LOD
