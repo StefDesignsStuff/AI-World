@@ -190,6 +190,14 @@ func test_fire() -> void:
 	board.global_basis = Basis(side, up, side.cross(up)).orthonormalized()
 	await secs(1.5)
 	var top := board.global_position + up * 0.02
+	# The left hand holds the board down at one end. A loose board slides
+	# away under a firm rub, like a real one would.
+	b.controls.hand_target[0] = b.to_eye_space(top - side * 0.22)
+	await secs(0.6)
+	b.controls.grab[0] = true
+	await frames(2)
+	b.controls.grab[0] = false
+	check(b.left.held_object == board, "left hand holds the board down")
 	var grip := top + up * 0.62
 	b.controls.hand_target[1] = b.to_eye_space(grip)
 	await secs(0.6)
@@ -208,6 +216,7 @@ func test_fire() -> void:
 		# Same motion as holding R + F in game: fast sideways rubbing, pressing down.
 		b.controls.hand_target[1] = base + Vector3(sin(t * TAU * 3.0) * 0.12, 0, 0)
 		b.controls.press[1] = 0.15
+		b.controls.press[0] = 0.15
 		await physics_frame
 		t += 1.0 / 60.0
 		if not is_instance_valid(stick) or not is_instance_valid(board):

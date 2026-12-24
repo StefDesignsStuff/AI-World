@@ -9,6 +9,10 @@ var _world: PhysicsSandboxWorld
 var _failures: Array = []
 var _passes := 0
 var _only := ""
+## Tests whose name ends in "_far" run 23.9 km from the world origin (the surface
+## of the 150 km planet), where positions snap to ~2 mm steps.
+const FAR_ORIGIN := Vector3(16900.0, 16900.0, 0.0)
+var _origin := Vector3.ZERO
 
 
 func _initialize() -> void:
@@ -20,15 +24,16 @@ func _initialize() -> void:
 
 func _run_all() -> void:
 	var tests := [
-		"test_materials", "test_friction_fire", "test_gentle_rub_no_fire",
+		"test_materials", "test_friction_fire", "test_friction_fire_far", "test_gentle_rub_no_fire", "test_gentle_rub_no_fire_far",
 		"test_fire_spreads_wet_resists", "test_rope_hangs_stone", "test_weak_rope_tears",
 		"test_wrap_lock_holds_bundle", "test_lod_dormant", "test_hand_strength",
 		"test_throw", "test_knapping", "test_dry_stick_snaps", "test_sapling_springs_back",
 		"test_sticky_attach",
 	]
 	for t in tests:
-		if _only != "" and t != _only:
+		if _only != "" and not (t in _only.split(",")):
 			continue
+		_origin = FAR_ORIGIN if t.ends_with("_far") else Vector3.ZERO
 		_setup_scene()
 		print("--- ", t)
 		await call(t)
@@ -52,11 +57,11 @@ func _setup_scene() -> void:
 	box.size = Vector3(400, 1, 400)
 	cs.shape = box
 	ground.add_child(cs)
-	ground.position = Vector3(0, -0.5, 0)
+	ground.position = _origin + Vector3(0, -0.5, 0)
 	ground.collision_layer = 1
 	_root.add_child(ground)
 	_world = PhysicsSandboxWorld.new()
-	_world.lod.focus_override = [Vector3.ZERO]
+	_world.lod.focus_override = [_origin]
 	_root.add_child(_world)
 
 
@@ -120,23 +125,37 @@ func test_friction_fire() -> void:
 	check(result[0], "hard fast rubbing lights a fire (hotspot peak %.0f C after %.1f s)" % [result[1], result[2]])
 
 
+func test_friction_fire_far() -> void:
+	var result := await _rub(0.12, 3.0, 0.15, 60.0)
+	check(result[0], "23.9 km from the origin: hard rubbing still lights a fire (peak %.0f C after %.1f s)" % [result[1], result[2]])
+
+
+func test_gentle_rub_no_fire_far() -> void:
+	var result := await _rub(0.05, 1.0, 0.03, 30.0)
+	check(not result[0], "23.9 km from the origin: gentle rubbing still makes no fire (peak %.0f C)" % result[1])
+
+
 func test_gentle_rub_no_fire() -> void:
 	var result := await _rub(0.05, 1.0, 0.03, 30.0)
 	check(not result[0], "gentle slow rubbing does not light a fire (hotspot peak %.0f C)" % result[1])
 
 
 func _rub(amplitude: float, hz: float, press: float, max_time: float) -> Array:
-	var board := obj("wood_dry", SandboxObject.Shape.BOX, Vector3(0.6, 0.04, 0.15), Vector3(0, 0.02, 0))
-	var stick: SandboxObject = spawn("stick", Vector3(0, 0.04 + 0.35, 0))
-	var hand := make_hand(Vector3(0, 0.04 + 0.6, 0))
-	hand.grab_object(stick, Vector3(0, 0.04 + 0.6, 0))
+	var board := obj("wood_dry", SandboxObject.Shape.BOX, Vector3(0.6, 0.04, 0.15), _origin + Vector3(0, 0.02, 0))
+	var stick: SandboxObject = spawn("stick", _origin + Vector3(0, 0.04 + 0.35, 0))
+	var hand := make_hand(_origin + Vector3(0, 0.04 + 0.6, 0))
+	# The other hand holds the board still (an agent would kneel on it).
+	var hold := make_hand(board.global_position + Vector3(0.25, 0.02, 0))
+	hold.grab_object(board, hold.global_position)
+	hand.grab_object(stick, _origin + Vector3(0, 0.04 + 0.6, 0))
 	var t := 0.0
 	var lit := false
 	var peak := 0.0
 	var top_y := 0.04 + 0.6
 	while t < max_time:
-		hand.global_position = Vector3(sin(t * TAU * hz) * amplitude, top_y, 0)
+		hand.global_position = _origin + Vector3(sin(t * TAU * hz) * amplitude, top_y, 0)
 		hand.push_held(Vector3.DOWN, press)
+		hold.push_held(Vector3.DOWN, 0.1)
 		await physics_frame
 		t += 1.0 / 60.0
 		if not is_instance_valid(stick) or not is_instance_valid(board):

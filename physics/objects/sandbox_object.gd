@@ -30,6 +30,11 @@ var dormant: bool = false
 
 # --- filled during physics, read by thermal / flex / hands ---
 var pending_friction_heat: float = 0.0   ## joules waiting for the thermal tick
+var friction_heat_total: float = 0.0     ## all rubbing heat ever made here (J), for tests/debug
+var _v_hist: Array = [Vector3.ZERO, Vector3.ZERO, Vector3.ZERO]
+var _w_hist: Array = [Vector3.ZERO, Vector3.ZERO, Vector3.ZERO]
+var _v_idx := 0
+var _pair_hist: Dictionary = {}          ## other id -> [f0, f1, f2] pressing force (N), last 3 steps
 var touching: Dictionary = {}            ## instance_id -> Node currently in contact
 var last_max_impulse: float = 0.0
 var prev_velocity := Vector3.ZERO        ## velocity at the previous physics step
@@ -199,36 +204,84 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		return
 	var heat_fraction: float = SandboxPhysics.t("heat", "friction_heat_fraction", 0.9)
 	var min_slip: float = SandboxPhysics.t("heat", "min_slip_speed", 0.05)
+	var origin := state.transform.origin
+	# Gather contacts per touching body first. Friction heat is worked out per pair
+	# from smoothed body velocities and the pair's total pressing force, not per
+	# contact point: far from the world origin (a 150 km planet) positions snap to
+	# millimetre steps, contacts flicker and velocities buzz, and per-point
+	# "force x slip" turned that buzz into fake heat (or lost real heat).
+	var pairs := {}
 	for i in state.get_contact_count():
 		var other := state.get_contact_collider_object(i)
 		if other == null:
 			continue
-		touching[other.get_instance_id()] = other
+		var id := other.get_instance_id()
+		touching[id] = other
 		var impulse: Vector3 = state.get_contact_impulse(i)
 		var n: Vector3 = state.get_contact_local_normal(i)
-		var imp_len := impulse.length()
-		last_max_impulse = max(last_max_impulse, imp_len)
-		var rel: Vector3 = state.get_contact_local_velocity_at_position(i) - state.get_contact_collider_velocity_at_position(i)
-		var slip := (rel - n * rel.dot(n)).length()
+		last_max_impulse = max(last_max_impulse, impulse.length())
+		if not pairs.has(id):
+			pairs[id] = [other, 0.0, Vector3.ZERO, Vector3.ZERO, 0]
+		var e: Array = pairs[id]
+		e[1] += absf(impulse.dot(n)) if absf(impulse.dot(n)) > 1e-9 else impulse.length()
+		e[2] += n
+		e[3] += state.get_contact_local_position(i)
+		e[4] += 1
+	_age_pair_forces(pairs, dt)
+	var v_self := _avg_velocity()
+	var w_self := _avg_angular()
+	for id in pairs.keys():
+		var e: Array = pairs[id]
+		var other: Object = e[0]
 		var other_mat := _material_of(other)
-		var normal_force := absf(impulse.dot(n)) / dt
-		if normal_force < 0.0001:
-			normal_force = imp_len / dt
-		if slip > min_slip:
+		var n: Vector3 = (e[2] as Vector3).normalized()
+		var cp: Vector3 = e[3] / float(e[4])
+		var r: Vector3 = cp - origin
+		if r.length() > max_dimension() * 2.0 + 0.5:
+			r = cp   # engine gave a body-relative point
+		var normal_force: float = _pair_force(id) 
+		var v_other := Vector3.ZERO
+		var w_other := Vector3.ZERO
+		var other_origin := cp
+		if other is SandboxObject:
+			v_other = other._avg_velocity()
+			w_other = other._avg_angular()
+			other_origin = other.global_position
+		elif other is RigidBody3D:
+			v_other = other.linear_velocity
+			w_other = other.angular_velocity
+			other_origin = other.global_position
+		var world_cp := origin + r
+		var rel: Vector3 = (v_self + w_self.cross(r)) - (v_other + w_other.cross(world_cp - other_origin))
+		var slip := (rel - n * rel.dot(n)).length()
+		if slip > min_slip and normal_force > 0.0:
 			var mu := sqrt(mat.friction * other_mat.friction)
 			# Half the rubbing heat goes into each side of the contact.
-			pending_friction_heat += mu * normal_force * slip * dt * heat_fraction * 0.5
+			var q := mu * normal_force * slip * dt * heat_fraction * 0.5
+			pending_friction_heat += q
+			friction_heat_total += q
 			if other_mat.hardness > mat.hardness:
 				_abrade(normal_force * slip * dt * (other_mat.hardness - mat.hardness))
+		var imp_len: float = e[1]
 		# New contacts: estimate the hit from closing speed too (the engine's
 		# impulse report is split over contact points and frames).
-		if not was_touching.has(other.get_instance_id()):
+		# "New" means not touching for the last few steps: far from the origin
+		# contacts flicker for a single step, and that is not a fresh hit.
+		var hist: Array = _pair_hist.get(id, [0.0, 0.0, 0.0])
+		var recent: bool = was_touching.has(id) or hist[0] > 0.0 or hist[1] > 0.0
+		if not recent:
+			# Closing speed from velocities averaged over the last 3 steps: far from
+			# the origin single steps spike to ~10 m/s while nothing really moves.
 			var other_prev := Vector3.ZERO
 			if other is SandboxObject:
-				other_prev = other.velocity_before(_frame)
+				other_prev = other._avg_velocity()
 			elif other is RigidBody3D:
 				other_prev = other.linear_velocity
-			var vn := absf((prev_velocity - other_prev).dot(n))
+			var vn := absf((v_self - other_prev).dot(n))
+			# Slow touches aren't hits (a pressed stick chattering on a board).
+			if vn < float(SandboxPhysics.t("impact", "min_hit_speed", 1.5)):
+				vn = 0.0
+				imp_len = 0.0
 			var other_mass := 0.0
 			if other is RigidBody3D and not other.freeze:
 				other_mass = other.mass
@@ -238,10 +291,56 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 				m_eff = other_mass
 			imp_len = max(imp_len, m_eff * vn)
 			last_max_impulse = max(last_max_impulse, imp_len)
+		else:
+			# Ongoing contact: only a real closing speed counts as a hit. The
+			# engine's impulse alone spikes 3-4x while something is just pressed
+			# (worse far from the origin), which used to wear sticks out by rubbing.
+			var other_v := Vector3.ZERO
+			if other is SandboxObject:
+				other_v = other._avg_velocity()
+			elif other is RigidBody3D:
+				other_v = other.linear_velocity
+			var closing := absf((v_self - other_v).dot(n))
+			if closing < float(SandboxPhysics.t("impact", "min_hit_speed", 1.5)):
+				imp_len = 0.0
 		_check_impact(imp_len, other, other_mat)
+	_push_velocity(state.linear_velocity, state.angular_velocity)
 	_older_velocity = prev_velocity
 	prev_velocity = state.linear_velocity
 	_vel_frame = _frame
+
+
+func _push_velocity(v: Vector3, w: Vector3) -> void:
+	_v_hist[_v_idx] = v
+	_w_hist[_v_idx] = w
+	_v_idx = (_v_idx + 1) % 3
+
+
+## Average over the last 3 steps. Jitter flips sign every step and cancels out;
+## real rubbing (a few strokes per second) passes almost untouched.
+func _avg_velocity() -> Vector3:
+	return (_v_hist[0] + _v_hist[1] + _v_hist[2]) / 3.0
+
+
+func _avg_angular() -> Vector3:
+	return (_w_hist[0] + _w_hist[1] + _w_hist[2]) / 3.0
+
+
+func _age_pair_forces(pairs: Dictionary, dt: float) -> void:
+	for id in _pair_hist.keys():
+		var h: Array = _pair_hist[id]
+		h.push_back((pairs[id][1] / dt) if pairs.has(id) else 0.0)
+		h.pop_front()
+		if h[0] == 0.0 and h[1] == 0.0 and h[2] == 0.0:
+			_pair_hist.erase(id)
+	for id in pairs.keys():
+		if not _pair_hist.has(id):
+			_pair_hist[id] = [0.0, 0.0, pairs[id][1] / dt]
+
+
+func _pair_force(id: int) -> float:
+	var h: Array = _pair_hist.get(id, [0.0, 0.0, 0.0])
+	return (h[0] + h[1] + h[2]) / 3.0
 
 
 func _is_supported(contacts: Dictionary) -> bool:

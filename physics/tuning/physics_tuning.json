@@ -20,9 +20,9 @@
     "_comment": "Each object has a bulk temperature and a tiny 'hotspot' where rubbing happens. Rubbing heats the hotspot fast; it leaks into the bulk and the air. Ignition is checked on the hotspot, so only hard, fast rubbing starts fire.",
     "tick_interval": 0.1,
     "dormant_tick_interval": 2.0,
-    "hotspot_heat_capacity": 0.4,
-    "hotspot_to_bulk_rate": 0.016,
-    "hotspot_to_air_rate": 0.008,
+    "hotspot_heat_capacity": 0.2,
+    "hotspot_to_bulk_rate": 0.012,
+    "hotspot_to_air_rate": 0.006,
     "bulk_to_air_rate": 0.02,
     "contact_conduction_rate": 0.8,
     "friction_heat_fraction": 0.9,
@@ -32,7 +32,8 @@
     "flame_surface_fraction": 0.1,
     "wet_blocks_burning_above": 0.35,
     "drying_rate_per_degree": 0.0002,
-    "glow_start_temp": 250.0
+    "glow_start_temp": 250.0,
+    "max_temp": 1100.0
   },
 
   "fire": {
@@ -45,6 +46,7 @@
   "impact": {
     "_comment": "A hit damages an object when the impulse beats its toughness. A harder hitter does more damage. Broken brittle stone makes sharp edges (knapping).",
     "min_impulse": 1.5,
+    "min_hit_speed": 1.5,
     "damage_per_impulse": 0.3,
     "sharp_bonus_on_break": 0.5,
     "min_piece_size": 0.03
@@ -85,12 +87,11 @@
   },
 
   "hands": {
-    "_comment": "Hands pull held things with a spring that is capped by body strength. Too heavy = can't lift.",
+    "_comment": "Hands steer held things to the hand in hold_response_steps physics steps, capped by body strength. Too heavy = can't lift. press_give = how far (m) a pressed thing may sink past the hand before the hand pulls it back.",
     "default_strength": 350.0,
-    "spring": 400.0,
-    "damping": 30.0,
-    "angular_spring": 400.0,
-    "angular_damping": 30.0,
+    "hold_response_steps": 1.5,
+    "turn_response_steps": 1.5,
+    "press_give": 0.03,
     "reach": 1.2,
     "throw_impulse_per_strength": 0.03,
     "push_force_fraction": 1.0,
