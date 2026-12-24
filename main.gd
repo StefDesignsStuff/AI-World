@@ -83,6 +83,8 @@ func load_or_generate(path := Planet.WORLD_PATH) -> void:
 	if not ok:
 		await planet.generate(Tuning.integer("world", "seed", 20261221))
 	_after_planet_built()
+	if planet.old_world_file:
+		show_note("Your saved world is from the old planet generator, so this is a new Hestia planet. Ctrl+S replaces the old file.", 12.0)
 
 
 func regenerate(p_seed: int) -> void:
@@ -156,7 +158,7 @@ func move_body_to_new_spot() -> void:
 		var dir := Vector3(_spot_rng.randf_range(-1, 1), _spot_rng.randf_range(-0.6, 0.6), _spot_rng.randf_range(-1, 1)).normalized()
 		var p := planet.surface_point(dir, false)
 		var h := p.length() - Planet.radius
-		if h < 2.5 or h > 30.0:
+		if h < 2.5 or h > 30.0 or planet.is_in_desert(p):
 			continue
 		# Flat: the ground 3 m around is about as high.
 		var up := Planet.up_at(p)
@@ -264,11 +266,12 @@ func _update_hud() -> void:
 			planet.biome_share[Planet.Biome.FRESH_WATER] * 100.0, planet.river_share * 100.0, land * 100.0])
 	var sh := planet.biome_share
 	var mtn := sh[Planet.Biome.COLD_FOREST] + sh[Planet.Biome.ROCK]
-	lines.append("Land: mountains %.0f%% (rock %.0f%% of them)  forest %.0f%%  grass %.0f%%  jungle %.0f%%  desert %.0f%%  poles %.0f%%" % [
-			mtn / land * 100.0, sh[Planet.Biome.ROCK] / maxf(mtn, 0.001) * 100.0,
-			sh[Planet.Biome.FOREST] / land * 100.0, sh[Planet.Biome.GRASS] / land * 100.0,
-			sh[Planet.Biome.JUNGLE] / land * 100.0, sh[Planet.Biome.DESERT] / land * 100.0,
-			sh[Planet.Biome.ICE] / land * 100.0])
+	var pct := func(b: int) -> float: return sh[b] / maxf(land, 0.001) * 100.0
+	lines.append("Land: rainforest %.0f%%  mountains %.0f%%  coast %.0f%%  cactus isl. %.0f%%  fungi plateaus %.0f%%  poles %.0f%%  desert %.0f%%   (%d islands)" % [
+			pct.call(Planet.Biome.JUNGLE), mtn / maxf(land, 0.001) * 100.0, pct.call(Planet.Biome.GRASS),
+			pct.call(Planet.Biome.CACTUS), pct.call(Planet.Biome.FUNGI),
+			pct.call(Planet.Biome.FOREST) + pct.call(Planet.Biome.ICE), pct.call(Planet.Biome.DESERT),
+			planet.island_count])
 	lines.append("")
 	lines.append("Wheel zoom | Left drag move | Right drag turn+tilt | WASD move (Shift fast) | Q/E turn")
 	lines.append(", / . sky time slower / faster | / normal speed | O orbit lines (zoom far out to see the moons)")
@@ -389,3 +392,4 @@ func drop_boulder(at_dir := Vector3.ZERO, height := 25.0, keep := true) -> Rigid
 		while boulders.size() > max_b:
 			boulders.pop_front().queue_free()
 	return body
+

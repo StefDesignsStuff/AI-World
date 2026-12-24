@@ -26,36 +26,58 @@ func _run() -> void:
 	var mtn := s[Planet.Biome.COLD_FOREST] + s[Planet.Biome.ROCK]
 	print("generated in %d ms, %d props" % [p.generation_ms, p.prop_count])
 	var ok := true
-	var want_w := Tuning.num("surface", "water_share", 0.45)
-	var want_f := Tuning.num("surface", "fresh_share_of_water", 0.25)
+	var want_w := Tuning.num("surface", "water_share", 0.6)
+	var want_f := Tuning.num("surface", "fresh_share_of_water", 0.06)
 	ok = _check(absf(water - want_w) < 0.01, "water %.3f ~ %.2f" % [water, want_w]) and ok
 	ok = _check(absf(s[Planet.Biome.FRESH_WATER] / water - want_f) < 0.01, "fresh %.3f of water ~ %.2f" % [s[Planet.Biome.FRESH_WATER] / water, want_f]) and ok
-	ok = _check(p.river_share > 0.003, "rivers carved (%.2f%% of the surface)" % (p.river_share * 100.0)) and ok
+	ok = _check(p.river_share > 0.002, "rivers carved (%.2f%% of the surface)" % (p.river_share * 100.0)) and ok
 	# Bare rock peaks must stand well above the forested mountain slopes.
 	var h_rock := p.mean_height([Planet.Biome.ROCK])
 	var h_pine := p.mean_height([Planet.Biome.COLD_FOREST])
 	ok = _check(h_rock > h_pine + 30.0, "rock peaks %.0f m above sea vs pine slopes %.0f m" % [h_rock, h_pine]) and ok
+	# Land shares (Hestia). The heat ladder moves a few faces, so allow 2%.
+	var B := Planet.Biome
 	var want := {
-		"forest": [s[Planet.Biome.FOREST], Tuning.num("surface", "forest_share_of_land", 0.23)],
-		"mountains": [mtn, Tuning.num("surface", "mountain_share_of_land", 0.3)],
-		"jungle": [s[Planet.Biome.JUNGLE], Tuning.num("surface", "jungle_share_of_land", 0.12)],
-		"desert": [s[Planet.Biome.DESERT], Tuning.num("surface", "desert_share_of_land", 0.07)],
-		"poles": [s[Planet.Biome.ICE], Tuning.num("surface", "pole_share_of_land", 0.05)],
+		"mountains": [mtn, Tuning.num("surface", "mountain_share_of_land", 0.15)],
+		"coast": [s[B.GRASS], Tuning.num("surface", "coast_share_of_land", 0.15)],
+		"fungi plateaus": [s[B.FUNGI], Tuning.num("surface", "fungi_share_of_land", 0.08)],
+		"poles": [s[B.FOREST] + s[B.ICE], Tuning.num("surface", "pole_share_of_land", 0.07)],
+		"desert": [s[B.DESERT], Tuning.num("surface", "desert_share_of_land", 0.04)],
 	}
-	var rest := 1.0
+	var rest := 1.0 - Tuning.num("surface", "cactus_share_of_land", 0.08)
 	for k in want:
 		rest -= want[k][1]
-	want["grass"] = [s[Planet.Biome.GRASS], rest]
+	want["rainforest"] = [s[B.JUNGLE], rest]
 	for k in want:
 		var got: float = want[k][0] / land
-		ok = _check(absf(got - want[k][1]) < 0.01, "%s %.3f of land ~ %.2f" % [k, got, want[k][1]]) and ok
-	ok = _check(absf(s[Planet.Biome.ROCK] / mtn - 0.25) < 0.01, "rock %.3f of mountains ~ 0.25" % (s[Planet.Biome.ROCK] / mtn)) and ok
-	# Climate: jungle and desert must be warmer on average than poles and pine mountains.
-	var t_hot: float = p.mean_temperature([Planet.Biome.JUNGLE, Planet.Biome.DESERT])
-	var t_temperate: float = p.mean_temperature([Planet.Biome.FOREST, Planet.Biome.GRASS])
-	var t_cold: float = p.mean_temperature([Planet.Biome.ICE])
-	ok = _check(t_hot > t_temperate and t_temperate > t_cold,
-			"climate bands hot %.2f > temperate %.2f > cold %.2f" % [t_hot, t_temperate, t_cold]) and ok
+		ok = _check(absf(got - want[k][1]) < 0.02, "%s %.3f of land ~ %.2f" % [k, got, want[k][1]]) and ok
+	var cac: float = s[B.CACTUS] / land
+	var want_c := Tuning.num("surface", "cactus_share_of_land", 0.08)
+	ok = _check(absf(cac - want_c) < 0.03, "cactus islands %.3f of land ~ %.2f (whole islands)" % [cac, want_c]) and ok
+	ok = _check(absf(s[B.ROCK] / mtn - 0.25) < 0.02, "rock %.3f of mountains ~ 0.25" % (s[B.ROCK] / mtn)) and ok
+	# Archipelago: lots of separate landmasses.
+	ok = _check(p.island_count >= 40, "archipelago: %d islands and continents" % p.island_count) and ok
+	# Mountains come in ranges: few pieces, none tiny.
+	var mp := _pieces(p, [B.COLD_FOREST, B.ROCK])
+	ok = _check(mp[0] <= 80 and mp[1] <= mp[0] / 5, "mountains in %d ranges, %d tiny pieces" % [mp[0], mp[1]]) and ok
+	# One desert, never touching mountains, poles or tundra; flat.
+	var dp := _pieces(p, [B.DESERT])
+	ok = _check(dp[0] - dp[1] == 1, "one desert (%d pieces, %d tiny)" % [dp[0], dp[1]]) and ok
+	var touch := _contacts(p, [B.DESERT, B.CACTUS], [B.COLD_FOREST, B.ROCK, B.ICE])
+	ok = _check(touch == 0, "deserts / cactus never touch mountains or tundra (%d contacts)" % touch) and ok
+	var h_desert := p.mean_height([B.DESERT])
+	ok = _check(h_desert > 1.0 and h_desert < 6.0, "desert is low and flat (%.1f m)" % h_desert) and ok
+	ok = _check(p.mean_height([B.FUNGI]) > h_desert + 15.0, "fungi on high plateaus (%.0f m)" % p.mean_height([B.FUNGI])) and ok
+	# Climate: rainforest/desert warmer than the poles.
+	var t_hot: float = p.mean_temperature([B.JUNGLE, B.DESERT])
+	var t_cold: float = p.mean_temperature([B.ICE, B.FOREST])
+	ok = _check(t_hot > t_cold + 0.3, "climate: hot %.2f > poles %.2f" % [t_hot, t_cold]) and ok
+	var n_coral := 0
+	var n_kelp := 0
+	for t in p._prop_type:
+		if Planet.PROP_TYPES[t] == "coral": n_coral += 1
+		elif Planet.PROP_TYPES[t] == "kelp": n_kelp += 1
+	ok = _check(n_coral > 500 and n_kelp > 300, "shallow seas have coral (%d) and kelp (%d)" % [n_coral, n_kelp]) and ok
 	ok = _check(p.prop_count > 1000, "props scattered (%d)" % p.prop_count) and ok
 
 	# Gravity: drop boulders at a few spots (incl. the south pole side), they must land.
@@ -95,6 +117,54 @@ func _run() -> void:
 			"world loaded back identical (%d props, height %.2f vs %.2f)" % [p.prop_count, after_load, after]) and ok
 	DirAccess.remove_absolute(ProjectSettings.globalize_path("user://smoke_test.world"))
 	var g := Planet.gravity_at(Vector3(0, Planet.radius, 0))
-	ok = _check(g.is_equal_approx(Vector3(0, -9.81, 0)), "gravity_at surface = %s" % g) and ok
+	var want_g := Tuning.num("world", "surface_gravity", 11.77)
+	ok = _check(g.is_equal_approx(Vector3(0, -want_g, 0)), "gravity_at surface = %s (want %.2f)" % [g, want_g]) and ok
 	print("ALL PASS" if ok else "SOME CHECKS FAILED")
 	quit(0 if ok else 1)
+
+
+## [pieces, tiny pieces (< 0.5% of the group)] of faces in `group`, joined by shared vertices.
+func _pieces(p: Planet, group: Array) -> Array:
+	var nf: int = p._faces.size() / 3
+	var seen := PackedByteArray(); seen.resize(nf)
+	var sizes := []
+	var total := 0
+	var stack := PackedInt32Array()
+	for f0 in nf:
+		if seen[f0] == 1 or not group.has(int(p._face_biome[f0])):
+			continue
+		seen[f0] = 1
+		stack.append(f0)
+		var n := 0
+		while not stack.is_empty():
+			var f := stack[stack.size() - 1]
+			stack.resize(stack.size() - 1)
+			n += 1
+			for k in 3:
+				var v: int = p._faces[f * 3 + k]
+				for j in range(p._v_face_start[v], p._v_face_start[v + 1]):
+					var g: int = p._v_faces[j]
+					if seen[g] == 0 and group.has(int(p._face_biome[g])):
+						seen[g] = 1
+						stack.append(g)
+		sizes.append(n)
+		total += n
+	var tiny := 0
+	for n in sizes:
+		if n < total * 0.005:
+			tiny += 1
+	return [sizes.size(), tiny]
+
+
+## Vertices where a face of group a meets a face of group b.
+func _contacts(p: Planet, ga: Array, gb: Array) -> int:
+	var n := 0
+	for v in p._verts.size():
+		var ha := false
+		var hb := false
+		for j in range(p._v_face_start[v], p._v_face_start[v + 1]):
+			var b := int(p._face_biome[p._v_faces[j]])
+			if ga.has(b): ha = true
+			if gb.has(b): hb = true
+		if ha and hb: n += 1
+	return n

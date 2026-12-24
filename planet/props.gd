@@ -87,6 +87,9 @@ static func _built_in(p_seed: int) -> Dictionary:
 		"bush": bush(),
 		"rock": rock(p_seed),
 		"cactus": cactus(),
+		"fungus": fungus(), "fungus_far": fungus_far(),
+		"coral": coral(),
+		"kelp": kelp(),
 	}
 
 
@@ -342,4 +345,83 @@ static func cactus() -> ArrayMesh:
 	var joint := _begin()
 	_frustum(joint, 0.15, 0.0, 0.15, 0.6, 6, CACTUS[0], CACTUS[0])
 	st.append_from(joint.commit(), 0, Transform3D(Basis(Vector3.BACK, -PI / 2.0), Vector3(0.0, 1.3, 0)))
+	return st.commit()
+
+
+# ------------------------------------------------------------- Hestia extras
+# Light vertex colours: the per-instance colour (set by the planet) gives the hue.
+
+const STEM := [Color(0.80, 0.78, 0.70), Color(0.95, 0.93, 0.85)]
+const CAP := [Color(0.55, 0.55, 0.55), Color(1.0, 1.0, 1.0)]
+const GILLS := Color(0.45, 0.40, 0.38)
+
+
+## Giant plateau fungus: a thick pale stem, a wide sagging cap with gills under
+## it, and a couple of shelf fungi on the stem.
+static func fungus() -> ArrayMesh:
+	var st := _begin()
+	var h := 6.5
+	_frustum(st, 0.55, 0.0, 0.35, h * 0.55, 7, STEM[0], STEM[1])
+	_frustum(st, 0.35, h * 0.55, 0.28, h, 7, STEM[1], STEM[1])
+	# cap: underside (gills) cone up into the stem, top dome in two steps
+	_frustum(st, 3.2, h - 0.5, 0.3, h + 0.05, 10, GILLS, GILLS)
+	_frustum(st, 3.2, h - 0.5, 2.3, h + 0.6, 10, CAP[0], CAP[1])
+	_frustum(st, 2.3, h + 0.6, 0.0, h + 1.2, 10, CAP[1], CAP[1])
+	for k in 2:
+		var shelf := _begin()
+		_frustum(shelf, 0.7, 0.0, 0.0, 0.25, 6, CAP[0], CAP[1])
+		var a := k * 2.4
+		st.append_from(shelf.commit(), 0, Transform3D(Basis(), Vector3(cos(a) * 0.4, 1.6 + k * 1.1, sin(a) * 0.4)))
+	return st.commit()
+
+
+static func fungus_far() -> ArrayMesh:
+	var st := _begin()
+	_frustum(st, 0.5, 0.0, 0.3, 6.5, 4, STEM[0], STEM[1])
+	_frustum(st, 3.2, 6.0, 0.0, 7.7, 6, CAP[0], CAP[1])
+	return st.commit()
+
+
+## Branching coral clump (~1 m): short upward fingers with round tips.
+static func coral() -> ArrayMesh:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 707
+	var st := _begin()
+	var base := Color(0.75, 0.75, 0.75)
+	var tip := Color(1.0, 1.0, 1.0)
+	_lump(st, Vector3(0, 0.15, 0), Vector3(0.5, 0.25, 0.45), base, 9, 0, 0.3)
+	for i in 7:
+		var a := TAU * i / 7.0 + rng.randf() * 0.5
+		var lean := Vector3(cos(a), 0, sin(a)) * rng.randf_range(0.2, 0.6)
+		var from := Vector3(cos(a) * 0.2, 0.2, sin(a) * 0.2)
+		var to := from + (Vector3.UP + lean).normalized() * rng.randf_range(0.5, 0.95)
+		var b := _begin()
+		var d := to - from
+		_frustum(b, 0.09, 0.0, 0.06, d.length(), 5, base, tip)
+		st.append_from(b.commit(), 0, Transform3D(Basis(Quaternion(Vector3.UP, d.normalized())), from))
+		_lump(st, to, Vector3.ONE * 0.1, tip, i, 0, 0.1)
+	return st.commit()
+
+
+## Kelp: a few tall wavy ribbons, 4 m (scaled to the water depth).
+static func kelp() -> ArrayMesh:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 808
+	var st := _begin()
+	var c0 := Color(0.22, 0.25, 0.10)
+	var c1 := Color(0.45, 0.50, 0.18)
+	for k in 4:
+		var a := TAU * k / 4.0 + rng.randf()
+		var x0 := Vector3(cos(a), 0, sin(a)) * 0.25
+		var side := Vector3(-sin(a), 0, cos(a)) * 0.14
+		var prev := x0
+		for seg in 6:
+			var y := (seg + 1) * 0.68
+			var sway := Vector3(cos(a), 0, sin(a)) * sin(seg * 1.3 + k) * 0.25
+			var p := x0 + sway + Vector3(0, y, 0)
+			var cl := c0.lerp(c1, float(seg) / 6.0)
+			var cn := c0.lerp(c1, float(seg + 1) / 6.0)
+			_tri3(st, prev - side, prev + side, p + side, cl, cl, cn, prev + Vector3(cos(a), 0, sin(a)))
+			_tri3(st, prev - side, p + side, p - side, cl, cn, cn, prev + Vector3(cos(a), 0, sin(a)))
+			prev = p
 	return st.commit()

@@ -122,28 +122,31 @@ Every number lives in [`tuning.cfg`](tuning.cfg): seed, planet size, gravity, la
 mountain heights, how many trees per 100 m², camera speeds. Edit it in any text editor
 (or inside Godot), save, and run again. Same seed = same planet.
 
-## What's in step 1
+## The planet: Hestia
 
-- Sphere planet built from a seed, flat-shaded low-poly look.
-- Surface shares hit the numbers in `tuning.cfg` exactly (measured by area, shown on screen):
-  45% water (25% of it fresh: lakes, inland seas, rivers), 55% land.
-- About 45 rivers run downhill from the hills to the sea or lakes, carving little
-  canyons, with steps (waterfalls) where the ground drops.
-- Rocky snowy peaks stick out well above the pine-covered mountain slopes.
-- Climate bands: hot at the equator, cold at the poles and up high.
-  Coldest land = frozen poles, highest = mountains (75% cold pine forest, 25% rock with snow),
-  hot band = jungle (wet) and desert (dry), temperate band = forest (wet) and grass (dry).
-  Land: mountains 30%, forest 23%, grass 23%, jungle 12%, desert 7%, poles 5%.
-  Cold temperate forests grow pines; grass looks duller when cold and drier when hot.
-- Trees, pines, jungle giants, bushes, rocks and cacti scattered by biome (~72k objects).
-  Trees have a trunk, real branches and twigs with leaf clumps; they swap to a cheap
-  model beyond 400 m.
-- Gravity pulls toward the planet centre (Jolt physics); the ground has collision.
-- Overview camera from orbit to ground level.
+Modelled on Hestia, the "superhabitable" planet from Kurzgesagt's video (our own take, not a copy):
 
-Planet size: 1200 m radius (7.5 km around) by default; it builds in small steps with a
-progress line, so the game never freezes. Not yet (later steps): day/night, weather,
-the player body, agents.
+- **Archipelago:** a few dozen continents plus lots of islands in long arcs (~185
+  landmasses), so no land is far from the sea. 60% water, mostly shallow sunlit sea
+  (max 25 m deep) with coral and kelp. 6% of the water is fresh: lakes and lagoons,
+  plus ~60 rivers with waterfalls.
+- **Land** (shares in `tuning.cfg`): dark tropical rainforest 43%, mountain ranges 15%
+  (pine slopes, rock and snow peaks), coasts with beaches and grass 15%, cactus-forest
+  islands 8%, fungi forests on flat high plateaus 8%, cool ice-free poles 7%
+  (temperate forest + tundra), and ONE big flat desert (4%) in the middle of one
+  continent.
+- **Mountains come in long ranges**, never lone lumps.
+- **Heat ladder:** every land type has a heat value (tundra 0, mountains 1, forest and
+  fungi 2, coast and rainforest 3, cactus and desert 4). Neighbours may differ by at
+  most 2, so a desert never sits next to mountains.
+- **Every island looks a bit different:** its plants get their own colour, size and lean.
+  Plants are darker than on Earth (Hestia's sun is an orange dwarf).
+- **Gravity 1.2x Earth** (11.77 m/s²): jumps are lower, throws shorter.
+- Size: 1560 m radius (9.8 km around) for now. The 150 km planet needs terrain that
+  loads in pieces near you and the agents; that's the next step.
+
+Older saved worlds (`world/planet.world` from before Hestia) are not loaded: the game
+makes a new planet and tells you. Press Ctrl+S to save the new one.
 
 ## PC benchmark (F9)
 
@@ -160,7 +163,7 @@ main.gd / main.tscn        sets up the world, camera, HUD
 tuning.cfg                 all the numbers
 core/tuning.gd             reads tuning.cfg
 planet/planet.gd           planet generator + gravity (Planet.gravity_at(pos))
-planet/props.gd            low-poly tree/rock/bush meshes (built in code, or from models/)
+planet/props.gd            low-poly trees, fungi, coral, kelp... (built in code, or from models/)
 planet/world_editor.gd     the Tab edit mode
 world/planet.world         the saved planet (after Ctrl+S)
 models/                    your Blender models (optional)

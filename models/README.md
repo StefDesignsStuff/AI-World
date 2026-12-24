@@ -10,6 +10,9 @@ Drop a model here and it replaces the built-in (code-made) one. No code changes.
 | `bush.glb` | berry bush |
 | `rock.glb` | scattered rock |
 | `cactus.glb` | cactus |
+| `fungus.glb` / `fungus_far.glb` | giant fungus (fungi plateaus); pale colours, the game tints them |
+| `coral.glb` | coral clump (shallow sea); light colours, the game tints them |
+| `kelp.glb` | kelp, about 4 m tall (scaled to the water depth) |
 
 The `_far` versions are drawn beyond 300 m. Keep them very simple (under ~50 triangles),
 because there are tens of thousands of them. If you only make the near one, the built-in
