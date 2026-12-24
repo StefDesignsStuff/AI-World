@@ -1,4 +1,7 @@
-"""Tiny blank brains, all agents batched into one set of arrays (CPU, numpy only).
+"""Tiny blank brains, all agents batched into one set of arrays (CPU).
+
+This file is the readable numpy version. When a C compiler is around, act / learn / tidy
+run in fastbrain.c instead: same maths, much quicker (see fastbrain.py).
 
 Per agent:
     senses x --(mask: ray-count gene)--> encoder (tanh, H units, brain-size gene masks some off)
@@ -15,6 +18,8 @@ and checked against finite differences in the tests.
 from __future__ import annotations
 
 import numpy as np
+
+from . import fastbrain
 
 LOG2PI = float(np.log(2.0 * np.pi))
 
@@ -54,7 +59,7 @@ SURPRISING_MOVE = 3.0   # an action this many spreads from what the brain wanted
 
 class BrainBatch:
     def __init__(self, capacity: int, D: int, H: int, M: int, A: int, *, dtype=np.float32,
-                 min_log_std: float = -2.5, max_log_std: float = 0.5):
+                 min_log_std: float = -2.5, max_log_std: float = 0.5, fast: bool | None = None):
         self.N, self.D, self.H, self.M, self.A = capacity, D, H, M, A
         self.F = H + M
         self.dtype = dtype
@@ -78,10 +83,15 @@ class BrainBatch:
         self.h_mask = np.ones((capacity, H), dtype=dtype)
         self.m_mask = np.ones((capacity, M), dtype=dtype)
         self.memory = np.zeros((capacity, M), dtype=dtype)
+        self.surprise = np.ones(D, dtype=dtype)    # how much a wrong guess of each input counts
         self.learnable = np.ones(self.P, dtype=dtype)
         for name in NOT_LEARNED:
             a, b, _ = self.offsets[name]
             self.learnable[a:b] = 0.0
+        # fast=None: use C if it works here. The C code is float32 only.
+        self.fast = dtype == np.float32 and fast is not False and fastbrain.available()
+        if fast and not self.fast:
+            raise RuntimeError(f"no fast brains: {fastbrain.why_not() or 'they need float32'}")
 
     # ------------------------------------------------------------------ params
     def view(self, name: str, params: np.ndarray | None = None) -> np.ndarray:
@@ -154,13 +164,16 @@ class BrainBatch:
             out.update(xm=xm, e_raw=e_raw, e=e, m=m, hcat=hcat, z=z, r=r, hc2=hc2, c=c)
         return out
 
-    def act(self, x, rng, noise_scale=None, override=None, override_mask=None):
+    def act(self, x, rng, noise_scale=None, override=None, override_mask=None, who=None):
         """Pick actions for everyone and advance memory. Returns (actions, info).
 
         `override` [N, A] with `override_mask` [N]: these agents do this instead of what they
         picked (possession, sleep). The guess of the next senses is then made for the action
         that really happens. Guessing for the unused one made every possessed moment look
-        like a huge surprise."""
+        like a huge surprise.
+        `who` (bool [N]) = who is alive. The C version skips the rest (their rows are 0)."""
+        if self.fast:
+            return fastbrain.act(self, x, rng, noise_scale, override, override_mask, who)
         out = self.step(x, self.memory)
         std = np.exp(out["logstd"])
         if noise_scale is not None:
@@ -264,6 +277,11 @@ class BrainBatch:
         `agents` (bool [N]) limits who gets updated; only those rows are computed.
         Returns per-agent stats for the updated rows.
         """
+        if self.fast:
+            return fastbrain.learn(
+                self, X, Acts, R, m0, reset=reset, active=active, behaviour_logp=behaviour_logp,
+                gamma=gamma, lam=lam, value_coef=value_coef, forward_coef=forward_coef,
+                entropy_coef=entropy_coef, grad_clip=grad_clip, lr_scale=lr_scale, agents=agents)
         dt = self.dtype
         T = Acts.shape[0]
         sel = np.arange(self.N) if agents is None else np.flatnonzero(agents)
@@ -312,8 +330,7 @@ class BrainBatch:
         dv[:T] = value_coef * (V[:T] - ret) / T
         preds = np.stack([c["pred"] for c in caches[:T]])       # [T, n, D]
         valid = (1.0 - reset[1:])[..., None]
-        counts = in_mask * self.surprise
-        d_eff = np.maximum(counts.sum(axis=1), 1.0)            # [n]
+        d_eff = np.maximum((in_mask * self.surprise).sum(axis=1), 1.0)            # [n]
         err = (preds - X[1:] * in_mask[None]) * in_mask[None] * valid
         dpred = forward_coef * err * self.surprise / (d_eff[None, :, None] * T)
         grads = self.backward(caches, dmu.astype(dt), dlogstd.astype(dt), dv, dpred.astype(dt), reset,
@@ -352,6 +369,8 @@ class BrainBatch:
         idx = np.flatnonzero(agents)
         if idx.size == 0:
             return 0
+        if self.fast:
+            return fastbrain.tidy(self, idx, decay)
         p = self.params[idx]
         bad = ~np.isfinite(p) | (np.abs(p) > 50.0)
         n_bad = int(bad.sum())
