@@ -68,6 +68,15 @@ func _run() -> void:
 	var h_desert := p.mean_height([B.DESERT])
 	ok = _check(h_desert > 1.0 and h_desert < 6.0, "desert is low and flat (%.1f m)" % h_desert) and ok
 	ok = _check(p.mean_height([B.FUNGI]) > h_desert + 15.0, "fungi on high plateaus (%.0f m)" % p.mean_height([B.FUNGI])) and ok
+	# The mountain continent: its great range holds the highest point, rivers start there.
+	var top_v := 0
+	for v in p._vert_elev.size():
+		if p._vert_elev[v] > p._vert_elev[top_v]:
+			top_v = v
+	var top_ang := rad_to_deg(p._verts[top_v].angle_to(p._mount_centre))
+	ok = _check(top_ang < Tuning.num("mountain_continent", "radius_deg", 22.0),
+			"highest peak (%.0f m) is on the mountain continent (%.0f deg from its centre)" % [p._vert_elev[top_v], top_ang]) and ok
+	ok = _check(p.peak_rivers >= 8, "%d rivers start on the great range" % p.peak_rivers) and ok
 	# Climate: rainforest/desert warmer than the poles.
 	var t_hot: float = p.mean_temperature([B.JUNGLE, B.DESERT])
 	var t_cold: float = p.mean_temperature([B.ICE, B.FOREST])
