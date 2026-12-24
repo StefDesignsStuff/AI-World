@@ -12,7 +12,8 @@ extends RefCounted
 
 const GROUND_LEVEL := 7          # 7 = 328k triangles before the deep sea floor is dropped
 const OCEAN_LEVEL := 5
-const MAX_PROPS := 120000
+const MAX_PROPS := 160000
+const SMALL_PROP_M := 2.5        # over the limit, props lower than this (ferns, bushes, moss) are thinned first
 const SEE_THROUGH_DEPTH_M := 1.0 # deeper sea floor is hidden by the water, so it is left out
 const MIN_RELIEF := 0.05         # on huge planets mountains are stretched to at least 5% of the radius
 const MAX_PROP_SCALE := 10.0
@@ -26,6 +27,7 @@ const FLOAT := 5126
 
 var _bin := PackedByteArray()
 var _gltf := {}
+var _fine := PackedByteArray()   # 1 = this exported face is split into the planet's own finer faces
 
 
 ## Writes the planet to `path`. Works for a generated, loaded or hand-edited planet.
@@ -52,6 +54,7 @@ func _save(p: Planet, path: String) -> Error:
 	var stretch := maxf(1.0, MIN_RELIEF * Planet.radius / maxf(top, 1.0))
 	var pos := _positions(p, faces, stretch)
 
+	_split_river_faces(p, faces, pos, shift, stretch)
 	_add_ground_and_lakes(p, faces, pos, shift, stretch)
 	_add_ocean()
 	var kept := _add_props(p, faces, pos, shift)
@@ -59,6 +62,7 @@ func _save(p: Planet, path: String) -> Error:
 	return _write(path)
 
 
+## Where every exported corner is, sea level = 1.
 func _positions(p: Planet, faces: PackedInt32Array, stretch: float) -> PackedVector3Array:
 	var count := 0
 	for i in faces:
@@ -70,41 +74,81 @@ func _positions(p: Planet, faces: PackedInt32Array, stretch: float) -> PackedVec
 	return pos
 
 
+## Rivers and shores are narrower than an exported face, which would turn them into
+## puddles. So faces that are partly fresh water keep the planet's own detail.
+## Only when the planet is one step finer than the export; adds the extra corners to pos.
+func _split_river_faces(p: Planet, faces: PackedInt32Array, pos: PackedVector3Array, shift: int, stretch: float) -> void:
+	_fine.resize(faces.size() / 3)
+	if shift != 2:
+		return
+	for f in _fine.size():
+		var level := p._face_wlevel[f * 4]
+		var fresh := false
+		var mixed := false
+		for k in range(f * 4, f * 4 + 4):
+			fresh = fresh or p._face_wkind[k] == 2
+			mixed = mixed or p._face_wlevel[k] != level
+		_fine[f] = 1 if fresh and mixed else 0
+	pos.resize(p._verts.size())
+	for i in range(p._vert_elev.size()):
+		pos[i] = p._verts[i] * (1.0 + p._vert_elev[i] * stretch / Planet.radius)
+	# Next to an unsplit face, the extra corner lies on that face's edge, so there is no gap.
+	for f in _fine.size():
+		if _fine[f] == 0:
+			for k in 3:
+				# The middle child's corners are the middles of the sides ab, bc, ca.
+				pos[p._faces[f * 12 + 9 + k]] = (pos[faces[f * 3 + k]] + pos[faces[f * 3 + (k + 1) % 3]]) * 0.5
+
+
 # ---------------------------------------------------------------- ground and water
 
 func _add_ground_and_lakes(p: Planet, faces: PackedInt32Array, pos: PackedVector3Array, shift: int, stretch: float) -> void:
-	var snow_h := Tuning.num("terrain", "lowland_height_m", 14.0) + Tuning.num("terrain", "mountain_height_m", 120.0) * 0.55
-	var kids := 1 << shift
+	var snow_h := Tuning.num("terrain", "snow_line_m", 92.0)
 	var verts := PackedVector3Array()
 	var cols := PackedColorArray()
 	var lakes := PackedVector3Array()
 	for f in faces.size() / 3:
-		var ids := [faces[f * 3], faces[f * 3 + 1], faces[f * 3 + 2]]
-		var fresh := 0
-		var wet := 0
-		var level_sum := 0.0
-		for k in range(f << shift, (f + 1) << shift):
-			if p._face_wlevel[k] != Planet.NO_WATER:
-				wet += 1
-				if p._face_wkind[k] == 2 or p._face_wlevel[k] != 0.0:
-					fresh += 1
-					level_sum += p._face_wlevel[k]
-		if fresh > 0:
-			# A hair above the sea, so lagoons at sea level don't flicker through it.
-			var r := 1.0 + level_sum / fresh * stretch / Planet.radius + 0.0001
-			_append_tri(lakes, p._verts[ids[0]] * r, p._verts[ids[1]] * r, p._verts[ids[2]] * r)
-		elif wet == kids and maxf(p._vert_elev[ids[0]], maxf(p._vert_elev[ids[1]], p._vert_elev[ids[2]])) < -SEE_THROUGH_DEPTH_M:
-			continue
-		var c := Color(0, 0, 0)
-		for k in range(f << shift, (f + 1) << shift):
-			c += p._face_color(k, p._vpos(p._faces[k * 3]), p._vpos(p._faces[k * 3 + 1]), p._vpos(p._faces[k * 3 + 2]), snow_h)
-		c = (c / kids).srgb_to_linear()
-		_append_tri(verts, pos[ids[0]], pos[ids[1]], pos[ids[2]])
-		for _i in 3:
-			cols.append(c)
+		var first := f << shift
+		var end := (f + 1) << shift
+		if _fine[f] == 1:
+			for k in range(first, end):
+				_add_face(p, p._faces, k, k, k + 1, pos, stretch, snow_h, verts, cols, lakes)
+		else:
+			_add_face(p, faces, f, first, end, pos, stretch, snow_h, verts, cols, lakes)
 	_add_node("Ground", _add_mesh("Ground", _position_accessor(verts), _color_accessor(cols), -1, _add_material("Ground", Color.WHITE)))
 	if not lakes.is_empty():
 		_add_node("Lakes", _add_mesh("Lakes", _position_accessor(lakes), -1, -1, _add_material("Lakes", Planet.FRESH_COLOR)))
+
+
+## Adds face `f` of `faces`, which stands for the planet's own faces first..end-1.
+func _add_face(p: Planet, faces: PackedInt32Array, f: int, first: int, end: int, pos: PackedVector3Array,
+		stretch: float, snow_h: float, verts: PackedVector3Array, cols: PackedColorArray, lakes: PackedVector3Array) -> void:
+	var a := faces[f * 3]
+	var b := faces[f * 3 + 1]
+	var c := faces[f * 3 + 2]
+	var kids := end - first
+	var fresh := 0
+	var wet := 0
+	var level_sum := 0.0
+	for k in range(first, end):
+		if p._face_wlevel[k] != Planet.NO_WATER:
+			wet += 1
+			if p._face_wkind[k] == 2 or p._face_wlevel[k] != 0.0:
+				fresh += 1
+				level_sum += p._face_wlevel[k]
+	if fresh > 0:
+		# A hair above the sea, so lagoons at sea level don't flicker through it.
+		var r := 1.0 + level_sum / fresh * stretch / Planet.radius + 0.0001
+		_append_tri(lakes, p._verts[a] * r, p._verts[b] * r, p._verts[c] * r)
+	elif wet == kids and maxf(p._vert_elev[a], maxf(p._vert_elev[b], p._vert_elev[c])) < -SEE_THROUGH_DEPTH_M:
+		return
+	var col := Color(0, 0, 0)
+	for k in range(first, end):
+		col += p._face_color(k, p._vpos(p._faces[k * 3]), p._vpos(p._faces[k * 3 + 1]), p._vpos(p._faces[k * 3 + 2]), snow_h)
+	col = (col / kids).srgb_to_linear()
+	_append_tri(verts, pos[a], pos[b], pos[c])
+	for _i in 3:
+		cols.append(col)
 
 
 func _add_ocean() -> void:
@@ -138,21 +182,39 @@ static func _append_tri(out: PackedVector3Array, a: Vector3, b: Vector3, c: Vect
 ## One instanced node per prop type per region (80 regions), in random order, so a
 ## viewer can draw only the first part of a far-away region. Returns how many were kept.
 func _add_props(p: Planet, faces: PackedInt32Array, pos: PackedVector3Array, shift: int) -> int:
-	var order := PackedInt32Array()
+	var small := {}
+	for t in Planet.PROP_TYPES.size():
+		var box: AABB = p._meshes[Planet.PROP_TYPES[t]].get_aabb()
+		small[t] = box.size.y < SMALL_PROP_M
+	var big_ones := PackedInt32Array()
+	var small_ones := {}  # type -> props
 	for i in p._prop_type.size():
-		if p._face_wlevel[p._prop_face[i]] == Planet.NO_WATER:  # corals and kelp can't be seen through the water
-			order.append(i)
-	var total := order.size()
-	if total == 0:
+		if p._face_wlevel[p._prop_face[i]] != Planet.NO_WATER:
+			continue  # corals and kelp can't be seen through the water
+		var type := int(p._prop_type[i])
+		if small[type]:
+			if not small_ones.has(type):
+				small_ones[type] = PackedInt32Array()
+			small_ones[type].append(i)
+		else:
+			big_ones.append(i)
+	if big_ones.is_empty() and small_ones.is_empty():
 		return 0
 	var rng := RandomNumberGenerator.new()
 	rng.seed = p.seed_used
-	for i in range(total - 1, 0, -1):
-		var j := rng.randi_range(0, i)
-		var t := order[i]; order[i] = order[j]; order[j] = t
-	order.resize(mini(total, MAX_PROPS))
+	_shuffle(big_ones, rng)
 	# Fewer trees than the real planet has: make each one bigger to keep the forests full.
-	var grow := minf(sqrt(float(total) / order.size()), MAX_PROP_SCALE)
+	var grow := clampf(sqrt(float(big_ones.size()) / MAX_PROPS), 1.0, MAX_PROP_SCALE)
+	var order := big_ones
+	order.resize(mini(order.size(), MAX_PROPS))
+	# The room that is left is shared fairly, rarest kind first, so rare things stay.
+	var kinds := small_ones.keys()
+	kinds.sort_custom(func(a, b): return small_ones[a].size() < small_ones[b].size())
+	for k in kinds.size():
+		var list: PackedInt32Array = small_ones[kinds[k]]
+		_shuffle(list, rng)
+		list.resize(mini(list.size(), (MAX_PROPS - order.size()) / (kinds.size() - k)))
+		order.append_array(list)
 
 	var groups := {}
 	var region_shift := 2 * (p._subdiv - 1)
@@ -182,8 +244,12 @@ func _add_props(p: Planet, faces: PackedInt32Array, pos: PackedVector3Array, shi
 			# Stand on the exported ground, which is coarser than the real one.
 			var dir := xf.origin.normalized()
 			var f := p._prop_face[i] >> shift
-			var a := pos[faces[f * 3]]
-			var normal := (pos[faces[f * 3 + 1]] - a).cross(pos[faces[f * 3 + 2]] - a)
+			var ground := faces
+			if _fine[f] == 1:
+				f = p._prop_face[i]
+				ground = p._faces
+			var a := pos[ground[f * 3]]
+			var normal := (pos[ground[f * 3 + 1]] - a).cross(pos[ground[f * 3 + 2]] - a)
 			where.append(dir * (normal.dot(a) / normal.dot(dir)))
 			size.append(xf.basis.get_scale() * grow / Planet.radius)
 			var q := xf.basis.get_rotation_quaternion()
@@ -201,6 +267,12 @@ func _add_props(p: Planet, faces: PackedInt32Array, pos: PackedVector3Array, shi
 			"_COLOR_0": _add_accessor(tint, USHORT, "VEC3", n, true),
 		}}}
 	return order.size()
+
+
+static func _shuffle(list: PackedInt32Array, rng: RandomNumberGenerator) -> void:
+	for i in range(list.size() - 1, 0, -1):
+		var j := rng.randi_range(0, i)
+		var t := list[i]; list[i] = list[j]; list[j] = t
 
 
 func _add_prop_mesh(pname: String, mesh: Mesh, plain: int) -> int:
@@ -261,6 +333,9 @@ func _places(p: Planet) -> Array:
 		if p._vert_elev[i] > p._vert_elev[peak]:
 			peak = i
 	var out := [{"name": "Highest peak", "dir": _list(p._verts[peak])}]
+	var volcano = p.get("_volcano_dir")  # the exact middle of the cone
+	if volcano is Vector3 and volcano != Vector3.ZERO:
+		out.append({"name": "Volcano", "dir": _list(volcano)})
 	var shift := 2 * maxi(p._subdiv - 2, 0)  # 320 areas
 	var best := {}  # biome -> [face count, direction]
 	for area in p._face_biome.size() >> shift:
@@ -274,7 +349,7 @@ func _places(p: Planet) -> Array:
 			if b > Planet.Biome.FRESH_WATER and count[b] > best.get(b, [0])[0]:
 				best[b] = [count[b], sum[b].normalized()]
 	for b in Planet.BIOME_NAMES.size():
-		if best.has(b):
+		if best.has(b) and Planet.BIOME_NAMES[b] != "Volcano":
 			out.append({"name": Planet.BIOME_NAMES[b], "dir": _list(best[b][1])})
 	return out
 
