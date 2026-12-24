@@ -1,0 +1,48 @@
+"""Talks to the real planet: tools/brain_link_server.gd runs the world, this gives the
+AI core its senses and events back. One agent for now (build step 3: "one dumb agent")."""
+from __future__ import annotations
+
+import json
+import socket
+
+import numpy as np
+
+from .body import ORGANS
+from .interface import ACTION_DIM, INTERO_SLICE, SensorFrame, WorldEvents
+
+
+class GodotLink:
+    def __init__(self, capacity: int, slot: int = 0, port: int = 8765, sight: float = 15.0):
+        self.capacity, self.slot, self.sight = capacity, slot, sight
+        self.sock = socket.create_connection(("127.0.0.1", port))
+        self.file = self.sock.makefile("r")
+        self.debug: dict = {}
+        self.raw_events: dict = {}
+
+    def step(self, actions: np.ndarray, rays: int, eyesight: float = 1.0, *, debug: bool = False,
+             skip_seconds: float = 0.0) -> tuple[SensorFrame, WorldEvents]:
+        """Send one action vector, let the world run one brain tick, return what it feels like."""
+        assert len(actions) == ACTION_DIM
+        msg = {"actions": [float(a) for a in actions], "rays": int(rays),
+               "sight": float(self.sight * eyesight), "debug": debug, "skip_seconds": skip_seconds}
+        self.sock.sendall((json.dumps(msg) + "\n").encode())
+        reply = self.file.readline()
+        if not reply:
+            raise ConnectionError("the world stopped")
+        d = json.loads(reply)
+        self.debug = d.get("debug", {})
+        e = self.raw_events = d["events"]
+        frame = SensorFrame.empty(self.capacity)
+        frame.values[self.slot, : INTERO_SLICE.start] = d["senses"]
+        ev = WorldEvents()
+        for name in ("ate_kcal", "drank", "ambient_temp", "light", "effort", "holding"):
+            arr = np.full(self.capacity, 20.0 if name == "ambient_temp" else 0.0, np.float32)
+            arr[self.slot] = e[name]
+            setattr(ev, name, arr)
+        ev.ate_vitamins = ev.ate_kcal * 0.25
+        ev.damage = np.zeros((self.capacity, len(ORGANS)), np.float32)
+        ev.damage[self.slot, ORGANS.index("skin_fat")] = 0.02 * e["hurt"]
+        return frame, ev
+
+    def close(self):
+        self.sock.close()

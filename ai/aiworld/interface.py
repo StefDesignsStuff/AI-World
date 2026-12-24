@@ -85,6 +85,13 @@ ACTIONS = (
     "attach",      # combine / tie the held object onto another
     "sleep",       # lie down; falls asleep only if tired enough
     "mate",
+    # Fine body control, used by the Godot body (body/brain_link.gd).
+    "run",
+    "crouch",      # kneel, to reach the ground
+    "press",       # press the held thing down
+    "hand_side",   # which hand grab/drop/throw/push/hit/eat uses: < 0 left, >= 0 right
+    "left_x", "left_y", "left_z",     # where each hand goes, relative to its rest pose:
+    "right_x", "right_y", "right_z",  # x right, y up, z back (so -z reaches forward)
 )
 ACTION_DIM = len(ACTIONS)
 TRIGGER_THRESHOLD = 0.5
