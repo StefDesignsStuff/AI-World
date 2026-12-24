@@ -11,11 +11,14 @@ signal extinguished(obj: SandboxObject)
 signal burnt_out(obj: SandboxObject)
 signal broke(obj: SandboxObject, pieces: Array)
 
-enum Shape { BOX, CYLINDER, SPHERE }
+signal changed_material(obj: SandboxObject, from_name: String)
+
+enum Shape { BOX, CYLINDER, SPHERE, BOWL }
 
 var mat: SandboxMaterial
 var shape_kind: Shape = Shape.BOX
 ## BOX: full extents. CYLINDER: x = diameter, y = length. SPHERE: x = diameter.
+## BOWL: x = z = outer diameter, y = height; opening along local +Y.
 var size: Vector3 = Vector3.ONE * 0.1
 
 # --- state the world can change ---
@@ -27,6 +30,14 @@ var integrity: float = 1.0         ## 0 = breaks apart
 var sharpness: float = 0.0         ## 0..1, grows with grinding and brittle breaks
 var initial_mass: float = 1.0
 var dormant: bool = false
+# --- heat and water changing what it is (see MaterialChanges) ---
+var cook_dose: float = 0.0         ## heat collected above cooking temperature
+var char_dose: float = 0.0         ## heat collected above charring temperature
+var bake_dose: float = 0.0         ## heat collected above firing temperature (clay)
+# --- clay shaping and holding water (see ClayForm) ---
+var hollow: float = 0.0            ## 0..1, how far a lump of wet clay has been pressed into a bowl
+var press_dir_local := Vector3.ZERO  ## where the presses came from, summed
+var water_kg: float = 0.0          ## water held inside a bowl
 
 # --- filled during physics, read by thermal / flex / hands ---
 var pending_friction_heat: float = 0.0   ## joules waiting for the thermal tick
@@ -99,8 +110,25 @@ func volume() -> float:
 			return PI * pow(size.x * 0.5, 2) * size.y
 		Shape.SPHERE:
 			return 4.0 / 3.0 * PI * pow(size.x * 0.5, 3)
+		Shape.BOWL:
+			return ClayForm.bowl_clay_volume(size)
 		_:
 			return size.x * size.y * size.z
+
+
+## Outside surface (m^2): what heat leaks out through.
+func surface_area() -> float:
+	match shape_kind:
+		Shape.CYLINDER:
+			var r := size.x * 0.5
+			return TAU * r * size.y + TAU * r * r
+		Shape.SPHERE:
+			return PI * size.x * size.x
+		Shape.BOWL:
+			var r := size.x * 0.5
+			return 2.0 * (TAU * r * size.y + PI * r * r)
+		_:
+			return 2.0 * (size.x * size.y + size.y * size.z + size.x * size.z)
 
 
 func min_dimension() -> float:
@@ -109,6 +137,8 @@ func min_dimension() -> float:
 			return min(size.x, size.y)
 		Shape.SPHERE:
 			return size.x
+		Shape.BOWL:
+			return ClayForm.wall(size)
 		_:
 			return min(size.x, min(size.y, size.z))
 
@@ -181,6 +211,10 @@ func _build_collision_and_mesh() -> void:
 			m.radial_segments = 7
 			m.rings = 4
 			mesh = m
+		Shape.BOWL:
+			mesh = null
+			cs = null
+			ClayForm.build_bowl(self)
 		_:
 			var s := BoxShape3D.new()
 			s.size = size
@@ -188,9 +222,10 @@ func _build_collision_and_mesh() -> void:
 			var m := BoxMesh.new()
 			m.size = size
 			mesh = m
-	add_child(cs)
+	if cs:
+		add_child(cs)
 	_mesh_instance = MeshInstance3D.new()
-	_mesh_instance.mesh = mesh
+	_mesh_instance.mesh = mesh if mesh else ClayForm.bowl_mesh(size)
 	_render_mat = StandardMaterial3D.new()
 	_render_mat.albedo_color = mat.color
 	_render_mat.roughness = 0.9
@@ -240,6 +275,8 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		e[4] += 1
 	_age_pair_forces(pairs, dt)
 	_unsquash_from_ground(state)
+	if mat.changes.has("shape"):
+		ClayForm.step(self, state, pairs, dt)
 	var v_self := _avg_velocity()
 	var w_self := _avg_angular()
 	for id in pairs.keys():
@@ -345,7 +382,7 @@ func _rolling_resistance(state: PhysicsDirectBodyState3D, pairs: Dictionary, dt:
 	# a steady brake (squashing the soil and bark), so a round thing on a
 	# gentler slope than about crr stops. Only while it is rolling, so it can
 	# still fall asleep once stopped.
-	if pairs.is_empty() or pushed or shape_kind == Shape.BOX or hands_holding > 0:
+	if pairs.is_empty() or pushed or shape_kind == Shape.BOX or shape_kind == Shape.BOWL or hands_holding > 0:
 		return
 	var w := state.angular_velocity
 	var spin := w.length()
@@ -520,8 +557,15 @@ func break_apart() -> void:
 				piece_size.x *= 0.5
 		_:
 			piece_size = size - axis * size * 0.5
+	var piece_kind := shape_kind
+	if shape_kind == Shape.BOWL:
+		# A pot breaks into curved-ish shards; flat boxes will do.
+		piece_kind = Shape.BOX
+		piece_size = Vector3(size.x * 0.5, size.y * 0.7, ClayForm.wall(size))
+		axis = Vector3.RIGHT
+		water_kg = 0.0
 	var pieces: Array = []
-	var piece_min: float = piece_size.x if shape_kind != Shape.BOX else min(piece_size.x, min(piece_size.y, piece_size.z))
+	var piece_min: float = piece_size.x if piece_kind != Shape.BOX else min(piece_size.x, min(piece_size.y, piece_size.z))
 	if piece_min >= min_piece:
 		var sharp_gain: float = mat.brittleness * float(SandboxPhysics.t("impact", "sharp_bonus_on_break", 0.5))
 		# Pieces must not start inside each other: overlapping halves were shot
@@ -531,7 +575,7 @@ func break_apart() -> void:
 		if shape_kind == Shape.SPHERE:
 			offset = global_transform.basis * Vector3(piece_size.x * 0.5 + gap, 0, 0)
 		for side in [-1.0, 1.0]:
-			var p := SandboxObject.create(mat.name, shape_kind, piece_size)
+			var p := SandboxObject.create(mat.name, piece_kind, piece_size)
 			get_parent().add_child(p)
 			p.global_transform = Transform3D(global_transform.basis, global_position + offset * side)
 			p.temperature = temperature
@@ -597,7 +641,11 @@ func touch_temperature() -> float:
 func update_visual_state() -> void:
 	var glow_start: float = SandboxPhysics.t("heat", "glow_start_temp", 250.0)
 	var hot := touch_temperature()
-	var col := mat.color.lerp(Color(0.12, 0.08, 0.05), clampf(1.0 - mass / max(initial_mass, 0.0001), 0.0, 0.9))
+	var own := mass - water_kg
+	var col := mat.color.lerp(Color(0.12, 0.08, 0.05), clampf(1.0 - own / max(initial_mass, 0.0001), 0.0, 0.9))
+	# Cooking browns it.
+	if mat.changes.has("cook"):
+		col = col.lerp(Color(0.45, 0.25, 0.12), MaterialChanges.cooked(self) * 0.8)
 	col = col.darkened(wetness * 0.3)
 	_render_mat.albedo_color = col
 	if hot > glow_start:
@@ -607,7 +655,7 @@ func update_visual_state() -> void:
 		_render_mat.emission_energy_multiplier = k * 3.0
 	else:
 		_render_mat.emission_enabled = false
-	var s := pow(clampf(mass / max(initial_mass, 0.0001), 0.15, 1.0), 1.0 / 3.0)
+	var s := pow(clampf(own / max(initial_mass, 0.0001), 0.15, 1.0), 1.0 / 3.0)
 	_mesh_instance.scale = Vector3.ONE * s
 	if _flame:
 		var f := 0.8 + 0.4 * sin(Time.get_ticks_msec() * 0.02 + get_instance_id())
@@ -753,3 +801,33 @@ func set_dormant(on: bool) -> void:
 	else:
 		freeze = false
 		sleeping = false
+
+
+## Turns into another material in place (wet clay drying hard, meat to charcoal).
+## Keeps its mass, shape, temperature and doses; only what it is made of changes.
+func change_material(new_name: String) -> void:
+	var old := mat.name
+	var m := SandboxPhysics.material(new_name)
+	if m == null or m == mat:
+		return
+	mat = m
+	name = "%s_%s" % [mat.name, Shape.keys()[shape_kind].to_lower()]
+	var pm := PhysicsMaterial.new()
+	pm.friction = mat.friction
+	pm.bounce = 0.05 if mat.hardness > 3.0 else 0.0
+	physics_material_override = pm
+	if burning and not mat.can_burn():
+		extinguish()
+	if _render_mat:
+		_render_mat.albedo_color = mat.color
+	changed_material.emit(self, old)
+
+
+## Energy a body gets from 1 kg of this right now (cooked meat gives more).
+func food_kcal_per_kg() -> float:
+	return MaterialChanges.kcal_per_kg(self)
+
+
+## 0..1: how much of a sick stomach this carries (raw meat high, cooked none).
+func food_germs() -> float:
+	return MaterialChanges.germs(self)

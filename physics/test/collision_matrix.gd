@@ -14,7 +14,7 @@ extends SceneTree
 
 const RIGID := [
 	"stick", "green_stick", "log", "stone", "flint", "grass_bundle",
-	"leaf", "resin", "mud", "bone", "board", "berry",
+	"leaf", "resin", "mud", "bone", "board", "berry", "clay", "meat",
 ]
 const FAR_ORIGIN := Vector3(16900.0, 16900.0, 0.0)
 

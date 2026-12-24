@@ -22,6 +22,11 @@ var specific_heat: float = 1000.0    ## J / (kg K)
 var absorbency: float = 0.0          ## 0..1, how quickly it soaks water
 var stickiness: float = 0.0          ## 0..1, sticks to things pressed against it
 var food_kcal_per_kg: float = 0.0    ## 0 = not food. Bodies digest this much energy per kg eaten
+var germs: float = 0.0               ## 0..1, chance-ish of a sick stomach when eaten raw. Cooking kills them
+var drying_speed: float = 1.0        ## how fast its water dries out compared to wood (meat holds water)
+## How heat and water turn it into something else (clay -> wet clay, raw ->
+## cooked -> charcoal). See MaterialChanges and the "changes" entries in the json.
+var changes: Dictionary = {}
 
 
 static func from_dict(mat_name: String, d: Dictionary) -> SandboxMaterial:
@@ -46,6 +51,9 @@ static func from_dict(mat_name: String, d: Dictionary) -> SandboxMaterial:
 	m.absorbency = d.get("absorbency", m.absorbency)
 	m.stickiness = d.get("stickiness", m.stickiness)
 	m.food_kcal_per_kg = d.get("food_kcal_per_kg", m.food_kcal_per_kg)
+	m.germs = d.get("germs", m.germs)
+	m.drying_speed = d.get("drying_speed", m.drying_speed)
+	m.changes = d.get("changes", {})
 	return m
 
 

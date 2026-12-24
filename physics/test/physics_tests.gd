@@ -32,6 +32,8 @@ func _run_all() -> void:
 		"test_throw", "test_knapping", "test_dry_stick_snaps", "test_sapling_springs_back",
 		"test_sticky_attach", "test_sapling_stands", "test_branch_springs_back", "test_thick_branch_snaps_first",
 		"test_leaves_shake_off", "test_pluck_leaf", "test_vine_pulled_down", "test_plant_spawner", "test_vine_rests_on_planet",
+		"test_clay_soft_wet_hard_dry", "test_press_clay_into_bowl", "test_clay_fires_in_fire",
+		"test_bowl_holds_water", "test_meat_cooks_then_chars", "test_raw_meat_stays_raw",
 	]
 	for t in tests:
 		if _only != "" and not (t in _only.split(",")):
@@ -614,3 +616,186 @@ func test_vine_rests_on_planet() -> void:
 		m = maxf(m, fb.pos[j].distance_to(fb.prev[j]))
 	check(fb.resting, "a vine hanging on the planet falls asleep (still moving %.1f mm a step)" % (m * 1000.0))
 	SandboxPhysics.use_flat_gravity(root.get_world_3d())
+
+
+# ---------------------------------------------------------------- clay and cooking
+
+## A small campfire: dry sticks in a pile with grass under them, lit.
+func _campfire(at: Vector3) -> Array:
+	var parts: Array = []
+	var grass: SandboxObject = spawn("grass_bundle", at + Vector3(0, 0.04, 0))
+	parts.append(grass)
+	for k in 6:
+		parts.append(_fire_stick(at, TAU * k / 6.0))
+	await frames(30)
+	for p in parts:
+		p.ignite()
+	return parts
+
+
+## A stick lying with its end in the middle of the fire, like spokes of a wheel
+## (whatever sits on the middle is in the flames).
+func _fire_stick(at: Vector3, a: float) -> SandboxObject:
+	var dir := Vector3(cos(a), 0, sin(a))
+	var s := obj("wood_dry", SandboxObject.Shape.CYLINDER, Vector3(0.035, 0.5, 0.035), at + dir * 0.27 + Vector3(0, 0.02, 0))
+	s.global_basis = Basis(dir.cross(Vector3.UP), dir, Vector3.UP).orthonormalized()
+	return s
+
+
+## Keeps a fire going: whatever burnt away gets a new burning stick (a person
+## feeding the fire), so a test can cook for minutes.
+func _feed_fire(at: Vector3, fire: Array) -> void:
+	for i in fire.size():
+		if not is_instance_valid(fire[i]) or not fire[i].burning:
+			var s := _fire_stick(at, TAU * i / float(fire.size()))
+			s.ignite()
+			fire[i] = s
+
+
+func test_clay_soft_wet_hard_dry() -> void:
+	var lump: SandboxObject = spawn("clay", Vector3(0, 0.07, 0))
+	await frames(10)
+	check(lump.mat.name == "clay_wet", "a fresh lump of clay is wet and soft")
+	lump.wetness = 0.05
+	await seconds(1.5)
+	check(lump.mat.name == "clay", "dried out it turns into hard clay")
+	check(lump.mat.hardness > SandboxPhysics.material("clay_wet").hardness * 4.0, "dry clay is much harder")
+	lump.wetness = 0.6
+	await seconds(1.5)
+	check(lump.mat.name == "clay_wet", "wet again it goes soft again")
+
+
+## A hand pressing down on a lump of wet clay with its thumb makes a bowl that
+## opens upwards. Pressing with a broad board does nothing.
+func test_press_clay_into_bowl() -> void:
+	var lump: SandboxObject = spawn("clay", Vector3(0, 0.07, 0))
+	var other: SandboxObject = spawn("clay", Vector3(1, 0.07, 0))
+	var board := obj("wood_dry", SandboxObject.Shape.BOX, Vector3(0.3, 0.03, 0.3), Vector3(1, 0.16, 0))
+	await frames(20)
+	var h := make_hand(Vector3(0, 0.14, 0))
+	h.strength = 300.0
+	var made := false
+	var i := 0
+	while i < 60 * 15:
+		if lump.shape_kind == SandboxObject.Shape.BOWL:
+			made = true
+			break
+		var top := lump.global_position + Vector3(0, lump.size.x * 0.5, 0)
+		h.global_position = top + Vector3(0, 0.01, 0)
+		h.push(lump, top, Vector3.DOWN, 0.15)
+		board.apply_central_force(Vector3.DOWN * 60.0)
+		i += 1
+		await physics_frame
+	check(made, "pressing a thumb into wet clay makes a bowl (%.0f s)" % (i / 60.0))
+	await seconds(1.0)
+	if made:
+		check(lump.global_basis.y.dot(Vector3.UP) > 0.8, "the bowl opens towards where it was pressed from")
+		check(lump.size.x > 0.12 and lump.size.x < 0.25, "a fist of clay makes a cup-sized bowl (%.0f cm across, holds %.2f l)" % [lump.size.x * 100.0, ClayForm.inner_volume(lump.size) * 1000.0])
+		check(absf(lump.volume() * lump.mat.density - lump.mass) < lump.mass * 0.02, "no clay appears or disappears")
+	check(other.shape_kind == SandboxObject.Shape.SPHERE, "a board pressed on clay just squashes it, no bowl")
+
+
+func _bowl(mat_name: String, at: Vector3) -> SandboxObject:
+	var d := ClayForm.diameter_for(4.0 / 3.0 * PI * pow(0.06, 3))
+	return obj(mat_name, SandboxObject.Shape.BOWL, Vector3(d, d * ClayForm.HEIGHT_FRAC, d), at)
+
+
+## Water: one pond at x > 5 m, 0.3 m deep.
+func _pond(pos: Vector3) -> float:
+	return 1.0 if pos.x - _origin.x > 5.0 and pos.y - _origin.y < 0.3 else 0.0
+
+
+func test_bowl_holds_water() -> void:
+	SandboxPhysics.wetness_provider = _pond
+	var fired := _bowl("clay_fired", Vector3(6, 0.1, 0))
+	await seconds(3.0)
+	check(fired.water_kg > 0.4, "a bowl sitting in the pond fills (%.2f kg of water)" % fired.water_kg)
+	var full := fired.water_kg
+	# Lift it out onto dry ground.
+	fired.global_position = Vector3(2, 0.1, 0)
+	fired.linear_velocity = Vector3.ZERO
+	# An unbaked (dried) bowl with the same water poured in.
+	var unfired := _bowl("clay", Vector3(2, 0.1, 1))
+	await frames(5)
+	ClayForm.pour(unfired, full)
+	await seconds(5.0)
+	check(fired.water_kg > full * 0.95, "carried out, a baked bowl keeps its water (%.2f kg)" % fired.water_kg)
+	check(fired.mass > fired.volume() * fired.mat.density + full * 0.9, "the water makes it heavier")
+	var slumped := false
+	var i := 0
+	while i < 60 * 120:
+		if not is_instance_valid(unfired) or unfired.shape_kind == SandboxObject.Shape.SPHERE:
+			slumped = true
+			break
+		i += 1
+		await physics_frame
+	check(slumped, "an unbaked bowl soaks up its water and slumps back into a lump (%.0f s)" % (i / 60.0))
+	await seconds(3.0)
+	check(fired.water_kg > full * 0.9 and fired.shape_kind == SandboxObject.Shape.BOWL, "the baked one still holds it")
+	# Tip it over.
+	fired.apply_torque_impulse(Vector3(0, 0, 1) * 0.6)
+	await seconds(3.0)
+	check(fired.water_kg < full * 0.3, "tipped over, it spills (%.2f kg left)" % fired.water_kg)
+	SandboxPhysics.wetness_provider = Callable()
+
+
+func test_clay_fires_in_fire() -> void:
+	var at := Vector3(0, 0, 0)
+	var fire := await _campfire(at)
+	var bowl := _bowl("clay", at + Vector3(0, 0.12, 0))
+	var peak := 0.0
+	var fired := false
+	var i := 0
+	while i < 60 * 480:
+		if i % 60 == 0:
+			_feed_fire(at, fire)
+		peak = maxf(peak, bowl.temperature)
+		if bowl.mat.name == "clay_fired":
+			fired = true
+			break
+		i += 1
+		await physics_frame
+	check(fired, "a dry clay bowl in a fire bakes into pottery (%.0f s, hottest %.0f C)" % [i / 60.0, peak])
+	bowl.wetness = 0.8
+	await seconds(1.0)
+	check(bowl.mat.name == "clay_fired", "baked pottery doesn't go soft again when wet")
+
+
+func test_meat_cooks_then_chars() -> void:
+	var at := Vector3(0, 0, 0)
+	var fire := await _campfire(at)
+	var meat: SandboxObject = spawn("meat", at + Vector3(0, 0.12, 0))
+	var raw_kcal := meat.food_kcal_per_kg()
+	check(meat.food_germs() > 0.9, "raw meat carries germs")
+	var cooked_at := -1.0
+	var kcal_cooked := 0.0
+	var charred := false
+	var peak := 0.0
+	var i := 0
+	while i < 60 * 300:
+		if i % 60 == 0:
+			_feed_fire(at, fire)
+		peak = maxf(peak, meat.temperature)
+		if cooked_at < 0.0 and MaterialChanges.cooked(meat) >= 1.0:
+			cooked_at = i / 60.0
+			kcal_cooked = meat.food_kcal_per_kg()
+			check(meat.food_germs() < 0.01, "cooked through, the germs are gone (%.0f s, %.0f C)" % [cooked_at, meat.temperature])
+			check(meat.temperature <= 101.0, "while it still has its water it stays at 100 C or below")
+		if meat.mat.name == "charcoal":
+			charred = true
+			break
+		i += 1
+		await physics_frame
+	check(cooked_at > 0.0, "meat over a fire cooks (hottest %.0f C)" % peak)
+	check(kcal_cooked > raw_kcal * 1.2, "cooked meat gives more energy (%.0f vs %.0f kcal/kg)" % [kcal_cooked, raw_kcal])
+	check(charred, "left on the fire long after, it turns to charcoal (%.0f s)" % (i / 60.0))
+	if charred:
+		check(meat.food_kcal_per_kg() == 0.0, "charcoal is not food")
+		check(charred and i / 60.0 > cooked_at + 20.0, "there is a good while between cooked and burnt")
+
+
+func test_raw_meat_stays_raw() -> void:
+	var meat: SandboxObject = spawn("meat", Vector3(0, 0.05, 0))
+	await seconds(20.0)
+	check(MaterialChanges.cooked(meat) == 0.0 and meat.mat.name == "meat", "meat lying in the air doesn't cook")
+	check(meat.wetness > 0.6, "and doesn't dry out within minutes (wetness %.2f)" % meat.wetness)

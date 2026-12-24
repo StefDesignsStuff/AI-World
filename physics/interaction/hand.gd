@@ -182,6 +182,10 @@ func push(target: Node3D, at_point: Vector3, direction: Vector3, effort: float =
 	if target is RigidBody3D and not target.freeze:
 		target.apply_force(f, at_point - target.global_position)
 		target.sleeping = false
+		if target is SandboxObject:
+			# A thumb pressing into wet clay dents it.
+			var thumb: float = SandboxPhysics.t("hands", "thumb_width", 0.022)
+			ClayForm.press(target, at_point, direction, f.length(), thumb, get_physics_process_delta_time())
 		return true
 	if target is FlexBody:
 		var i: int = target.nearest_particle(at_point)
