@@ -10,12 +10,8 @@ extends Node3D
 ##   B .... drop a test boulder where you look (checks gravity + ground)
 ##   H .... hide / show the HUD
 ##   , . / . sky time slower / faster / normal, O orbit lines (see sky/sky_system.gd)
-<<<<<<< HEAD
 ##   J .... try the weather: real / clear / rain / storm / fog (see sky/weather.gd)
-##   F9 ... run the PC benchmark (physics objects + bigger planets)
-=======
 ##   F4 ... run the PC benchmark (physics objects + bigger planets)
->>>>>>> origin/main
 
 var planet: Planet
 var camera: OverviewCamera
