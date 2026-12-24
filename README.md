@@ -224,6 +224,8 @@ models/                    your Blender models (optional)
 camera/overview_camera.gd  the free camera
 body/agent_body.gd         THE body (agents + player): walking on the sphere, swimming,
                            two hands, grab/drop/throw/push/hit/attach/eat, touch senses
+body/lidar_eyes.gd         the AI's 1,000 lidar dots: where they point, what is around them
+native/                    the fast part of the eyes in C (built files included; build.sh)
 body/body_controls.gd      what a body can be told each tick (keyboard now, brain later)
 player/human_player.gd     keyboard + mouse -> BodyControls, third-person/eyes camera, spawning
 player/player_hud.gd       help text, what you look at / feel, event log (fire, knots)

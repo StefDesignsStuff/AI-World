@@ -122,25 +122,45 @@ func _rivers() -> void:
 			continue
 		tried += 1
 		b.place_at(pl.surface_point(mid.normalized(), false))
-		await frames(240)
+		for k in 10:   # deep rivers: it takes a while to come up
+			await frames(60)
+			if k > 2 and pl.water_at(b.global_position)["depth"] < 1.4:
+				break
 		var d: float = pl.water_at(b.global_position)["depth"]
 		var eyes: float = b.eye_transform().origin.length() - b.global_position.length()
 		if b.in_water and d < eyes:
 			floated += 1
 		else:
 			note += " [in_water %s, feet %.2f m under]" % [b.in_water, d]
-		# Swim for land: some way out has to exist.
-		var start := b.global_position
-		for k in 8:
-			b.controls.turn = TAU / 8.0
+		# Swim for the nearest shore, from about 8 m away (rivers are wide on a big planet).
+		var up := b.up_dir()
+		var shores := []
+		for k in 16:
+			var way := b.heading.rotated(up, TAU * k / 16.0)
+			for ring in range(3, 200, 3):
+				var p := pl.surface_point((b.global_position + way * ring).normalized(), false)
+				if pl.water_at(p)["depth"] < -0.3:
+					shores.append([ring, p])
+					break
+		shores.sort_custom(func(x, y): return x[0] < y[0])
+		var here := b.global_position
+		var got_out := false
+		for try in mini(4, shores.size()):   # one steep bank is fine, four are not
+			var shore: Vector3 = shores[try][1]
+			var to_land := (shore - here).slide(up)
+			var from := shore - to_land.normalized() * minf(to_land.length(), 8.0)
+			b.place_at(from.normalized() * (Planet.radius + pl._face_wlevel[fi] - 1.0), to_land.normalized())
 			b.controls.move = Vector2(0, 1)
 			b.controls.run = true
-			await frames(300)
-			if not b.in_water and b.is_on_floor():
-				out += 1
+			for k in 20:
+				await frames(60)
+				if not b.in_water and b.is_on_floor():
+					got_out = true
+					break
+			b.controls.reset()
+			if got_out:
 				break
-			b.global_position = start
-		b.controls.reset()
+		out += int(got_out)
 		if tried >= 8:
 			break
 	check(tried > 0 and floated == tried, "rivers: the body floats with its head out in %d of %d%s" % [floated, tried, note])
