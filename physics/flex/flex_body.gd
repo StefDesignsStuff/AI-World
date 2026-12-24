@@ -209,14 +209,20 @@ func _hang_tails(n: int) -> void:
 		var d := pos[i + 1] - pos[i]
 		var l := d.length()
 		if l > limit and inv_mass[i + 1] > 0.0:
-			pos[i + 1] = pos[i] + d * (limit / l)
+			# Move prev along too: the clamp must not turn into speed (it did,
+			# and hanging vines shook forever where the gravity is tilted).
+			var fix := pos[i] + d * (limit / l) - pos[i + 1]
+			pos[i + 1] += fix
+			prev[i + 1] += fix
 	for i in range(first, 0, -1):
 		if contact_timer[i - 1] > 0.0 or self_contact_timer[i - 1] > 0.0:
 			break
 		var d := pos[i - 1] - pos[i]
 		var l := d.length()
 		if l > limit and inv_mass[i - 1] > 0.0:
-			pos[i - 1] = pos[i] + d * (limit / l)
+			var fix := pos[i] + d * (limit / l) - pos[i - 1]
+			pos[i - 1] += fix
+			prev[i - 1] += fix
 
 
 ## Makes the current shape the one it springs back to. `root` and `tip` are
@@ -311,6 +317,15 @@ func wants_flex_contacts(others: Array) -> bool:
 	return false
 
 
+## Built already at rest (a plant in its grown shape): skip settling.
+func start_asleep() -> void:
+	resting = true
+	_still_frames = 31
+	_spawn_checks = 0
+	for i in pos.size():
+		prev[i] = pos[i]
+
+
 func wake() -> void:
 	resting = false
 	_aabb_frame = -1
@@ -322,6 +337,7 @@ func begin_substep(h: float) -> void:
 	if _frame_start.size() != pos.size() or _frame_start.is_empty():
 		_frame_start = pos.duplicate()
 	var damping: float = SandboxPhysics.t("flex", "damping", 0.995)
+	var max_speed: float = SandboxPhysics.t("flex", "max_speed", 25.0)
 	var g := SandboxPhysics.gravity_at(center())
 	var gh2 := g * h * h
 	var dead: Array = []
@@ -338,6 +354,11 @@ func begin_substep(h: float) -> void:
 			pos[i] = target
 			continue
 		var v := (pos[i] - prev[i]) * damping
+		# Nothing real in a rope moves faster than this; past it the solver is
+		# blowing up (a bit caught between two colliders), so don't let it fling.
+		var vmax := max_speed * h
+		if v.length_squared() > vmax * vmax:
+			v = v.normalized() * vmax
 		prev[i] = pos[i]
 		pos[i] += v + gh2
 
@@ -528,6 +549,18 @@ func _penetration(p: Vector3, o: SandboxObject) -> Array:
 	return [(xf.basis * n_local).normalized(), depth]
 
 
+## Only the terrain's triangle mesh can be seen from one side only. A ray from
+## inside a tree's convex trunk or canopy shape doesn't see it either, but that
+## bit is not under the ground: lifting it onto the canopy made hanging vines
+## jump metres and never rest.
+static func _is_one_sided(hit: Dictionary) -> bool:
+	var col := hit["collider"] as CollisionObject3D
+	if col == null:
+		return false
+	var owner_id := col.shape_find_owner(int(hit["shape"]))
+	return col.shape_owner_get_shape(owner_id, 0) is ConcavePolygonShape3D
+
+
 func collide_static(space: PhysicsDirectSpaceState3D, query: PhysicsShapeQueryParameters3D, h: float) -> void:
 	var sphere := query.shape as SphereShape3D
 	sphere.radius = radius
@@ -566,7 +599,7 @@ func collide_static(space: PhysicsDirectSpaceState3D, query: PhysicsShapeQueryPa
 			var reach := 1.0 if check_all else dig
 			var dq := PhysicsRayQueryParameters3D.create(pos[i] + up * reach, pos[i], query.collision_mask)
 			var dh := space.intersect_ray(dq)
-			if not dh.is_empty() and (dh["normal"] as Vector3).dot(up) > 0.3:
+			if not dh.is_empty() and (dh["normal"] as Vector3).dot(up) > 0.3 and _is_one_sided(dh):
 				var uq := PhysicsRayQueryParameters3D.create(pos[i], dh["position"], query.collision_mask)
 				if space.intersect_ray(uq).is_empty():
 					pos[i] = dh["position"] + dh["normal"] * radius
