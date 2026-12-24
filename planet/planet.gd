@@ -84,7 +84,9 @@ var _prop_nodes := {}        # prop chunk -> Array[MultiMeshInstance3D]
 var _meshes := {}
 var _collider_info := {}     # prop type -> {"kind": "cyl"/"box", ...} measured from its mesh
 var _collider_shapes := {}   # "type:scale" -> Shape3D (shared between props)
-var _water_material: StandardMaterial3D
+var _water_material: ShaderMaterial
+var _tide_reach := PackedByteArray()  # 1 = dry face that high tide can flood
+var _max_tide := 0.0
 var _terrain_holder: Node3D
 var _prop_holder: Node3D
 
@@ -165,12 +167,9 @@ func _setup_materials() -> void:
 	# Leaves are single thin sheets, so draw both sides.
 	_props_material = _material.duplicate()
 	_props_material.cull_mode = BaseMaterial3D.CULL_DISABLED
-	_water_material = StandardMaterial3D.new()
-	_water_material.vertex_color_use_as_albedo = true
-	_water_material.vertex_color_is_srgb = true
-	_water_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_water_material.roughness = 0.3
-	_water_material.metallic_specular = 0.35
+	_water_material = ShaderMaterial.new()
+	_water_material.shader = load("res://planet/water.gdshader")
+	_water_material.set_shader_parameter("planet_radius", radius)
 
 
 ## Builds every node (terrain chunks, water, collision, props) from the data.
@@ -191,6 +190,7 @@ func _build_visuals() -> void:
 	_prop_holder.name = "Props"
 	add_child(_prop_holder)
 	_build_gravity()
+	_find_tide_reach()
 	_phase = "Building the ground"
 	var n_chunks := (_faces.size() / 3) >> _chunk_shift
 	for ch in n_chunks:
@@ -783,6 +783,8 @@ func _rebuild_terrain_chunk(ch: int) -> void:
 		var c := _vpos(ic)
 		_put_tri(verts, norms, cols, (fi - f0) * 3, a, b, c, _face_color(fi, a, b, c, snow_h))
 		var wl := _face_wlevel[fi]
+		if wl == NO_WATER and _tide_reach[fi] == 1:
+			wl = 0.0  # hidden under the beach until the tide lifts it
 		if wl != NO_WATER:
 			var r := radius + wl
 			_put_tri(wv, wn, wc, wused, _verts[ia] * r, _verts[ib] * r, _verts[ic] * r,
@@ -823,6 +825,51 @@ func _rebuild_terrain_chunk(ch: int) -> void:
 		_terrain_holder.add_child(w)
 		nodes.append(w)
 	_terrain_nodes[ch] = nodes
+
+
+## Called by the sky every frame: where the moons and the star pull the sea.
+func set_tide(tides: Array[Vector4]) -> void:
+	if _water_material:
+		_water_material.set_shader_parameter("tide", tides)
+
+
+## Finds the beaches: dry faces low enough for the highest tide AND connected to
+## the sea. They get a water triangle too, so the sea can come in over them.
+func _find_tide_reach() -> void:
+	_max_tide = SkySystem.max_tide()
+	_tide_reach = PackedByteArray()
+	_tide_reach.resize(_face_wlevel.size())
+	var todo := PackedInt32Array()
+	for fi in _face_wlevel.size():
+		if _face_wlevel[fi] == 0.0:
+			todo.append(fi)
+	while not todo.is_empty():
+		var fi := todo[todo.size() - 1]
+		todo.remove_at(todo.size() - 1)
+		for k in 3:
+			var v := _faces[fi * 3 + k]
+			if _vert_elev[v] >= _max_tide:
+				continue  # the sea can't pass this corner
+			for j in range(_v_face_start[v], _v_face_start[v + 1]):
+				var other := _v_faces[j]
+				if _tide_reach[other] == 0 and _face_wlevel[other] == NO_WATER:
+					_tide_reach[other] = 1
+					todo.append(other)
+
+
+## Same check for just the faces that were edited.
+func _update_tide_reach(faces: PackedInt32Array) -> void:
+	for fi in faces:
+		var wet := false
+		if _face_wlevel[fi] == NO_WATER:
+			for k in 3:
+				var v := _faces[fi * 3 + k]
+				if _vert_elev[v] < _max_tide:
+					for j in range(_v_face_start[v], _v_face_start[v + 1]):
+						var other := _v_faces[j]
+						if other != fi and (_face_wlevel[other] == 0.0 or _tide_reach[other] == 1):
+							wet = true
+		_tide_reach[fi] = 1 if wet else 0
 
 
 # ---------------------------------------------------------------- props
@@ -1334,6 +1381,7 @@ func _after_edit(faces: PackedInt32Array, fix_water := true) -> void:
 					_face_biome[fi] = Biome.GRASS
 		if not drowned.is_empty():
 			_remove_props_on_faces(drowned)
+	_update_tide_reach(faces)
 	var tchunks := {}
 	var pchunks := {}
 	for fi in faces:
@@ -1382,6 +1430,7 @@ func surface_point(dir: Vector3, on_water := true) -> Vector3:
 	var q := PhysicsRayQueryParameters3D.create(from, Vector3.ZERO, TERRAIN_LAYER)
 	var hit := space.intersect_ray(q)
 	var p: Vector3 = hit.position if hit else dir.normalized() * radius
-	if on_water and p.length() < radius:
-		p = dir.normalized() * radius  # stand on the water surface
+	var sea := radius + SkySystem.tide_at(dir)
+	if on_water and p.length() < sea:
+		p = dir.normalized() * sea  # stand on the water surface
 	return p
