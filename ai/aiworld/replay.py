@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from . import fastbrain
+
 
 class Window:
     """Collects T ticks for everyone, then hands them to the learner."""
@@ -76,3 +78,13 @@ class ReplayBuffer:
         logp = self.logp[ar, idx].T
         m0 = self.m0[ar, idx]
         return ok, X, A, R, reset, active, logp, m0
+
+    def replay_into(self, brain, agents: np.ndarray, rng: np.random.Generator, **hyper):
+        """Each of these agents relives one random stored window and learns from it."""
+        if not brain.fast:
+            ok, X, A, R, reset, active, logp, m0 = self.sample(agents, rng)
+            return brain.learn(X, A, R, m0, reset=reset, active=active, behaviour_logp=logp,
+                               agents=ok, **hyper)
+        dice = rng.random(self.count.shape[0])       # same dice as sample()
+        who = np.flatnonzero(agents & (self.count > 0))
+        return fastbrain.learn_replay(brain, self, who, (dice[who] * self.count[who]).astype(np.int64), **hyper)
