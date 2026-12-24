@@ -353,7 +353,7 @@ func _classify_and_shape(p_seed: int) -> void:
 	var detail := _make_noise(p_seed + 2, Tuning.num("terrain", "detail_frequency", 9.0), 3)
 	var freshn := _make_noise(p_seed + 4, Tuning.num("terrain", "fresh_water_frequency", 2.2), 3)
 	var tnoise := _make_noise(p_seed + 5, Tuning.num("climate", "temperature_noise_frequency", 2.0), 3)
-	var plateau_n := _make_noise(p_seed + 6, Tuning.num("terrain", "plateau_frequency", 3.0), 2)
+	var plateau_n := _make_noise(p_seed + 6, Tuning.num("terrain", "plateau_frequency", 5.0), 2)
 	var dune := _make_noise(p_seed + 7, 30.0, 1)
 	var coast_n := _make_noise(p_seed + 8, 3.0, 3)    # wobbly desert-continent coast
 	var dry_n := _make_noise(p_seed + 9, 4.0, 2)      # wobbly edge of the desert itself
@@ -598,7 +598,7 @@ func _classify_and_shape(p_seed: int) -> void:
 	var fungi_area := land_area * Tuning.num("surface", "fungi_share_of_land", 0.08)
 	var pscore := PackedFloat32Array(); pscore.resize(nf)
 	for fi in nf:
-		pscore[fi] = plat[fi] + 0.2 * clampf((raw[fi] - sea_thr) / maxf(mtn_thr - sea_thr, 0.0001), 0.0, 1.0)
+		pscore[fi] = plat[fi]
 	await _assign_top(pscore, free, area, fungi_area, Biome.FUNGI)
 
 	# 7. Cactus forest islands: whole small and mid islands that have no
@@ -1178,7 +1178,7 @@ func _rebuild_terrain_chunk(ch: int) -> void:
 	var f0 := ch << _chunk_shift
 	var f1 := (ch + 1) << _chunk_shift
 	var count := f1 - f0
-	var snow_h := Tuning.num("terrain", "lowland_height_m", 14.0) + Tuning.num("terrain", "mountain_height_m", 120.0) * 0.55
+	var snow_h := Tuning.num("terrain", "snow_line_m", 110.0)
 	var verts := PackedVector3Array(); verts.resize(count * 3)
 	var norms := PackedVector3Array(); norms.resize(count * 3)
 	var cols := PackedColorArray(); cols.resize(count * 3)
