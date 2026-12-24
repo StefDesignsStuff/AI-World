@@ -33,6 +33,7 @@ var in_body := false
 var _spot_rng := RandomNumberGenerator.new()
 var _watch_timer := 0.0
 var detail: DetailScatter
+var berries: BerryBushes
 
 
 func _ready() -> void:
@@ -50,6 +51,12 @@ func _ready() -> void:
 	sky = SkySystem.new()
 	sky.planet = planet
 	add_child(sky)
+	berries = BerryBushes.new()
+	berries.name = "BerryBushes"
+	berries.source = planet
+	berries.world = physics_world
+	berries.sky = sky
+	add_child(berries)
 	camera = OverviewCamera.new()
 	camera.name = "OverviewCamera"
 	camera.planet = planet
@@ -83,6 +90,7 @@ func _ready() -> void:
 func load_or_generate(path := Planet.WORLD_PATH) -> void:
 	_clear_boulders()
 	detail.clear()
+	berries.clear()
 	var ok := false
 	if Tuning.integer("world", "use_saved_world", 1) == 1:
 		ok = await planet.load_world(path)
@@ -96,6 +104,7 @@ func load_or_generate(path := Planet.WORLD_PATH) -> void:
 func regenerate(p_seed: int) -> void:
 	_clear_boulders()
 	detail.clear()
+	berries.clear()
 	await planet.generate(p_seed)
 	_after_planet_built()
 
@@ -114,6 +123,7 @@ func _clear_boulders() -> void:
 func _after_planet_built() -> void:
 	var p_seed := planet.seed_used
 	detail.clear()
+	berries.clear()
 	detail.world_seed = p_seed
 	sky.fit_planet()
 	camera.fit_planet()
@@ -150,6 +160,7 @@ func _spawn_body(p_seed: int) -> void:
 	_spot_rng.seed = p_seed
 	body = AgentBody.new()
 	body.name = "PlayerBody"
+	body.planet = planet
 	add_child(body)
 	body.event.connect(player_hud.log_event)
 	body.hurt.connect(func(part, p): player_hud.log_event("Ouch! %s hurts (%d%%)" % [part.replace("_", " "), int(p * 100.0)]))

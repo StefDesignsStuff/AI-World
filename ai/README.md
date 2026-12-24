@@ -7,7 +7,7 @@ stands in for the world so everything can be tested.
 ```
 pip install numpy pytest
 cd ai
-python -m pytest            # 34 tests, ~10 s
+python -m pytest            # 36 tests, ~10 s
 python scripts/berry_demo.py --ticks 6000   # blank brains in the stub world
 ```
 
@@ -33,7 +33,7 @@ python scripts/berry_demo.py --ticks 6000   # blank brains in the stub world
 * **Starter instincts** (`species.starter_instincts`): hungry -> grab + put in mouth, thirsty -> drink, pain -> back off, see kin -> turn toward them, tired -> lie down, baby -> cling. They live in the inherited reflex wiring `R`, which evolution can tune or lose but learning never edits.
 * **Curiosity fades with predictability**: pays for learning progress of the agent's own world-prediction (plus a small, capped surprise), so pure noise and already-known stuff stop paying.
 * **Sleep is chosen**: the `sleep` action lies down; you only fall asleep if sleepy (pressure + darkness, gene-shifted body clock). Wakes on its own inside a gene-set 100 sim-minute window, or from pain/a startle. While asleep the brain replays stored windows (importance-clipped) and tidies/repairs its wiring.
-* **Possession**: `tick(..., forced_actions={slot: actions})`. The agent records those actions as its own choice and learns from them.
+* **Possession**: `tick(..., forced_actions={slot: actions})`. The agent records those actions as its own choice and learns from them. It still gets tired: it falls asleep when it lies down tired, and wakes when you move it. Moves the brain would almost never pick itself teach at a limited speed, so long possessions do not wreck it.
 * **Anti reward hacking**: rest fades if you just lie there, social reward is capped, empathy only reacts to real suffering, boredom grows if nothing new happens, mating has a cool-down (the very first demo run found the "mate forever" loop, now patched).
 
 ## Plugging into the world later
@@ -41,10 +41,10 @@ python scripts/berry_demo.py --ticks 6000   # blank brains in the stub world
 Each brain tick the world fills `SensorFrame.values` (`[capacity, SENSOR_DIM]`: vision rays, sounds, touch) and a `WorldEvents` (what was eaten, damage, neighbours, kills, imitations...), calls `Population.tick`, and applies the returned `ActionFrame`. Births/deaths come back in the event log so the world can spawn or remove bodies. A first link for one agent exists:
 
 ```
-godot --headless --fixed-fps 60 --script res://tools/brain_link_server.gd     # the world
+godot --headless --fixed-fps 60 --script res://tools/brain_link_server.gd -- --no-plants     # the world
 ```
 
-and in Python `GodotLink` (`aiworld/godot_link.py`): `frame, events = link.step(actions, rays, eyesight)`, then `Population.tick(frame, events)`. The world waits while the brain thinks. On the Godot side `body/agent_senses.gd` makes the senses and `body/brain_link.gd` turns actions into `BodyControls`. Hearing is still empty because nothing in the world makes sound. Check: `godot --headless --fixed-fps 60 --script res://tests/senses_test.gd`.
+and in Python `GodotLink` (`aiworld/godot_link.py`): `frame, events = link.step(actions, rays, eyesight)`, then `Population.tick(frame, events)`. The world waits while the brain thinks. The eyes are a fan of 6-24 slices; each reports the one thing that stands out most in it and how high it is. On the Godot side `body/agent_senses.gd` makes the senses and `body/brain_link.gd` turns actions into `BodyControls`. Hearing is still empty because nothing in the world makes sound. Check: `godot --headless --fixed-fps 60 --script res://tests/senses_test.gd`.
 
 ## Speed (honest numbers)
 

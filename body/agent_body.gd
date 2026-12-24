@@ -41,6 +41,8 @@ var crouch_drop := 0.65
 var heading := Vector3.FORWARD     ## facing direction, flat on the ground
 var pitch := 0.0                   ## eyes up (+) / down (-), radians
 var in_water := false
+var planet: Planet                 ## knows where the water is (sea, lakes and rivers)
+var _water_face := -1
 var crouching := false
 var kcal_eaten := 0.0
 var walk_phase := 0.0
@@ -254,8 +256,7 @@ func _update_stance(delta: float) -> void:
 
 func _move_body(delta: float, up: Vector3) -> void:
 	var c := controls
-	# feet below the sea right now, tide included (m)
-	var depth := Planet.radius + SkySystem.tide_at(global_position) - global_position.length()
+	var depth := _water_depth()
 	in_water = depth > height * 0.55
 	var v := velocity
 	var v_up := up * v.dot(up)
@@ -290,6 +291,15 @@ func _move_body(delta: float, up: Vector3) -> void:
 		_step_over(wish.normalized(), up)
 	var flat_speed := (velocity - up * velocity.dot(up)).length()
 	walk_phase += flat_speed * delta * 3.2
+
+
+## How far the feet are under water right now (m, negative = above it).
+func _water_depth() -> float:
+	if planet == null:
+		return Planet.radius + SkySystem.tide_at(global_position) - global_position.length()
+	var w := planet.water_at(global_position, _water_face)
+	_water_face = w["face"]
+	return w["depth"]
 
 
 ## Something knee-high in the way (a log, a stone, a ledge): lift the foot over

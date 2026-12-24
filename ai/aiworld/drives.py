@@ -17,6 +17,8 @@ FEELINGS = (
     "imitation", "parent_bond", "baby_comfort", "mating", "sleep_deprivation",
 )
 
+COLLAPSE = 1.6   # this sleepy = you drop where you stand
+
 
 class Drives:
     def __init__(self, capacity: int, tuning):
@@ -109,7 +111,7 @@ class Drives:
         self.sleep_pressure = np.clip(self.sleep_pressure, 0.0, 2.0)
         # lying down is a choice; falling asleep needs tiredness (or total collapse)
         self.lying = alive & (want_sleep | self.asleep)
-        fall = awake & ((want_sleep & (sleepy > d.sleepy_threshold)) | (sleepy > 1.6))
+        fall = awake & ((want_sleep & (sleepy > d.sleepy_threshold)) | (sleepy > COLLAPSE))
         self.asleep |= fall
         self.wake_timer[fall] = -1.0
         # waking: rested and it's getting light -> gene-set wake time inside a 100 sim-min window
@@ -132,6 +134,10 @@ class Drives:
         self.rest_fresh = np.clip(self.rest_fresh, 0.0, 1.0)
         return sleepy
 
+    def wake(self, who: np.ndarray):
+        self.asleep &= ~who
+        self.wake_timer[who] = -1.0
+
     def deprivation_effects(self):
         """Too little sleep: worse learning and sloppier movement."""
         lr_scale = 1.0 - 0.7 * self.sleep_debt
@@ -143,7 +149,8 @@ class Drives:
         """Curiosity pays for *getting better at predicting* (learning progress) plus a small,
         capped surprise. Stuff you can already predict, or pure noise you never can, stops paying."""
         d = self.t.drives
-        e = np.where(alive, pred_err, 0.0)
+        # capped: being hopelessly wrong is no more interesting than being plain wrong
+        e = np.where(alive, np.minimum(pred_err, 1.0), 0.0)
         self.err_fast += d.curiosity_fast * (e - self.err_fast)
         self.err_slow += d.curiosity_slow * (e - self.err_slow)
         progress = np.maximum(0.0, self.err_slow - self.err_fast)
