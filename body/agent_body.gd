@@ -247,7 +247,8 @@ func _update_stance(delta: float) -> void:
 
 func _move_body(delta: float, up: Vector3) -> void:
 	var c := controls
-	var depth := Planet.radius - global_position.length()   # feet below sea level (m)
+	# feet below the sea right now, tide included (m)
+	var depth := Planet.radius + SkySystem.tide_at(global_position) - global_position.length()
 	in_water = depth > height * 0.55
 	var v := velocity
 	var v_up := up * v.dot(up)
@@ -257,7 +258,7 @@ func _move_body(delta: float, up: Vector3) -> void:
 	var speed := run_speed if c.run else walk_speed
 	if crouching:
 		speed = walk_speed * 0.5
-	var g := Planet.gravity_at(global_position)
+	var g := SkySystem.gravity_at(global_position)
 	if in_water:
 		speed = swim_speed * (1.6 if c.run else 1.0)
 		v_flat = v_flat.move_toward(wish * speed, 3.0 * delta)
