@@ -114,5 +114,6 @@ one-sided terrain).
 - Ropes ignore agent bodies (they collide with the ground and objects only).
 - Bending stiffness doesn't grow with thickness yet (a thick branch is as easy to
   bend as a thin one, it just snaps sooner).
-- A standing log or post blocks the body (there is no stepping over things).
+- The body steps over things up to 30 cm (`[body] step_height` in tuning.cfg);
+  anything taller blocks it, there is no climbing.
 - A Jolt warning about the job system can show once in headless runs; it is harmless.

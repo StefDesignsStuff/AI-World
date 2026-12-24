@@ -234,6 +234,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		e[3] += state.get_contact_local_position(i)
 		e[4] += 1
 	_age_pair_forces(pairs, dt)
+	_unsquash_from_ground(state)
 	var v_self := _avg_velocity()
 	var w_self := _avg_angular()
 	for id in pairs.keys():
@@ -324,6 +325,11 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 ## damped (the engine does it, so things still fall asleep normally).
 func _rolling_resistance(_state: PhysicsDirectBodyState3D, pairs: Dictionary, _dt: float) -> void:
 	var want: float = SandboxPhysics.t("contact", "rolling_damping", 2.0) if not pairs.is_empty() else _air_angular_damp
+	# A foot or leg shoving it: let it roll away (a log under a foot rolls).
+	for id in pairs:
+		if instance_from_id(id) is CharacterBody3D:
+			want = minf(want, SandboxPhysics.t("contact", "rolling_damping_pushed", 0.3))
+			break
 	if want != angular_damp:
 		angular_damp = want
 
@@ -634,6 +640,44 @@ func _process(_delta: float) -> void:
 ## Moves a freshly spawned thing up until it doesn't stick into the ground or
 ## anything else. Spawned half inside a slope, the engine shoved it out at speed:
 ## items jumped up by themselves and the hit could break them.
+## Something much heavier rolling over a small thing (a log over a resin ball,
+## a body standing on it, which counts as endlessly heavy) can squash it halfway
+## into the ground, and the one-sided terrain can't push back from there, so it
+## would drop out of the world. While (and shortly after) that happens, check it
+## hasn't ended up under the ground and put it back on top.
+var _stood_on_frames := 0
+
+func _unsquash_from_ground(state: PhysicsDirectBodyState3D) -> void:
+	for id in touching:
+		var other: Object = touching[id]
+		if other is CharacterBody3D or (other is RigidBody3D and (other as RigidBody3D).mass > mass * 3.0):
+			_stood_on_frames = 30
+			break
+	if _stood_on_frames <= 0:
+		return
+	_stood_on_frames -= 1
+	var o := state.transform.origin
+	var g := SandboxPhysics.gravity_at(o)
+	var up := -g.normalized() if g.length() > 0.01 else Vector3.UP
+	var q := PhysicsRayQueryParameters3D.create(o + up * 1.0, o, 1)
+	var hit := state.get_space_state().intersect_ray(q)
+	if hit.is_empty() or (hit["normal"] as Vector3).dot(up) < 0.3:
+		return
+	var col: Object = hit["collider"]
+	if not col is CollisionObject3D:
+		return
+	var owner_id: int = (col as CollisionObject3D).shape_find_owner(int(hit["shape"]))
+	var shp: Shape3D = (col as CollisionObject3D).shape_owner_get_shape(owner_id, 0)
+	if not shp is ConcavePolygonShape3D:
+		return   # under a log or a rock, not under the ground
+	var t := state.transform
+	t.origin = (hit["position"] as Vector3) + up * (max_dimension() * 0.5 + 0.005)
+	state.transform = t
+	var v := state.linear_velocity
+	if v.dot(up) < 0.0:
+		state.linear_velocity = v - up * v.dot(up)
+
+
 func lift_clear(up: Vector3 = Vector3.UP, max_lift: float = 1.5) -> void:
 	if not is_inside_tree():
 		return

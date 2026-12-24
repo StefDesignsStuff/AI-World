@@ -56,7 +56,9 @@
 
   "contact": {
     "_comment": "rolling_damping: how fast spin dies (per second) while touching something. Stands in for the squashing that brakes rolling and rocking in real life.",
-    "rolling_damping": 2.0
+    "rolling_damping": 2.0,
+    "_comment2": "rolling_damping_pushed: used instead while an agent's body is shoving it, so a log you walk into rolls away.",
+    "rolling_damping_pushed": 0.3
   },
 
   "plants": {

@@ -181,6 +181,7 @@ func test_eat() -> void:
 
 ## Fire plough by hand: kneel, hold a stick upright on a dry board, press and rub.
 func test_fire() -> void:
+	await clear_loose_items()
 	b.controls.crouch = true
 	await secs(1.0)
 	var up := b.up_dir()
@@ -306,9 +307,40 @@ func test_swim() -> void:
 	await secs(1.0)
 
 
+## Removes the starter pile and leftovers so a test starts on bare ground
+## (otherwise the new board can land on a stick from the pile).
+func clear_loose_items() -> void:
+	for n in main.physics_world.find_children("*", "SandboxObject", true, false):
+		n.queue_free()
+	await secs(0.2)
+
+
+## Turns the body to the direction where the ground ahead is flattest, so the
+## pile isn't laid down a hillside (where round things just roll away).
+func face_flattest_way(reach: float) -> void:
+	var up := b.up_dir()
+	var side := up.cross(Vector3.RIGHT if absf(up.x) < 0.9 else Vector3.FORWARD).normalized()
+	var best_dir := b.heading
+	var best_bump := INF
+	for k in 16:
+		var d := side.rotated(up, TAU * k / 16.0)
+		var bump := 0.0
+		for j in range(1, 11):
+			var q: Vector3 = main.planet.surface_point((b.global_position + d * reach * j / 10.0).normalized(), false)
+			bump = maxf(bump, absf(q.length() - b.global_position.length()))
+		if bump < best_bump:
+			best_bump = bump
+			best_dir = d
+	print("      flattest way ahead: ground within %.2f m over %.0f m" % [best_bump, reach])
+	b.place_at(main.planet.surface_point(b.global_position.normalized(), false), best_dir)
+	await secs(1.0)
+
+
 ## Walk straight through a row of every kind of item lying on the terrain.
 ## Nothing may fall into the ground, get flung, or stop or launch the body.
 func test_pile() -> void:
+	await clear_loose_items()
+	await face_flattest_way(5.0)
 	var up := b.up_dir()
 	var pw: PhysicsSandboxWorld = main.physics_world
 	var things: Array = []
