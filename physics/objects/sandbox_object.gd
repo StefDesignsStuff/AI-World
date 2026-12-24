@@ -198,6 +198,11 @@ func _build_collision_and_mesh() -> void:
 	add_child(_mesh_instance)
 
 
+## A nicer picture than the plain box / cylinder / ball. The physics shape stays.
+func set_look(mesh: Mesh) -> void:
+	_mesh_instance.mesh = mesh
+
+
 # ---------------------------------------------------------------- physics
 
 func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:

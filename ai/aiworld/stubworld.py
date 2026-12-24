@@ -93,7 +93,7 @@ class BerryField:
                 if o < 0:
                     x[n, base + 1] = 1.0
                     continue
-                x[n, base: base + RAY_DIM] = (1.0, bd[r] / sight[n], *RGB[o], S[o], K[o], *MK[o])
+                x[n, base: base + RAY_DIM] = (1.0, bd[r] / sight[n], *RGB[o], S[o], K[o], *MK[o], 0.0)
         # touch: something right next to me
         x[:, touch_index("torso", "temperature")] = 0.5
         # neighbors for social feelings

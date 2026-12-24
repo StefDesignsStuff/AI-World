@@ -8,7 +8,7 @@ import socket
 import numpy as np
 
 from .body import ORGANS
-from .interface import ACTION_DIM, INTERO_SLICE, SensorFrame, WorldEvents
+from .interface import ACTION_DIM, INTERO_SLICE, SensorFrame, WorldEvents, action_index
 
 
 class GodotLink:
@@ -20,9 +20,12 @@ class GodotLink:
         self.raw_events: dict = {}
 
     def step(self, actions: np.ndarray, rays: int, eyesight: float = 1.0, *, debug: bool = False,
-             skip_seconds: float = 0.0) -> tuple[SensorFrame, WorldEvents]:
+             skip_seconds: float = 0.0, asleep: bool = False) -> tuple[SensorFrame, WorldEvents]:
         """Send one action vector, let the world run one brain tick, return what it feels like."""
         assert len(actions) == ACTION_DIM
+        if asleep:   # the body lies down, whatever anyone wants
+            actions = np.zeros(ACTION_DIM, np.float32)
+            actions[action_index("sleep")] = 1.0
         msg = {"actions": [float(a) for a in actions], "rays": int(rays),
                "sight": float(self.sight * eyesight), "debug": debug, "skip_seconds": skip_seconds}
         self.sock.sendall((json.dumps(msg) + "\n").encode())

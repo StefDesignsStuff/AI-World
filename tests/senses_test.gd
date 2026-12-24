@@ -17,12 +17,14 @@ func check(cond: bool, what: String) -> void:
 func _run() -> void:
 	var main: Node3D = load("res://main.tscn").instantiate()
 	root.add_child(main)
+	main.physics_world.spawn_plants = false   # branches and vines aren't tested here
 	while main.body == null or main.planet.building:
 		await process_frame
 	main.leave_body()
 	var b: AgentBody = main.body
 	var pl: Planet = main.planet
 	var senses := AgentSenses.new(b, pl)
+	senses.berries = main.berries
 	for i in 60:
 		await physics_frame
 
@@ -32,6 +34,7 @@ func _run() -> void:
 		await physics_frame
 	var eye := b.eye_transform()
 	var space := b.get_world_3d().direct_space_state
+	senses._find_near_props(eye.origin, 40.0)
 	var worst := 0.0
 	var seen := 0
 	for i in 40:
@@ -51,8 +54,9 @@ func _run() -> void:
 	await physics_frame
 	await physics_frame
 	eye = b.eye_transform()
-	var h := senses.cast(eye.origin, -eye.basis.z, 15.0)
-	check(h.get("what", "") == "stone" and absf(h["distance"] - 0.94) < 0.05, "a stone in front is seen at %.2f m" % h.get("distance", -1.0))
+	var mid: Dictionary = senses.see(17, 15.0)[8]
+	check(mid.get("what", "") == "stone" and absf(mid["distance"] - 1.0) < 0.05 and absf(mid["height"]) < 0.05,
+			"a stone in front is seen at %.2f m" % mid.get("distance", -1.0))
 	st.queue_free()
 
 	# A tree and a bush: every plant type that is around can be seen.
@@ -68,8 +72,40 @@ func _run() -> void:
 		var up := Planet.up_at(pos)
 		var side := up.cross(Vector3.RIGHT if absf(up.x) < 0.9 else Vector3.FORWARD).normalized()
 		senses._find_near_props(pos, 15.0)
-		var c := senses._cast_props(pos + side * 3.0 + up * 0.5, -side, 15.0)
+		var c := senses._cast_props(pos + side * 3.0 + up * 0.5, -side, 15.0, senses._near_props)
 		check(not c.is_empty() and c["distance"] < 3.2, "%s seen from 3 m at %.2f m, colour %s" % [t[0], c.get("distance", -1.0), c.get("color")])
+
+	# Small things on the ground are not missed, whichever way they lie.
+	main._clear_sandbox()
+	for i in 60:
+		await physics_frame
+	b.controls.look = -0.35 - b.pitch
+	await physics_frame
+	await physics_frame
+	var found := 0
+	var lit := 0
+	eye = b.eye_transform()
+	for i in 60:
+		var fwd := b.heading.rotated(b.up_dir(), randf_range(-1.2, 1.2))
+		var at := pl.surface_point((b.global_position + fwd * randf_range(1.0, 5.0)).normalized(), false) + b.up_dir() * 0.05
+		var clear := PhysicsRayQueryParameters3D.create(eye.origin, at, Planet.TERRAIN_LAYER)
+		if not space.intersect_ray(clear).is_empty() or absf(asin((eye.affine_inverse() * at).normalized().y)) > 0.8:
+			continue
+		lit += 1
+		var pebble: SandboxObject = main.physics_world.spawn("berry", at, null, b.up_dir())
+		pebble.freeze = true
+		await physics_frame
+		for r in senses.see(18, 15.0):
+			if str(r.get("what", "")) == "berry":
+				found += 1
+				break
+		pebble.free()
+	check(lit > 15 and found >= lit * 0.8, "a single 2.5 cm berry on the ground within 5 m: noticed %d of %d times" % [found, lit])
+	senses.see(20, 15.0)
+	var t0 := Time.get_ticks_usec()
+	for i in 40:
+		senses.see(20, 15.0)
+	print("      one look costs %.2f ms" % ((Time.get_ticks_usec() - t0) / 40000.0))
 
 	# Water: fresh can be drunk, the sea can't.
 	for kind in [2, 1]:
@@ -83,7 +119,7 @@ func _run() -> void:
 			if wl - p.length() < 0.3:
 				continue
 			n += 1
-			var a := senses.fresh_water_above(p.normalized() * (wl + 0.1))
+			var a: float = senses.fresh_water_above(p.normalized() * (wl + 0.1))
 			if (kind == 2) == (a > -1.0):
 				right += 1
 			if n >= 25:
