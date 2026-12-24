@@ -116,6 +116,18 @@ Drop `pine.glb`, `tree.glb`, `jungle.glb`, `bush.glb`, `rock.glb` or `cactus.glb
 optional `_far` versions) into `models/` and they replace the built-in ones, keeping your
 own materials. Export rules (1 unit = 1 m, origin at the base) are in [models/README.md](models/README.md).
 
+## See the planet on your phone
+
+```bash
+godot --headless --script res://tools/export_planet.gd
+```
+
+This writes `export/planet.glb`: the whole planet as one 3D model of about 15 MB, however big the
+planet is. It uses your saved world (Ctrl+S in the game), or the planet from the seed if there is none.
+The page in [`tools/planet_viewer/`](tools/planet_viewer/) shows any file made this way
+(Facts → "Open another planet file"), so a new planet needs a new export and no new code.
+It is a copy, not live. Blender can open the file too, but may leave out the trees.
+
 ## The tuning file
 
 Every number lives in [`tuning.cfg`](tuning.cfg): seed, planet size, gravity, land/water shares,
