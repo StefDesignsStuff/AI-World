@@ -175,7 +175,7 @@ func _dot(senses: AgentSenses, i: int, from: Vector3, dir: Vector3, sight: float
 		small: Array, space: PhysicsDirectSpaceState3D, q: PhysicsRayQueryParameters3D, out: PackedFloat32Array) -> void:
 	var reach := sight
 	var col := Color.BLACK
-	var g := senses._cast_mesh_nodes(0, from, dir, reach)
+	var g := senses._cast_fine_ground(from, dir, reach)
 	if not g.is_empty():
 		reach = g["distance"]
 		col = g["color"]
