@@ -144,7 +144,7 @@ class BerryField:
         alive = pop.alive & ~actions.asleep
         speed = 1.5 * pop.ph.speed
         push = np.stack([a[:, action_index("aim_side")], a[:, action_index("aim_up")]], 1)
-        look = self._half_size() * (0.5 * push - 0.3 * self.aim / np.array([WIDE, WIDE_UP]))   # as lidar_eyes.gd
+        look = self._half_size() * 0.5 * (push - self.aim / np.array([WIDE, WIDE_UP]))   # as lidar_eyes.gd
         self.aim = np.clip(self.aim + look * alive[:, None], -AIM_LIMIT, AIM_LIMIT).astype(np.float32)
         self.focus = np.clip(self.focus + 0.35 * a[:, action_index("focus")] * alive, 0, 1).astype(np.float32)
         self.heading += np.where(alive, a[:, action_index("turn")] * 0.6, 0.0).astype(np.float32)

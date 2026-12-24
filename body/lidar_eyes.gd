@@ -13,8 +13,9 @@ const DOT_DIM := 4        ## distance (0..1, 1 = nothing), r, g, b
 const GAZE_DIM := 3       ## aim_side, aim_up, focus: what the brain is told about its eyes
 const GROUPS := 24        ## dots are looked up in little neighbouring groups (speed only)
 const BERRY_RADIUS := 0.045
+const SPARSE := 0.1       ## radians; dots further apart than this test a whole vine first (speed only)
 const STEP := 0.5         ## how far one full push moves the aim, in pattern sizes
-const RELAX := 0.3        ## how strongly a wide gaze returns to straight ahead
+const RELAX := 0.5        ## how strongly a wide gaze returns to straight ahead
 
 var senses: AgentSenses:      ## (weak: the senses own these eyes)
 	get: return _senses.get_ref()
@@ -96,41 +97,78 @@ func look(n: int, sight: float) -> PackedFloat32Array:
 		var side := aim_side + _pattern[i].x * h.x
 		var up := clampf(aim_up + _pattern[i].y * h.y, -1.55, 1.55)
 		dirs[i] = eye.basis * Vector3(sin(side) * cos(up), sin(up), -cos(side) * cos(up))
-	var things := _things_near(from, sight)
+	# Everything the dots could touch, as [direction, half its angle, the thing]. First
+	# only what is inside the whole pattern, then per group of dots.
+	var mid := Vector3.ZERO
+	for d in dirs:
+		mid += d
+	mid = mid.normalized()
+	var spread := _spread(mid, dirs)
+	var plants := []
+	for p in senses._near_props:
+		_add_if_seen(plants, p[0] - from, p[1], p, mid, spread, sight)
+	var things := []
+	for t in _things_near(from, sight):
+		_add_if_seen(things, t[0] - from, t[1], t, mid, spread, sight)
 	var space := senses.body.get_world_3d().direct_space_state
 	var q := PhysicsRayQueryParameters3D.new()
 	q.from = from
 	q.collision_mask = Planet.OBJECT_LAYER | AgentBody.BODY_LAYER
 	q.exclude = _not_these()
 	for group in _groups:
-		# The cone around this group of dots: only what touches it needs testing.
-		var mid := Vector3.ZERO
-		var members := PackedInt32Array()
+		var its_dirs := PackedVector3Array()
+		mid = Vector3.ZERO
 		for i in group:
 			if i < n:
-				members.append(i)
+				its_dirs.append(dirs[i])
 				mid += dirs[i]
-		if members.is_empty():
+		if its_dirs.is_empty():
 			continue
 		mid = mid.normalized()
-		var spread := 0.0
-		for i in members:
-			spread = maxf(spread, mid.angle_to(dirs[i]))
-		var plants := []
-		for p in senses._near_props:
-			if _in_cone(p[0] - from, p[1], mid, spread, sight):
-				plants.append(p)
+		spread = _spread(mid, its_dirs)
+		var its_plants := []
+		for c in plants:
+			if mid.angle_to(c[0]) < spread + c[1]:
+				its_plants.append(c[2])
 		var solid := false
 		var small := []
-		for t in things:
-			if _in_cone(t[0] - from, t[1], mid, spread, sight):
-				if t[2] == null:
-					solid = true
-				else:
-					small.append(t)
-		for i in members:
-			_dot(senses, i, from, dirs[i], sight, plants, small, space if solid else null, q, out)
+		for c in things:
+			if mid.angle_to(c[0]) >= spread + c[1]:
+				continue
+			var t: Array = c[2]
+			if t[2] == null:
+				solid = true
+				continue
+			if spread > SPARSE:
+				small.append(t)
+				continue
+			var line: PackedVector3Array = t[2]
+			for k in maxi(1, line.size() - 1):
+				var e := line[mini(k + 1, line.size() - 1)]
+				var to := (line[k] + e) * 0.5 - from
+				var half := line[k].distance_to(e) * 0.5 + float(t[3])
+				if mid.angle_to(to) < spread + asin(minf(1.0, half / maxf(to.length(), 0.001))):
+					small.append([(line[k] + e) * 0.5, half, PackedVector3Array([line[k], e]), t[3], t[4]])
+		for i in group:
+			if i < n:
+				_dot(senses, i, from, dirs[i], sight, its_plants, small, space if solid else null, q, out)
 	return out
+
+
+static func _spread(mid: Vector3, dirs: PackedVector3Array) -> float:
+	var out := 0.0
+	for d in dirs:
+		out = maxf(out, mid.angle_to(d))
+	return out
+
+
+static func _add_if_seen(list: Array, to: Vector3, r: float, what: Array, mid: Vector3, spread: float, sight: float) -> void:
+	var d := to.length()
+	if d > sight + r:
+		return
+	var half := PI if d <= r else asin(r / d)
+	if mid.angle_to(to) < spread + half:
+		list.append([to, half, what])
 
 
 func _dot(senses: AgentSenses, i: int, from: Vector3, dir: Vector3, sight: float, plants: Array,
@@ -150,11 +188,17 @@ func _dot(senses: AgentSenses, i: int, from: Vector3, dir: Vector3, sight: float
 		if not p.is_empty():
 			reach = p["distance"]
 			col = p["color"]
-	for t in small:   # berries and pieces of rope: round or a short thick line
-		var d := _hit_line(from, dir, t[2], t[3], t[4])
-		if d < reach:
-			reach = d
-			col = t[5]
+	for t in small:   # berries, ropes, vines
+		var to: Vector3 = t[0] - from
+		var along := to.dot(dir)
+		if along < -t[1] or along > reach + t[1] or (to - dir * along).length_squared() > t[1] * t[1]:
+			continue
+		var line: PackedVector3Array = t[2]
+		for k in maxi(1, line.size() - 1):
+			var d := _hit_line(from, dir, line[k], line[mini(k + 1, line.size() - 1)], t[3])
+			if d < reach:
+				reach = d
+				col = t[4]
 	if space:
 		q.to = from + dir * reach
 		var r := space.intersect_ray(q)
@@ -171,12 +215,8 @@ func _dot(senses: AgentSenses, i: int, from: Vector3, dir: Vector3, sight: float
 	colors[i] = col
 
 
-static func _in_cone(to: Vector3, r: float, mid: Vector3, spread: float, sight: float) -> bool:
-	var d := to.length()
-	return d < sight + r and (d <= r or mid.angle_to(to) < spread + asin(r / d))
-
-
-## [centre, radius, a, b, thickness, colour]; a = null means "ask the physics".
+## [centre, radius, points of a line, thickness, colour]. Berries are a line of one point;
+## null instead of a line means "ask the physics".
 func _things_near(from: Vector3, sight: float) -> Array:
 	var out := []
 	var b := senses.body
@@ -191,17 +231,14 @@ func _things_near(from: Vector3, sight: float) -> Array:
 	if senses.berries:
 		var red := SandboxPhysics.material("berry").color
 		for at in senses.berries.bunches_near(from, sight):
-			out.append([at, BERRY_RADIUS, at, at, BERRY_RADIUS, red])
+			out.append([at, BERRY_RADIUS, PackedVector3Array([at]), BERRY_RADIUS, red])
 	for fb in SandboxPhysics.flex_bodies:
 		if not is_instance_valid(fb) or fb.pos.is_empty() or fb == b.left.held_flex or fb == b.right.held_flex:
 			continue
-		if fb.center().distance_to(from) > sight + fb.total_length():
-			continue
-		var c: Color = SandboxPhysics.material(fb.mat.name).color
-		for k in fb.pos.size() - 1:
-			var p: Vector3 = fb.pos[k]
-			var e: Vector3 = fb.pos[k + 1]
-			out.append([(p + e) * 0.5, p.distance_to(e) * 0.5 + fb.radius, p, e, fb.radius, c])
+		var box: AABB = fb.aabb()
+		var r: float = box.size.length() * 0.5 + fb.radius
+		if box.get_center().distance_to(from) < sight + r:
+			out.append([box.get_center(), r, fb.pos, fb.radius, SandboxPhysics.material(fb.mat.name).color])
 	return out
 
 

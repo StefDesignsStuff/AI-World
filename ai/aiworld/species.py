@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .interface import (ACTION_DIM, BODY_PARTS, MAX_RAYS, SENSOR_DIM, action_index,
+from .interface import (ACTION_DIM, BODY_PARTS, MAX_RAYS, SENSOR_DIM, action_index, gaze_index,
                         intero_index, ray_index, touch_index)
 
 SEED_SPECIES = [
@@ -41,7 +41,8 @@ SEED_SPECIES = [
 
 def starter_instincts(n_rays: int, fov_degrees: float = 160.0) -> np.ndarray:
     """R [ACTION_DIM, SENSOR_DIM]: put things in your mouth when hungry, drink when thirsty,
-    flee pain, stay near others, lie down when tired, babies cling."""
+    flee pain, stay near others, lie down when tired, babies cling, rest the
+    eyes straight ahead."""
     R = np.zeros((ACTION_DIM, SENSOR_DIM), np.float32)
     eat, grab, move, turn = (action_index(a) for a in ("eat", "grab", "move", "turn"))
     hunger, thirst = intero_index("hunger"), intero_index("thirst")
@@ -60,5 +61,8 @@ def starter_instincts(n_rays: int, fov_degrees: float = 160.0) -> np.ndarray:
         R[turn, ray_index(k, "kin")] = 0.6 * np.sign(angle) * min(1.0, abs(angle) / 30.0)
         R[move, ray_index(k, "kin")] = 0.15
     R[action_index("sleep"), intero_index("sleepiness")] = 0.8
+    # eyes like to rest straight ahead (a random newborn brain would stare into a corner)
+    R[action_index("aim_side"), gaze_index("aim_side")] = -1.0
+    R[action_index("aim_up"), gaze_index("aim_up")] = -1.0
     R[grab, intero_index("baby_cling")] = 1.5
     return R
