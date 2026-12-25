@@ -285,6 +285,17 @@ func enter_body() -> void:
 	hud.visible = false
 
 
+## For runs without a screen (tools/brain_link_server.gd): stop making pictures and text
+## nobody sees. What the AIs see, smell and bump into doesn't come from these.
+func no_screen() -> void:
+	AgentBody.draw_bodies = false
+	for n: Node in [detail, player_hud, weather_view, dot_view, player, planet.props]:
+		n.set_process(false)
+	for n: Node in [player, dot_view]:
+		n.set_physics_process(false)
+	hud.visible = false
+
+
 func leave_body() -> void:
 	in_body = false
 	player.set_active(false)

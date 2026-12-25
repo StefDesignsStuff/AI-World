@@ -69,6 +69,7 @@ var _air := 15.0                ## air temperature around the body, asked togeth
 ## wakes it at once.
 const REST_CHECK := 0.5
 var resting := false
+static var draw_bodies := true  ## off when there is no screen, see no_screen() in main.gd
 var _rested := 0.0              ## seconds paused since the last look
 var _settled := 0.0             ## seconds it has been lying still
 
@@ -769,7 +770,7 @@ func _mat(c: Color) -> StandardMaterial3D:
 
 
 func _update_visual(_delta: float) -> void:
-	if _vis == null:
+	if _vis == null or not draw_bodies:
 		return
 	var hip := _hip_local()
 	var tu := _torso_up_local()

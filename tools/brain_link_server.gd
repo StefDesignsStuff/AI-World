@@ -35,6 +35,7 @@ func _run() -> void:
 	while main.body == null or main.planet.building:
 		await process_frame
 	main.leave_body()   # the keyboard stops writing controls
+	main.no_screen()
 	for i in spot:
 		main._clear_sandbox()
 		await process_frame
