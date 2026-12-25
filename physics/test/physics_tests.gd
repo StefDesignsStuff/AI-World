@@ -1,4 +1,6 @@
 extends SceneTree
+## Physics steps per second (the project setting; tests time themselves by it).
+var HZ := float(Engine.physics_ticks_per_second)
 ## Headless checks for the sandbox physics. Run from the repo root:
 ##   godot --headless --fixed-fps 60 -s res://physics/test/physics_tests.gd
 ## Exit code 0 = all passed. Each test builds a tiny scene, runs simulated time and
@@ -21,6 +23,11 @@ func _initialize() -> void:
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--only="):
 			_only = a.substr(7)
+		if a.begins_with("--hz="):
+			HZ = float(a.substr(5))
+	# These tests count steps, so the rate is held (project rate or --hz=N).
+	Engine.physics_ticks_per_second = int(HZ)
+	SandboxPhysics.fixed_step_rate = int(HZ)
 	_run_all.call_deferred()
 
 
@@ -83,7 +90,7 @@ func frames(n: int) -> void:
 
 
 func seconds(s: float) -> void:
-	await frames(int(s * 60.0))
+	await frames(int(s * HZ))
 
 
 func check(cond: bool, what: String) -> void:
@@ -163,7 +170,7 @@ func _rub(amplitude: float, hz: float, press: float, max_time: float) -> Array:
 		hand.push_held(Vector3.DOWN, press)
 		hold.push_held(Vector3.DOWN, 0.1)
 		await physics_frame
-		t += 1.0 / 60.0
+		t += 1.0 / HZ
 		if not is_instance_valid(stick) or not is_instance_valid(board):
 			break
 		peak = max(peak, max(stick.hotspot_temp, board.hotspot_temp))
@@ -186,7 +193,7 @@ func test_fire_spreads_wet_resists() -> void:
 	check(grass.burning, "dry grass can be lit")
 	var dry_lit := false
 	var wet_lit := false
-	for i in 60 * 20:
+	for i in int(HZ) * 20:
 		await physics_frame
 		if is_instance_valid(dry) and dry.burning:
 			dry_lit = true
@@ -234,7 +241,7 @@ func test_wrap_lock_holds_bundle() -> void:
 	var stick := obj("wood_dry", SandboxObject.Shape.CYLINDER, Vector3(0.035, 0.7, 0.035), Vector3(0, 0.0175, 0))
 	stick.rotation = Vector3(0, 0, PI / 2)   # lying along X
 	var flint := obj("flint", SandboxObject.Shape.BOX, Vector3(0.12, 0.03, 0.04), Vector3(0.25, 0.0175, 0.0375))
-	await frames(10)
+	await frames(int(10 * HZ / 60.0))
 	var pts := PackedVector3Array()
 	var center := Vector3(0.25, 0.0175, 0.019)
 	var turns := 3.0
@@ -298,7 +305,7 @@ func test_hand_strength() -> void:
 	var stick: SandboxObject = spawn("stick", Vector3(0, 0.02, 0))
 	stick.rotation = Vector3(0, 0, PI / 2)
 	var boulder := obj("stone", SandboxObject.Shape.SPHERE, Vector3.ONE * 0.6, Vector3(2, 0.3, 0))
-	await frames(10)
+	await frames(int(10 * HZ / 60.0))
 	var h1 := make_hand(Vector3(0, 0.02, 0))
 	var h2 := make_hand(Vector3(2, 0.6, 0))
 	h1.grab()
@@ -317,7 +324,7 @@ func test_throw() -> void:
 	var stone: SandboxObject = spawn("stone", Vector3(0, 1.5, 0))
 	var h := make_hand(Vector3(0, 1.5, 0))
 	h.grab()
-	await frames(10)
+	await frames(int(10 * HZ / 60.0))
 	h.throw(Vector3(1, 0.3, 0), 1.0)
 	await frames(3)
 	check(stone.linear_velocity.length() > 4.0, "a thrown stone flies (%.1f m/s)" % stone.linear_velocity.length())
@@ -329,7 +336,7 @@ func test_knapping() -> void:
 	var flint := obj("flint", SandboxObject.Shape.BOX, Vector3(0.14, 0.1, 0.12), Vector3(0, 0.05, 0))
 	var pieces := []
 	flint.broke.connect(func(_o, p): pieces.append_array(p))
-	await frames(10)
+	await frames(int(10 * HZ / 60.0))
 	# Hammerstone strikes, like an agent smashing down hard.
 	for attempt in 10:
 		if not pieces.is_empty() or not is_instance_valid(flint):
@@ -407,8 +414,8 @@ func test_sticky_attach() -> void:
 	check(h.attach(), "pressing stone onto resin on a stone sticks them")
 	check(not h2.attach(), "two plain stones don't stick")
 	var start := h.global_position
-	for i in 60:
-		h.global_position = start + Vector3(0, 0.5 * i / 60.0, 0)
+	for i in int(HZ):
+		h.global_position = start + Vector3(0, 0.5 * i / HZ, 0)
 		await physics_frame
 	await seconds(0.5)
 	check(a.global_position.y > 0.25, "the glued stone comes along (y=%.2f)" % a.global_position.y)
@@ -435,7 +442,7 @@ func _pull(fb: FlexBody, idx: int, by: Vector3, secs: float) -> Hand:
 	var h := make_hand(fb.world(idx))
 	h.grab_flex(fb, idx)
 	var start := h.global_position
-	var n := int(secs * 60.0)
+	var n := int(secs * HZ)
 	for i in n:
 		h.global_position = start + by * float(i + 1) / n
 		await physics_frame
@@ -450,7 +457,7 @@ func _swing(fb: FlexBody, idx: int, deg: float, axis: Vector3, secs: float, stre
 	h.grab_flex(fb, idx)
 	var pivot: Vector3 = fb.world(1)
 	var r: Vector3 = fb.world(idx) - pivot
-	var n := int(secs * 60.0)
+	var n := int(secs * HZ)
 	for i in n:
 		h.global_position = pivot + r.rotated(axis, deg_to_rad(deg) * float(i + 1) / n)
 		await physics_frame
@@ -484,9 +491,9 @@ func _swing_two(a: FlexBody, b: FlexBody, deg: float) -> void:
 		hs.append(h)
 		piv.append(fb.world(1))
 		rs.append(fb.world(fb.count() - 1) - fb.world(1))
-	for i in 60:
+	for i in int(HZ):
 		for k in 2:
-			hs[k].global_position = piv[k] + (rs[k] as Vector3).rotated(Vector3.BACK, deg_to_rad(deg) * (i + 1) / 60.0)
+			hs[k].global_position = piv[k] + (rs[k] as Vector3).rotated(Vector3.BACK, deg_to_rad(deg) * (i + 1) / HZ)
 		await physics_frame
 
 
@@ -515,7 +522,7 @@ func test_leaves_shake_off() -> void:
 	h.grab_flex(br, tip)
 	var start := h.global_position
 	for i in 120:
-		h.global_position = start + Vector3(0, sin(i / 60.0 * TAU * 4.0) * 0.25, 0)
+		h.global_position = start + Vector3(0, sin(i / HZ * TAU * 4.0) * 0.25, 0)
 		await physics_frame
 	h.release()
 	check(dropped.size() >= 3, "shaking the branch knocks leaves off (%d of 12)" % dropped.size())
@@ -526,12 +533,12 @@ func test_leaves_shake_off() -> void:
 	var stone: SandboxObject = spawn("stone", Vector3(6, 3.0, 0))
 	var t_leaf := -1.0
 	var t_stone := -1.0
-	for i in 600:
+	for i in int(HZ) * 10:
 		await physics_frame
 		if t_stone < 0.0 and stone.global_position.y < 0.2:
-			t_stone = i / 60.0
+			t_stone = i / HZ
 		if t_leaf < 0.0 and leaf.global_position.y < 0.2:
-			t_leaf = i / 60.0
+			t_leaf = i / HZ
 	if t_leaf < 0.0:
 		t_leaf = 10.0
 	check(t_leaf > t_stone * 2.0, "a leaf floats down slower than a stone (%.1f s vs %.1f s)" % [t_leaf, t_stone])
@@ -559,8 +566,8 @@ func test_vine_pulled_down() -> void:
 	# Pull hard downwards: it tears off its branch.
 	h.strength = 2000.0
 	var start := h.global_position
-	for i in 60:
-		h.global_position = start + Vector3(0, -0.6 * (i + 1) / 60.0, 0)
+	for i in int(HZ):
+		h.global_position = start + Vector3(0, -0.6 * (i + 1) / HZ, 0)
 		await physics_frame
 		if loose[0]:
 			break
@@ -680,7 +687,7 @@ func _campfire(at: Vector3) -> Array:
 	parts.append(grass)
 	for k in 6:
 		parts.append(_fire_stick(at, TAU * k / 6.0))
-	await frames(30)
+	await frames(int(30 * HZ / 60.0))
 	for p in parts:
 		p.ignite()
 	return parts
@@ -707,7 +714,7 @@ func _feed_fire(at: Vector3, fire: Array) -> void:
 
 func test_clay_soft_wet_hard_dry() -> void:
 	var lump: SandboxObject = spawn("clay", Vector3(0, 0.07, 0))
-	await frames(10)
+	await frames(int(10 * HZ / 60.0))
 	check(lump.mat.name == "clay_wet", "a fresh lump of clay is wet and soft")
 	lump.wetness = 0.05
 	await seconds(1.5)
@@ -724,12 +731,12 @@ func test_press_clay_into_bowl() -> void:
 	var lump: SandboxObject = spawn("clay", Vector3(0, 0.07, 0))
 	var other: SandboxObject = spawn("clay", Vector3(1, 0.07, 0))
 	var board := obj("wood_dry", SandboxObject.Shape.BOX, Vector3(0.3, 0.03, 0.3), Vector3(1, 0.16, 0))
-	await frames(20)
+	await frames(int(20 * HZ / 60.0))
 	var h := make_hand(Vector3(0, 0.14, 0))
 	h.strength = 300.0
 	var made := false
 	var i := 0
-	while i < 60 * 15:
+	while i < int(HZ) * 15:
 		if lump.shape_kind == SandboxObject.Shape.BOWL:
 			made = true
 			break
@@ -739,7 +746,7 @@ func test_press_clay_into_bowl() -> void:
 		board.apply_central_force(Vector3.DOWN * 60.0)
 		i += 1
 		await physics_frame
-	check(made, "pressing a thumb into wet clay makes a bowl (%.0f s)" % (i / 60.0))
+	check(made, "pressing a thumb into wet clay makes a bowl (%.0f s)" % (i / HZ))
 	await seconds(1.0)
 	if made:
 		check(lump.global_basis.y.dot(Vector3.UP) > 0.8, "the bowl opens towards where it was pressed from")
@@ -776,13 +783,13 @@ func test_bowl_holds_water() -> void:
 	check(fired.mass > fired.volume() * fired.mat.density + full * 0.9, "the water makes it heavier")
 	var slumped := false
 	var i := 0
-	while i < 60 * 120:
+	while i < int(HZ) * 120:
 		if not is_instance_valid(unfired) or unfired.shape_kind == SandboxObject.Shape.SPHERE:
 			slumped = true
 			break
 		i += 1
 		await physics_frame
-	check(slumped, "an unbaked bowl soaks up its water and slumps back into a lump (%.0f s)" % (i / 60.0))
+	check(slumped, "an unbaked bowl soaks up its water and slumps back into a lump (%.0f s)" % (i / HZ))
 	await seconds(3.0)
 	check(fired.water_kg > full * 0.9 and fired.shape_kind == SandboxObject.Shape.BOWL, "the baked one still holds it")
 	# Tip it over.
@@ -799,8 +806,8 @@ func test_clay_fires_in_fire() -> void:
 	var peak := 0.0
 	var fired := false
 	var i := 0
-	while i < 60 * 480:
-		if i % 60 == 0:
+	while i < int(HZ) * 480:
+		if i % int(HZ) == 0:
 			_feed_fire(at, fire)
 		peak = maxf(peak, bowl.temperature)
 		if bowl.mat.name == "clay_fired":
@@ -808,7 +815,7 @@ func test_clay_fires_in_fire() -> void:
 			break
 		i += 1
 		await physics_frame
-	check(fired, "a dry clay bowl in a fire bakes into pottery (%.0f s, hottest %.0f C)" % [i / 60.0, peak])
+	check(fired, "a dry clay bowl in a fire bakes into pottery (%.0f s, hottest %.0f C)" % [i / HZ, peak])
 	bowl.wetness = 0.8
 	await seconds(1.0)
 	check(bowl.mat.name == "clay_fired", "baked pottery doesn't go soft again when wet")
@@ -825,12 +832,12 @@ func test_meat_cooks_then_chars() -> void:
 	var charred := false
 	var peak := 0.0
 	var i := 0
-	while i < 60 * 300:
-		if i % 60 == 0:
+	while i < int(HZ) * 300:
+		if i % int(HZ) == 0:
 			_feed_fire(at, fire)
 		peak = maxf(peak, meat.temperature)
 		if cooked_at < 0.0 and MaterialChanges.cooked(meat) >= 1.0:
-			cooked_at = i / 60.0
+			cooked_at = i / HZ
 			kcal_cooked = meat.food_kcal_per_kg()
 			check(meat.food_germs() < 0.01, "cooked through, the germs are gone (%.0f s, %.0f C)" % [cooked_at, meat.temperature])
 			check(meat.temperature <= 101.0, "while it still has its water it stays at 100 C or below")
@@ -841,10 +848,10 @@ func test_meat_cooks_then_chars() -> void:
 		await physics_frame
 	check(cooked_at > 0.0, "meat over a fire cooks (hottest %.0f C)" % peak)
 	check(kcal_cooked > raw_kcal * 1.2, "cooked meat gives more energy (%.0f vs %.0f kcal/kg)" % [kcal_cooked, raw_kcal])
-	check(charred, "left on the fire long after, it turns to charcoal (%.0f s)" % (i / 60.0))
+	check(charred, "left on the fire long after, it turns to charcoal (%.0f s)" % (i / HZ))
 	if charred:
 		check(meat.food_kcal_per_kg() == 0.0, "charcoal is not food")
-		check(charred and i / 60.0 > cooked_at + 20.0, "there is a good while between cooked and burnt")
+		check(charred and i / HZ > cooked_at + 20.0, "there is a good while between cooked and burnt")
 
 
 func test_raw_meat_stays_raw() -> void:

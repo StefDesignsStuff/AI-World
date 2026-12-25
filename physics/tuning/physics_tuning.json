@@ -291,5 +291,16 @@
       "flammability": 0.6, "ignition_temp": 350.0, "burn_temp": 900.0, "burn_rate": 0.004,
       "specific_heat": 1000.0, "absorbency": 0.3, "stickiness": 0.0
     }
+  },
+  "step_rate": {
+    "_comment": "Physics steps per second follow what is going on (the engine steps the whole world at one rate). low: everything near agents asleep. normal: something awake but barely moving. high: a rope or plant moving, a hand working something that touches something (rubbing, tying, knapping), or something falling, landing or rolling faster than moving_speed (m/s). fast: something flying faster than fast_speed (m/s). A higher rate is kept for hold_s after it was last needed. enabled false = the project setting (60) all the time.",
+    "enabled": true,
+    "low": 20,
+    "normal": 30,
+    "high": 60,
+    "fast": 90,
+    "fast_speed": 10.0,
+    "moving_speed": 0.1,
+    "hold_s": 1.0
   }
 }

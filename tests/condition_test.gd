@@ -1,4 +1,6 @@
 extends SceneTree
+## Physics steps per second (the project setting; tests time themselves by it).
+var HZ := float(Engine.physics_ticks_per_second)
 ## Headless check of body heat, falls and hurt limbs (body/body_condition.gd, sky/climate.gd).
 ## Run:  godot --headless --fixed-fps 60 --script res://tests/condition_test.gd
 
@@ -17,7 +19,7 @@ func check(cond: bool, what: String) -> void:
 
 
 func secs(s: float) -> void:
-	for _i in int(s * 60.0):
+	for _i in int(s * HZ):
 		await physics_frame
 
 
@@ -29,7 +31,7 @@ func place(lat: float, high := 5.0) -> Vector3:
 ## Body temperature after hours of one place, starting at 37.
 func after(hours: float, pos: Vector3, under := 0.0, soaked := false) -> BodyCondition:
 	var c := BodyCondition.new()
-	for i in int(hours * 60.0):
+	for i in int(hours * HZ):
 		if soaked:
 			c.wetness = 1.0
 		c.pass_time(60.0, pos, under, 0.0)

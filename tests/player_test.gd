@@ -1,4 +1,6 @@
 extends SceneTree
+## Physics steps per second (the project setting; tests time themselves by it).
+var HZ := float(Engine.physics_ticks_per_second)
 ## Headless check of the body / human test player on the real planet.
 ## Drives the body through BodyControls (exactly what the keyboard or a brain does).
 ## Run:  godot --headless --fixed-fps 60 --script res://tests/player_test.gd
@@ -14,6 +16,9 @@ func _initialize() -> void:
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--only="):
 			only = a.substr(7)
+		if a.begins_with("--hz="):
+			SandboxPhysics.fixed_step_rate = int(a.substr(5))
+			Engine.physics_ticks_per_second = SandboxPhysics.fixed_step_rate
 	_run.call_deferred()
 
 
@@ -28,7 +33,10 @@ func frames(n: int) -> void:
 
 
 func secs(s: float) -> void:
-	await frames(int(s * 60.0))
+	var t := 0.0
+	while t < s:
+		await physics_frame
+		t += 1.0 / float(Engine.physics_ticks_per_second)
 
 
 func ground_gap() -> float:
@@ -222,7 +230,7 @@ func test_fire() -> void:
 		b.controls.press[1] = 0.15
 		b.controls.press[0] = 0.15
 		await physics_frame
-		t += 1.0 / 60.0
+		t += 1.0 / float(Engine.physics_ticks_per_second)
 		if not is_instance_valid(stick) or not is_instance_valid(board):
 			break
 		peak = maxf(peak, maxf(stick.hotspot_temp, board.hotspot_temp))
@@ -263,10 +271,10 @@ func test_knot() -> void:
 	var ang := 0.0
 	var t := 0.0
 	while t < 8.0 and vine.locks.is_empty():
-		ang += 3.5 / 60.0
+		ang += 3.5 / float(Engine.physics_ticks_per_second)
 		b.controls.hand_target[0] = p.wind_target(ang)
 		await physics_frame
-		t += 1.0 / 60.0
+		t += 1.0 / float(Engine.physics_ticks_per_second)
 	var nc := 0
 	for i in vine.count():
 		if vine.contact_body[i] == stick:

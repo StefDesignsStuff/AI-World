@@ -9,6 +9,7 @@ extends Node3D
 var thermal := ThermalSystem.new()
 var flex := FlexSystem.new()
 var lod := PhysicsLOD.new()
+var rate := StepRate.new()   ## physics steps per second, picked from what is going on
 var plants: PlantSpawner = null   ## touchable plants on trees near agents (made if a planet is found)
 @export var spawn_plants := true
 
@@ -39,6 +40,7 @@ func _physics_process(delta: float) -> void:
 	flex.step(delta, get_world_3d().direct_space_state)
 	_step_bonds(delta)
 	thermal.step(delta)
+	rate.step(delta, flex.last_active, get_tree())
 
 
 func _step_bonds(delta: float) -> void:
