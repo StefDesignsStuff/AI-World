@@ -70,6 +70,16 @@ func bunches_near(at: Vector3, r: float) -> PackedVector3Array:
 	return out
 
 
+## Every ripe bunch near anyone (world positions).
+func all_bunches() -> PackedVector3Array:
+	var out := PackedVector3Array()
+	for key in _bushes:
+		for k in SPOTS.size():
+			if is_ripe(key, k):
+				out.append(_bushes[key]["spots"][k])
+	return out
+
+
 func is_ripe(key: Vector3i, spot: int) -> bool:
 	return not _picked.has(key) or sky.time_days >= _picked[key][spot]
 

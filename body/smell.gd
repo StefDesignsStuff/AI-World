@@ -20,12 +20,21 @@ const REFRESH_FRAMES := 30                     ## loose things are listed again 
 static var _things: Array = []
 static var _listed_at := -1000000
 
+## The same for the C code in native/ (12 numbers each: place, reach, 8 scents), with the
+## berries and the agents. Made once per physics step and shared by all noses.
+static var _rows := PackedFloat32Array()
+static var _rows_at := -1
+static var _rows_for: Array = []
+static var _rows_berries: BerryBushes = null
+static var _row_of := {}                       ## agent -> its row
+
 var body: Node3D           ## its own smell doesn't count
 var planet: Planet
 var berries: BerryBushes   ## berries still on bushes (null = none)
 
 var _water: Array = []     ## [point, scents], water around the last place
 var _water_from := Vector3.INF
+var _water_rows := PackedFloat32Array()
 
 
 func _init(p_body: Node3D, p_planet: Planet) -> void:
@@ -35,6 +44,50 @@ func _init(p_body: Node3D, p_planet: Planet) -> void:
 
 ## The 8 scents at this point, each 0 (nothing) to 1 (overwhelming).
 func sniff(nose: Vector3) -> PackedFloat32Array:
+	if not LidarEyes.can_smell():
+		return slow_sniff(nose)
+	var wind := Climate.wind_at(nose)
+	var faint := Tuning.num("smell", "faintest", 0.01)
+	_list_things()
+	_make_rows(body.get_tree())
+	_look_for_water(nose)
+	return ClassDB.class_call_static("LidarCore", "smell", PackedFloat32Array([nose.x, nose.y, nose.z, wind.x, wind.y, wind.z,
+			Tuning.num("smell", "mixing", 1.0) + Tuning.num("smell", "mixing_per_wind", 0.15) * wind.length(),
+			faint, log(1.0 + Tuning.num("smell", "strongest", 10.0) / faint), _row_of.get(body, -1)]), _rows, _water_rows)
+
+
+func _make_rows(tree: SceneTree) -> void:
+	var now := Engine.get_physics_frames()
+	if now == _rows_at and is_same(_rows_for, _things) and _rows_berries == berries:
+		return
+	_rows_at = now
+	_rows_for = _things
+	_rows_berries = berries
+	_rows.clear()
+	_row_of.clear()
+	for other in tree.get_nodes_in_group(SandboxPhysics.FOCUS_GROUP):
+		if other is AgentBody:
+			_row_of[other] = _rows.size() / 12
+			_add_row(_rows, other.global_position, 0.0, _scents_of("agent"))
+	var hanging := {}
+	if berries:
+		for at in berries.all_bunches():
+			_add_row(_rows, at, Tuning.num("smell", "berries_reach_m", 45.0), _scents_of("berry_bunch"))
+		for o in berries._live.values():
+			hanging[o] = true
+	for t in _things:
+		if is_instance_valid(t[0]) and not hanging.has(t[0]):
+			_add_row(_rows, _where(t[0]), 0.0, t[1])
+
+
+static func _add_row(rows: PackedFloat32Array, at: Vector3, reach: float, scents: Array) -> void:
+	rows.append_array(PackedFloat32Array([at.x, at.y, at.z, reach]))
+	for i in SCENTS.size():
+		rows.append(float(scents[i]) if i < scents.size() else 0.0)
+
+
+## The same without the plug-in in native/, and the readable version of its sums.
+func slow_sniff(nose: Vector3) -> PackedFloat32Array:
 	var wind := Climate.wind_at(nose)
 	var mixing := Tuning.num("smell", "mixing", 1.0) + Tuning.num("smell", "mixing_per_wind", 0.15) * wind.length()
 	var air := PackedFloat32Array()
@@ -99,6 +152,7 @@ static func _list_things() -> void:
 	if now - _listed_at < REFRESH_FRAMES and now >= _listed_at:
 		return
 	_listed_at = now
+	_rows_at = -1
 	_things.clear()
 	for o in SandboxPhysics.objects + SandboxPhysics.flex_bodies:
 		if not is_instance_valid(o) or o.mat == null:
@@ -115,6 +169,7 @@ func _look_for_water(nose: Vector3) -> void:
 		return
 	_water_from = nose
 	_water.clear()
+	_water_rows.clear()
 	var up := Planet.up_at(nose)
 	var side := up.cross(Vector3.RIGHT if absf(up.x) < 0.9 else Vector3.UP).normalized()
 	for ring: float in WATER_RINGS:
@@ -131,3 +186,4 @@ func _look_for_water(nose: Vector3) -> void:
 			for s in _scents_of("fresh_water" if w["fresh"] else "sea"):
 				scents.append(float(s) * ring * ring / 100.0)
 			_water.append([ground + up * maxf(0.0, w["depth"]), scents])
+			_add_row(_water_rows, _water[-1][0], 0.0, scents)

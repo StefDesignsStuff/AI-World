@@ -10,6 +10,7 @@ extends Node3D
 ## - far (< far_m): only trees, a thinned-out set with the cheap models
 ## - solid (< collision_m from agents / loose objects): trunk and rock colliders
 
+const MOST_PLACED := 2000   # faces whose props are kept worked out
 const TILE_SHIFT := 2   # 4 macro faces per prop tile (~200 m on the 150 km planet)
 
 var planet: Planet
@@ -22,6 +23,7 @@ var small_m := 200.0      # bushes, ferns, rocks... are hidden beyond this
 var _budget_ms := 4
 
 var _cache := {}          # macro face -> [types: PackedByteArray, data: PackedFloat32Array]
+var _placed := {}         # macro face -> [its _cache entry, tree scale, what props_near tells about each prop]
 var _far_cache := {}      # macro face -> same, the thinned far trees
 var _tiles := {}          # tile -> [state (1 far, 2 near), nodes: Array]
 var _want := {}           # tile -> wanted state
@@ -193,6 +195,7 @@ func refresh_faces(faces: PackedInt32Array) -> void:
 	var tiles := {}
 	for fi in faces:
 		_cache.erase(fi)
+		_placed.erase(fi)
 		_far_cache.erase(fi)
 		tiles[fi >> TILE_SHIFT] = true
 	for t in tiles:
@@ -327,7 +330,8 @@ func _build_col_tile(t: int) -> void:
 	_col_tiles[t] = body
 
 
-## Props standing within r of pos: [{"type", "xf", "index"}] (index = face * 4096 + k).
+## Props standing within r of pos: [{"type", "xf", "index", "tint"}] (index = face * 4096 + k).
+## The answers are shared between everyone who asks: read them, don't change them.
 func props_near(pos: Vector3, r: float, types: Array = []) -> Array:
 	var out := []
 	var lod: TerrainLOD = planet.terrain
@@ -335,16 +339,27 @@ func props_near(pos: Vector3, r: float, types: Array = []) -> Array:
 		return out
 	var tree_scale := Tuning.num("props", "tree_scale", 1.0)
 	for fd in lod._faces_near(pos, r):
-		var fi: int = fd[0]
-		var fp := face_props(fi)
-		var tp: PackedByteArray = fp[0]
-		var data: PackedFloat32Array = fp[1]
-		for k in tp.size():
-			var pname: String = Planet.PROP_TYPES[tp[k]]
-			if not types.is_empty() and not types.has(pname):
-				continue
-			var xf := planet._face_prop_xf(fi, data, k, int(tp[k]), tree_scale)
-			if xf.origin.distance_to(pos) <= r:
-				out.append({"type": pname, "xf": xf, "index": fi * 4096 + k,
-						"tint": Color(data[k * 8 + 5], data[k * 8 + 6], data[k * 8 + 7])})
+		for p: Array in _placed_props(fd[0], tree_scale):
+			if (p[0] as Vector3).distance_to(pos) <= r and (types.is_empty() or types.has(p[1])):
+				out.append(p[2])
 	return out
+
+
+## Where the props of a face stand: [place, type, the answer for props_near] each. Working
+## out where a hundred trees stand takes a while and many agents ask about the same ones.
+func _placed_props(fi: int, tree_scale: float) -> Array:
+	var fp := face_props(fi)
+	if _placed.has(fi) and is_same(_placed[fi][0], fp) and _placed[fi][1] == tree_scale:
+		return _placed[fi][2]
+	if _placed.size() >= MOST_PLACED:
+		_placed.clear()
+	var tp: PackedByteArray = fp[0]
+	var data: PackedFloat32Array = fp[1]
+	var list := []
+	for k in tp.size():
+		var pname: String = Planet.PROP_TYPES[tp[k]]
+		var xf := planet._face_prop_xf(fi, data, k, int(tp[k]), tree_scale)
+		list.append([xf.origin, pname, {"type": pname, "xf": xf, "index": fi * 4096 + k,
+				"tint": Color(data[k * 8 + 5], data[k * 8 + 6], data[k * 8 + 7])}])
+	_placed[fi] = [fp, tree_scale, list]
+	return list
