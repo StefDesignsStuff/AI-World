@@ -1,0 +1,440 @@
+{
+	"oak": {
+		"type": "leafy",
+		"height_m": 6.0,
+		"triangles": {
+			"spring": 264,
+			"spring_far": 30,
+			"summer": 264,
+			"summer_far": 30,
+			"autumn": 264,
+			"autumn_far": 30,
+			"winter": 200,
+			"winter_far": 6,
+			"snow": 264,
+			"snow_far": 30
+		}
+	},
+	"maple": {
+		"type": "leafy",
+		"height_m": 5.6,
+		"triangles": {
+			"spring": 166,
+			"spring_far": 24,
+			"summer": 166,
+			"summer_far": 24,
+			"autumn": 166,
+			"autumn_far": 24,
+			"winter": 188,
+			"winter_far": 6,
+			"snow": 166,
+			"snow_far": 24
+		}
+	},
+	"poplar": {
+		"type": "leafy",
+		"height_m": 7.5,
+		"triangles": {
+			"spring": 141,
+			"spring_far": 30,
+			"summer": 141,
+			"summer_far": 30,
+			"autumn": 141,
+			"autumn_far": 30,
+			"winter": 114,
+			"winter_far": 6,
+			"snow": 141,
+			"snow_far": 30
+		}
+	},
+	"birch": {
+		"type": "leafy",
+		"height_m": 7.0,
+		"triangles": {
+			"spring": 205,
+			"spring_far": 30,
+			"summer": 205,
+			"summer_far": 30,
+			"autumn": 205,
+			"autumn_far": 30,
+			"winter": 197,
+			"winter_far": 6,
+			"snow": 205,
+			"snow_far": 30
+		}
+	},
+	"willow": {
+		"type": "leafy",
+		"height_m": 5.2,
+		"triangles": {
+			"spring": 119,
+			"spring_far": 24,
+			"summer": 119,
+			"summer_far": 24,
+			"autumn": 119,
+			"autumn_far": 24,
+			"winter": 118,
+			"winter_far": 6,
+			"snow": 119,
+			"snow_far": 24
+		}
+	},
+	"crooked": {
+		"type": "leafy",
+		"height_m": 4.8,
+		"triangles": {
+			"spring": 201,
+			"spring_far": 30,
+			"summer": 201,
+			"summer_far": 30,
+			"autumn": 201,
+			"autumn_far": 30,
+			"winter": 193,
+			"winter_far": 6,
+			"snow": 201,
+			"snow_far": 30
+		}
+	},
+	"blossom": {
+		"type": "leafy",
+		"height_m": 4.5,
+		"triangles": {
+			"spring": 212,
+			"spring_far": 30,
+			"summer": 212,
+			"summer_far": 30,
+			"autumn": 212,
+			"autumn_far": 30,
+			"winter": 188,
+			"winter_far": 6,
+			"snow": 212,
+			"snow_far": 30
+		}
+	},
+	"ancient": {
+		"type": "leafy",
+		"height_m": 7.6,
+		"triangles": {
+			"spring": 296,
+			"spring_far": 30,
+			"summer": 296,
+			"summer_far": 30,
+			"autumn": 296,
+			"autumn_far": 30,
+			"winter": 247,
+			"winter_far": 6,
+			"snow": 296,
+			"snow_far": 30
+		}
+	},
+	"pine": {
+		"type": "pine",
+		"height_m": 7.6,
+		"triangles": {
+			"spring": 189,
+			"spring_far": 23,
+			"summer": 189,
+			"summer_far": 23,
+			"autumn": 189,
+			"autumn_far": 23,
+			"winter": 189,
+			"winter_far": 23,
+			"snow": 189,
+			"snow_far": 23
+		}
+	},
+	"spruce": {
+		"type": "pine",
+		"height_m": 9.8,
+		"triangles": {
+			"spring": 196,
+			"spring_far": 23,
+			"summer": 196,
+			"summer_far": 23,
+			"autumn": 196,
+			"autumn_far": 23,
+			"winter": 196,
+			"winter_far": 23,
+			"snow": 196,
+			"snow_far": 23
+		}
+	},
+	"fir": {
+		"type": "pine",
+		"height_m": 6.3,
+		"triangles": {
+			"spring": 311,
+			"spring_far": 23,
+			"summer": 311,
+			"summer_far": 23,
+			"autumn": 311,
+			"autumn_far": 23,
+			"winter": 311,
+			"winter_far": 23,
+			"snow": 311,
+			"snow_far": 23
+		}
+	},
+	"stone_pine": {
+		"type": "pine",
+		"height_m": 5.1,
+		"triangles": {
+			"spring": 212,
+			"spring_far": 30,
+			"summer": 212,
+			"summer_far": 30,
+			"autumn": 212,
+			"autumn_far": 30,
+			"winter": 212,
+			"winter_far": 30,
+			"snow": 212,
+			"snow_far": 30
+		}
+	},
+	"larch": {
+		"type": "pine",
+		"height_m": 7.8,
+		"triangles": {
+			"spring": 140,
+			"spring_far": 23,
+			"summer": 140,
+			"summer_far": 23,
+			"autumn": 140,
+			"autumn_far": 23,
+			"winter": 149,
+			"winter_far": 3,
+			"snow": 140,
+			"snow_far": 23
+		}
+	},
+	"young_pine": {
+		"type": "pine",
+		"height_m": 3.3,
+		"triangles": {
+			"spring": 69,
+			"spring_far": 13,
+			"summer": 69,
+			"summer_far": 13,
+			"autumn": 69,
+			"autumn_far": 13,
+			"winter": 69,
+			"winter_far": 13,
+			"snow": 69,
+			"snow_far": 13
+		}
+	},
+	"palm": {
+		"type": "jungle",
+		"height_m": 6.0,
+		"triangles": {
+			"spring": 178,
+			"spring_far": 25,
+			"summer": 178,
+			"summer_far": 25,
+			"autumn": 178,
+			"autumn_far": 25,
+			"winter": 178,
+			"winter_far": 25
+		}
+	},
+	"coconut_palm": {
+		"type": "jungle",
+		"height_m": 6.6,
+		"triangles": {
+			"spring": 266,
+			"spring_far": 21,
+			"summer": 266,
+			"summer_far": 21,
+			"autumn": 266,
+			"autumn_far": 21,
+			"winter": 266,
+			"winter_far": 21
+		}
+	},
+	"fat_palm": {
+		"type": "jungle",
+		"height_m": 2.7,
+		"triangles": {
+			"spring": 194,
+			"spring_far": 21,
+			"summer": 194,
+			"summer_far": 21,
+			"autumn": 194,
+			"autumn_far": 21,
+			"winter": 194,
+			"winter_far": 21
+		}
+	},
+	"umbrella": {
+		"type": "jungle",
+		"height_m": 9.0,
+		"triangles": {
+			"spring": 323,
+			"spring_far": 30,
+			"summer": 323,
+			"summer_far": 30,
+			"autumn": 323,
+			"autumn_far": 30,
+			"winter": 323,
+			"winter_far": 30
+		}
+	},
+	"mangrove": {
+		"type": "jungle",
+		"height_m": 6.9,
+		"triangles": {
+			"spring": 283,
+			"spring_far": 30,
+			"summer": 283,
+			"summer_far": 30,
+			"autumn": 283,
+			"autumn_far": 30,
+			"winter": 283,
+			"winter_far": 30
+		}
+	},
+	"cluster": {
+		"type": "jungle",
+		"height_m": 8.1,
+		"triangles": {
+			"spring": 210,
+			"spring_far": 27,
+			"summer": 210,
+			"summer_far": 27,
+			"autumn": 210,
+			"autumn_far": 27,
+			"winter": 210,
+			"winter_far": 27
+		}
+	},
+	"giant": {
+		"type": "jungle",
+		"height_m": 19.3,
+		"triangles": {
+			"spring": 306,
+			"spring_far": 30,
+			"summer": 306,
+			"summer_far": 30,
+			"autumn": 306,
+			"autumn_far": 30,
+			"winter": 306,
+			"winter_far": 30
+		}
+	},
+	"savanna": {
+		"type": "jungle",
+		"height_m": 5.8,
+		"triangles": {
+			"spring": 208,
+			"spring_far": 30,
+			"summer": 208,
+			"summer_far": 30,
+			"autumn": 208,
+			"autumn_far": 30,
+			"winter": 208,
+			"winter_far": 30
+		}
+	},
+	"banana": {
+		"type": "jungle",
+		"height_m": 3.7,
+		"triangles": {
+			"spring": 140,
+			"spring_far": 23,
+			"summer": 140,
+			"summer_far": 23,
+			"autumn": 140,
+			"autumn_far": 23,
+			"winter": 140,
+			"winter_far": 23
+		}
+	},
+	"round_bush": {
+		"type": "bush",
+		"height_m": 0.8,
+		"triangles": {
+			"spring": 76,
+			"summer": 76,
+			"autumn": 76,
+			"winter": 45,
+			"snow": 76
+		}
+	},
+	"berry_bush": {
+		"type": "bush",
+		"height_m": 0.7,
+		"triangles": {
+			"spring": 72,
+			"summer": 72,
+			"autumn": 72,
+			"winter": 45,
+			"snow": 72
+		}
+	},
+	"flower_bush": {
+		"type": "bush",
+		"height_m": 0.9,
+		"triangles": {
+			"spring": 90,
+			"summer": 90,
+			"autumn": 54,
+			"winter": 45,
+			"snow": 54
+		}
+	},
+	"juniper": {
+		"type": "bush",
+		"height_m": 0.6,
+		"triangles": {
+			"spring": 72,
+			"summer": 72,
+			"autumn": 72,
+			"winter": 72,
+			"snow": 72
+		}
+	},
+	"spiky_bush": {
+		"type": "bush",
+		"height_m": 0.7,
+		"triangles": {
+			"spring": 46,
+			"summer": 46,
+			"autumn": 46,
+			"winter": 46,
+			"snow": 46
+		}
+	},
+	"jungle_bush": {
+		"type": "bush",
+		"height_m": 0.8,
+		"triangles": {
+			"spring": 100,
+			"summer": 100,
+			"autumn": 100,
+			"winter": 100,
+			"snow": 100
+		}
+	},
+	"fern": {
+		"type": "bush",
+		"height_m": 0.7,
+		"triangles": {
+			"spring": 36,
+			"summer": 36,
+			"autumn": 36,
+			"winter": 36,
+			"snow": 36
+		}
+	},
+	"heather": {
+		"type": "bush",
+		"height_m": 0.3,
+		"triangles": {
+			"spring": 54,
+			"summer": 54,
+			"autumn": 54,
+			"winter": 54,
+			"snow": 54
+		}
+	}
+}
