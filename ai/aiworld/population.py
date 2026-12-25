@@ -16,7 +16,7 @@ from .drives import COLLAPSE, Drives
 from .genome import SEX_X, SEX_Y, Genome, GenomeSpec, fertility_between, genetic_distance
 from .interface import (ACTION_DIM, MAX_RAYS, SENSOR_DIM, ActionFrame, input_mask, surprise_weight,
                         SensorFrame, WorldEvents, action_index)
-from .replay import ReplayBuffer, Window
+from .replay import ReplayBuffer, UsualReward, Window
 from .species import SEED_SPECIES, starter_instincts
 from .traits import Phenotypes
 
@@ -38,6 +38,7 @@ class Population:
         self.body = Bodies(cap, self.t)
         self.drives = Drives(cap, self.t)
         self.window = Window(b.window, cap, self.D, self.A, b.max_memory)
+        self.usual = UsualReward(cap, b.usual_reward_rate)
         r = self.t.replay
         self.replay = ReplayBuffer(r.windows_per_agent, b.window, cap, self.D, self.A, b.max_memory)
         self.alive = np.zeros(cap, bool)
@@ -85,6 +86,7 @@ class Population:
         self.body.born(slot, ph, adult=adult, rng=self.rng)
         self.drives.born(slot, ph.look[slot])
         self.replay.clear(slot)
+        self.usual.born(slot)
         self.window.reset[self.window.k, slot] = 1.0
         self.prev_pred[slot] = 0.0
 
@@ -240,6 +242,7 @@ class Population:
         agents = (w.active.sum(axis=0) > 0)
         if not agents.any():
             return
+        w.R[:] = self.usual.subtract(w.R, w.active, w.reset, agents)    # dreams replay this too
         lr_scale, _ = self.drives.deprivation_effects()
         self.brain.learn(w.X, w.A, w.R, w.m0, reset=w.reset, active=w.active,
                          gamma=b.gamma, lam=b.gae_lambda, value_coef=b.value_coef,
