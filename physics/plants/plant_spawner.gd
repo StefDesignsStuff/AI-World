@@ -16,6 +16,12 @@ var world: PhysicsSandboxWorld
 var source: Object
 var _live: Dictionary = {}      ## prop index -> {parts: [FlexBody], at: Vector3}
 var _timer := 0.0
+var _around: Dictionary = {}    ## patch of land (CELL wide) -> [trees an agent anywhere in it could be near, checks left]
+
+## Searching the planet for trees is slow, and an agent mostly stays where it is. So the
+## search is done once per patch of land and kept while anyone is in that patch.
+const CELL := 8.0
+const KEEP_CHECKS := 20         ## then it looks again, in case trees were planted or removed
 
 ## What grows on which tree: branches [count, height range m, length m, thickness m, leaves],
 ## vines [count, top as a fraction of tree height, length m], saplings around it.
@@ -53,13 +59,16 @@ func update_near(points: Array) -> void:
 	var cap: int = int(SandboxPhysics.t("plant_spawner", "max_trees", 80))
 	var types: Array = RECIPES.keys()
 	# A few trees per pass, nearest first: arriving in a rainforest must not
-	# build 200 plants in one frame.
+	# build 200 plants in one frame. Nothing to look for while the cap is full.
 	var per_pass: int = int(SandboxPhysics.t("plant_spawner", "trees_per_pass", 6))
 	var todo: Array = []
-	for p in points:
-		for prop in source.props_near(p, r_in, types):
-			if not _live.has(prop["index"]):
-				todo.append([(p as Vector3).distance_squared_to((prop["xf"] as Transform3D).origin), prop])
+	if _live.size() < cap:
+		var trees_in := _trees_around(points, r_in, types)
+		for p in points:
+			for prop in trees_in[_cell_of(p)]:
+				var d := (p as Vector3).distance_squared_to((prop["xf"] as Transform3D).origin)
+				if d <= r_in * r_in and not _live.has(prop["index"]):
+					todo.append([d, prop])
 	todo.sort_custom(func(a, b): return a[0] < b[0])
 	for t in todo:
 		var prop: Dictionary = t[1]
@@ -86,10 +95,33 @@ func update_near(points: Array) -> void:
 			_remove(idx)
 
 
+func _cell_of(p: Vector3) -> Vector3i:
+	return Vector3i((p / CELL).floor())
+
+
+## For every patch of land with someone in it: all trees within r of any spot in it.
+func _trees_around(points: Array, r: float, types: Array) -> Dictionary:
+	var found := {}
+	var kept := {}
+	for p in points:
+		var c := _cell_of(p)
+		if kept.has(c):
+			continue
+		if _around.has(c) and _around[c][1] > 0:
+			kept[c] = [_around[c][0], _around[c][1] - 1]
+		else:
+			var middle := (Vector3(c) + Vector3.ONE * 0.5) * CELL
+			kept[c] = [source.props_near(middle, r + CELL * 0.87, types), KEEP_CHECKS]
+		found[c] = kept[c][0]
+	_around = kept   # patches everybody has left are forgotten
+	return found
+
+
 ## Call when all plants were deleted from outside (new planet), so the trees
 ## near agents get theirs again.
 func forget_all() -> void:
 	_live.clear()
+	_around.clear()
 
 
 func live_count() -> int:

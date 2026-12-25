@@ -576,7 +576,9 @@ func test_vine_pulled_down() -> void:
 
 class FakeForest:
 	var trees: Array = []
+	var searches := 0
 	func props_near(pos: Vector3, r: float, types: Array = []) -> Array:
+		searches += 1
 		var out := []
 		for t in trees:
 			if (t["xf"] as Transform3D).origin.distance_to(pos) <= r and (types.is_empty() or types.has(t["type"])):
@@ -596,6 +598,14 @@ func test_plant_spawner() -> void:
 	sp.set_physics_process(false)   # the test moves the "agent" by hand
 	sp.update_near([Vector3.ZERO])
 	check(sp.live_count() == 3, "plants grow on the 3 trees near the agent, not the far one (%d)" % sp.live_count())
+	var before := forest.searches
+	for i in 10:
+		sp.update_near([Vector3(0.1 * i, 0, 0), Vector3(0.5, 0, 0.1 * i)])
+	check(forest.searches == before, "agents that stay around don't make it search for trees again")
+	forest.trees.append({"type": "jungle", "xf": Transform3D(Basis(), Vector3(0, 0, 12)), "index": 9})
+	for i in PlantSpawner.KEEP_CHECKS + 1:
+		sp.update_near([Vector3.ZERO])
+	check(sp.live_count() == 4, "a newly planted tree is noticed after a while (%d)" % sp.live_count())
 	var vines := 0
 	var lowest := INF
 	for i in 3:
