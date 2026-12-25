@@ -121,6 +121,12 @@ class Bodies:
         insulation = np.clip(0.3 * ph.fat + 0.5 * self.fat, 0.0, 0.95)
         target = 37.0 + (amb - 20.0) * 0.12 * (1.0 - insulation) + 1.5 * effort - 0.4 * (1 - insulation) * (amb < 20.0)
         self.temp += (target - self.temp) * min(1.0, dt * 0.002)
+        # The Godot body keeps its own body heat (body/body_condition.gd). Use that when the
+        # world sends it, so there is only one truth. NaN = not known for this agent.
+        given = getattr(ev, "body_temp", None)
+        if given is not None:
+            given = np.asarray(given, np.float32)
+            self.temp = np.where(np.isfinite(given), given, self.temp).astype(np.float32)
         # ---- damage, poison
         dmg = np.zeros_like(self.health)
         if ev is not None and ev.damage is not None:

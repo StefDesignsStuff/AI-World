@@ -14,7 +14,7 @@ Alt + mouse / Ctrl + mouse  move left / right hand  (+ wheel = nearer / further)
 R (hold) rub held thing back and forth · K (hold) wind left hand around right hand
 1 stick  2 green stick  3 log  4 stone  5 flint  6 dry grass  7 resin  8 vine  9 sapling
 0 board  - berry  = bone        (spawn = god power)
-N new spot on the planet · B drop boulder · [debug] F6 set fire, F7 soak · Esc free mouse
+N new spot on the planet, healed · B drop boulder · [debug] F6 set fire, F7 soak · Esc free mouse
 , / . sky time slower / faster · / normal speed"""
 
 var player: HumanPlayer
@@ -124,6 +124,7 @@ func _process(_delta: float) -> void:
 	var state := "swimming" if b.in_water else ("kneeling" if b.crouching else ("on the ground" if b.is_on_floor() else "in the air"))
 	var height := b.global_position.length() - Planet.radius
 	lines.append("Body: %s   %.1f m above sea   speed %.1f m/s   eaten %.0f kcal" % [state, height, b.velocity.length(), b.kcal_eaten])
+	lines.append("Health: " + b.condition.describe())
 	var locks := 0
 	for fb in SandboxPhysics.flex_bodies:
 		if is_instance_valid(fb):
