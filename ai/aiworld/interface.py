@@ -69,7 +69,7 @@ TOUCH_DIM = len(TOUCH_FEATURES)
 # ---- room kept for senses that come later. The size of a brain is fixed at birth, so adding
 # inputs afterwards would mean converting every old brain. Until a sense works, its name
 # stays in NOT_YET and brains don't look at it. ---------------------------------------
-SMELL_FEATURES = tuple(f"scent_{k}" for k in "abcdefgh")   # strength of 8 kinds of scent
+SMELL_FEATURES = tuple(f"scent_{k}" for k in "abcdefgh")   # strength of 8 kinds of scent, 0..1 (body/smell.gd)
 AIR_FEATURES = ("wind_sin", "wind_cos", "wind_strength", "rain", "wetness")   # wind: where it comes from, relative to the head
 INJURY_PARTS = ("head", "torso", "left_arm", "right_arm", "left_leg", "right_leg")   # 0 fine .. 1 useless
 MOOD_FEATURES = ("mood_dir_sin", "mood_dir_cos", "mood_good", "mood_excited")   # of the closest other agent
@@ -95,9 +95,9 @@ MOOD_SLICE = slice(INJURY_SLICE.stop, INJURY_SLICE.stop + len(MOOD_FEATURES))
 SPARE_SLICE = slice(MOOD_SLICE.stop, MOOD_SLICE.stop + SPARE)
 INTERO_SLICE = slice(SPARE_SLICE.stop, SPARE_SLICE.stop + INTERO_DIM)
 SENSOR_DIM = INTERO_SLICE.stop
-WORLD_DIM = TOUCH_SLICE.stop     # what the world sends today: vision, gaze, hearing, touch
+WORLD_DIM = SMELL_SLICE.stop     # what the world sends today: vision, gaze, hearing, touch, smell
 
-NOT_YET = (SMELL_SLICE, AIR_SLICE, INJURY_SLICE, MOOD_SLICE, SPARE_SLICE,
+NOT_YET = (AIR_SLICE, INJURY_SLICE, MOOD_SLICE, SPARE_SLICE,
            slice(INTERO_SLICE.start + INTERO_FEATURES.index("ill"), INTERO_SLICE.stop))
 
 

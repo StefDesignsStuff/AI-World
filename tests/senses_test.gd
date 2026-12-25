@@ -6,6 +6,7 @@ var ok := true
 
 
 func _initialize() -> void:
+	seed(25)   # the same spots every run
 	_run.call_deferred()
 
 
@@ -134,6 +135,7 @@ func _run() -> void:
 		check(n > 5 and right == n, "%s water: %d of %d spots right" % ["fresh" if kind == 2 else "salt", right, n])
 
 	await _lidar(b, pl, senses)
+	await _smell(main, b, pl, senses)
 	print("ALL PASS" if ok else "SOME CHECKS FAILED")
 	quit(0 if ok else 1)
 
@@ -142,7 +144,7 @@ func _run() -> void:
 func _lidar(b: AgentBody, pl: Planet, senses: AgentSenses) -> void:
 	const N := 1000
 	var block := senses.read(24, 15.0, N)
-	check(block.size() == 264 + N * 4 + 4 + 40, "sensor block has %d numbers" % block.size())
+	check(block.size() == 264 + N * 4 + 4 + 40 + 8, "sensor block has %d numbers" % block.size())
 	var eyes := senses.eyes
 	var space := b.get_world_3d().direct_space_state
 
@@ -244,3 +246,58 @@ func _lidar(b: AgentBody, pl: Planet, senses: AgentSenses) -> void:
 		eyes.steer(1.0, 1.0, -1.0, 1.0)
 	var g := eyes.gaze()
 	check(g[0] <= 1.0 and g[1] <= 1.0 and g[0] > 0.8 and g[2] == 0.0 and g[3] == 1.0, "the eyes stop at their limits")
+
+
+## Smell: stronger when closer, carried by the wind, fresh water and sea smell different.
+func _smell(main: Node3D, b: AgentBody, pl: Planet, senses: AgentSenses) -> void:
+	var up := b.up_dir()
+	var side := up.cross(Vector3.RIGHT).normalized()
+	var at := b.global_position + up * 1.5
+	var nose := senses.nose
+	Smell.wind_provider = func(_p: Vector3) -> Vector3: return Vector3.ZERO
+	var smoke := func(away: float) -> float:
+		Smell._listed_at = -1000000
+		return nose.sniff(at + side * away)[2]
+	var before: float = smoke.call(5.0)
+	var fire: SandboxObject = main.physics_world.spawn("stick", at, null, up)
+	fire.freeze = true
+	fire.burning = true
+	var near: float = smoke.call(5.0)
+	var far: float = smoke.call(40.0)
+	check(near > far and far > before + 0.05, "a fire smells stronger from close (%.2f at 5 m, %.2f at 40 m, %.2f without)" % [near, far, before])
+	Smell.wind_provider = func(_p: Vector3) -> Vector3: return side * 5.0
+	var down: float = smoke.call(40.0)
+	var upwind: float = smoke.call(-40.0)
+	check(down > 0.1 and upwind < before + 0.01, "in wind its smoke is smelled 40 m downwind (%.2f) but not upwind (%.2f)" % [down, upwind])
+	fire.burning = false
+	fire.queue_free()
+	Smell.wind_provider = func(_p: Vector3) -> Vector3: return Vector3.ZERO
+
+	# At a berry bush, and 25 m from it.
+	for bush in pl.props_near(b.global_position, 300.0, ["bush"]):
+		var spot: Vector3 = bush["xf"].origin
+		b.place_at(pl.surface_point((spot + side * 1.5).normalized(), false), side)
+		for k in 40:
+			await physics_frame
+		var here := nose.sniff(b.mouth_position())
+		if senses.berries.bunches_near(spot, 2.0).is_empty():
+			continue
+		check(here[0] > 0.2, "berries on a bush can be smelled next to it (%.2f)" % here[0])
+		break
+
+	# Fresh water against the sea: same nose, different scents.
+	var found := {}
+	for k in 4000:
+		var dir := Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)).normalized()
+		var w := pl.water_at(pl.surface_point(dir, false))
+		if w["depth"] > 0.5 and not found.has(w["fresh"]):
+			found[w["fresh"]] = nose.sniff(dir * (Planet.radius + 3.0) if not w["fresh"] else pl.surface_point(dir, false) + dir * (float(w["depth"]) + 1.0))
+			if found.size() == 2:
+				break
+	check(found.size() == 2 and found[true][3] > 0.2 and found[true][3] > found[true][4] and found[false][4] > 0.2 and found[false][4] > found[false][3],
+			"rivers and lakes smell most of damp earth, the sea most of salt")
+	var t0 := Time.get_ticks_usec()
+	for k in 100:
+		nose.sniff(at + side * k * 0.01)
+	print("INFO  one sniff: %.2f ms" % ((Time.get_ticks_usec() - t0) / 100000.0))
+	Smell.wind_provider = Callable()

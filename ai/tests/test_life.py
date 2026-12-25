@@ -359,6 +359,23 @@ def test_focus_borrows_dots_from_the_wide_view():
     assert min(corners) > 0.2
 
 
+def test_berries_smell_stronger_from_close():
+    from aiworld.interface import SMELL_SLICE
+    pop = Population(seed=0, capacity=4)
+    pop.seed(1, 1)
+    w = BerryField(pop, n_berries=1)
+    n = int(np.flatnonzero(pop.alive)[0])
+    w.berries[0] = (10, 10)
+    fruit = []
+    for x in (10.5, 13, 20):
+        w.pos[n] = (x, 10)
+        s = w.sense()[0].values[n, SMELL_SLICE]
+        assert 0 <= s.min() and s.max() <= 1
+        fruit.append(s[0])
+    assert fruit[0] > 1.3 * fruit[1] > 1.3 * fruit[2] > 0
+    assert pop.brain.in_mask[n, SMELL_SLICE].all()
+
+
 def test_senses_that_do_not_work_yet_are_ignored():
     from aiworld.interface import NOT_YET
     pop = Population(seed=0, capacity=4)

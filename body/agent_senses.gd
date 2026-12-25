@@ -1,7 +1,7 @@
 class_name AgentSenses
 extends RefCounted
 ## The eyes, ears and skin of one body, in exactly the layout the brain reads
-## (ai/aiworld/interface.py: slices, lidar dots, where the dots point, sounds, touch).
+## (ai/aiworld/interface.py: slices, lidar dots, where the dots point, sounds, touch, smell).
 ## Raw signals only: the brain never gets names, positions or biomes.
 ##
 ## Eyes, part 1 (this file): the corner of the eye, a hint where to look. Part 2 is the
@@ -21,6 +21,7 @@ const SOUND_DIM := 5 * 4
 var body: AgentBody
 var planet: Planet
 var eyes: LidarEyes
+var nose: Smell
 
 var berries: BerryBushes  ## berries still hanging on bushes (null = none)
 
@@ -36,6 +37,7 @@ func _init(p_body: AgentBody, p_planet: Planet) -> void:
 	body = p_body
 	planet = p_planet
 	eyes = LidarEyes.new(self)
+	nose = Smell.new(body, planet)
 
 
 ## The whole sensor block for this moment.
@@ -85,6 +87,8 @@ func block() -> PackedFloat32Array:
 		out[t + 2] = f[2] / scale_c
 		out[t + 3] = f[3]
 		t += 4
+	nose.berries = berries
+	out.append_array(nose.sniff(body.mouth_position()))
 	return out
 
 

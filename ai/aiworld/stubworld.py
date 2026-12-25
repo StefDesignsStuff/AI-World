@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .interface import (DOTS, DOTS_SLICE, GAZE_SLICE, RAY_DIM, SensorFrame, WorldEvents,
+from .interface import (DOTS, DOTS_SLICE, GAZE_SLICE, RAY_DIM, SMELL_FEATURES, SMELL_SLICE, SensorFrame, WorldEvents,
                         action_index, dot_places, ray_index, touch_index)
 
 BERRY_RGB = np.array([0.9, 0.1, 0.2], np.float32)
@@ -107,6 +107,15 @@ class BerryField:
         x[:, GAZE_SLICE] = np.column_stack([self.aim / AIM_LIMIT, self.borrowed, self.focus_size])
         # touch: something right next to me
         x[:, touch_index("torso", "temperature")] = 0.5
+        # smell, no wind here: same spreading and same nose as body/smell.gd
+        share = 1.0 / (4 * np.pi * np.maximum(dist, 0.3))
+        share[me] = 0.0
+        ready = objs[0].shape[0]
+        air = np.zeros((cap, len(SMELL_FEATURES)), np.float32)
+        air[:, 0] = share[:, :ready].sum(1)       # fruit
+        air[:, 3] = share[:, OWN == -2].sum(1)    # damp
+        air[:, 7] = share[:, OWN >= 0].sum(1)     # other bodies
+        x[:, SMELL_SLICE] = np.clip(np.log1p(air / 0.01) / np.log1p(10.0 / 0.01), 0.0, 1.0)
         # neighbors for social feelings
         ag = self.pos[a_idx]
         rel_a = self._wrap(ag[None] - ag[:, None])
