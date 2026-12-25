@@ -67,8 +67,8 @@ func _run() -> void:
 			if msg.get("quit", false):
 				quit()
 				return
-			link.act(msg["actions"])
 			senses.eyes_shut = msg.get("asleep", false)
+			link.act(msg["actions"])
 			# Count game time, not steps: the physics step rate can change
 			# halfway through a tick (physics/core/step_rate.gd).
 			var t := 0.0
