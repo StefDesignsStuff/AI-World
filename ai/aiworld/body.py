@@ -123,7 +123,7 @@ class Bodies:
         self.temp += (target - self.temp) * min(1.0, dt * 0.002)
         # The Godot body keeps its own body heat (body/body_condition.gd). Use that when the
         # world sends it, so there is only one truth. NaN = not known for this agent.
-        given = getattr(ev, "body_temp", None)
+        given = ev.body_temp if ev is not None else None
         if given is not None:
             given = np.asarray(given, np.float32)
             self.temp = np.where(np.isfinite(given), given, self.temp).astype(np.float32)

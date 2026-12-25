@@ -71,8 +71,14 @@ func _run() -> void:
 				link.drive(1.0 / Engine.physics_ticks_per_second, TICK)
 				await physics_frame
 			# Skipping time (sleeping): the sky moves on, the body lies still.
-			main.sky.time_days += float(msg.get("skip_seconds", 0.0)) / main.sky.day_seconds
-			var out := {"senses": Array(senses.read(int(msg["rays"]), float(msg["sight"]))),
+			# It still gets cold or dries, so go in steps: a night is colder than its first minute.
+			var left := float(msg.get("skip_seconds", 0.0))
+			while left > 0.0:
+				var dt := minf(left, 120.0)
+				left -= dt
+				main.sky.time_days += dt / main.sky.day_seconds
+				body.condition.pass_time(dt, body.global_position, 0.0, 0.0)
+			var out := {"senses": Array(senses.read(int(msg["rays"]), float(msg["sight"]), int(msg.get("dots", 0)))),
 					"events": link.events(main.sky)}
 			if msg.get("debug", false):
 				out["debug"] = _debug(senses, int(msg["rays"]), float(msg["sight"]))

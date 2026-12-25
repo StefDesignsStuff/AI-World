@@ -1,10 +1,14 @@
 class_name AgentSenses
 extends RefCounted
 ## The eyes, ears and skin of one body, in exactly the layout the brain reads
-## (ai/aiworld/interface.py: vision rays, then sounds, then touch).
+## (ai/aiworld/interface.py: slices, lidar dots, where the dots point, sounds, touch,
+## smell, wind and rain, hurt limbs).
 ## Raw signals only: the brain never gets names, positions or biomes.
 ##
-## Vision is a fan of slices that turns and tilts with the eyes. Every slice is about
+## Eyes, part 1 (this file): the corner of the eye, a hint where to look. Part 2 is the
+## lidar in lidar_eyes.gd, which the agent aims itself.
+##
+## Part 1 is a fan of slices that turns and tilts with the eyes. Every slice is about
 ## 9 degrees wide and reaches from well above to well below the gaze, and reports the
 ## one thing that stands out most in it: the nearest object, berry bunch, rope, body or
 ## plant that isn't hidden behind something; else water; else the ground. So a small
@@ -14,15 +18,17 @@ extends RefCounted
 const MAX_RAYS := 24
 const RAY_DIM := 11       ## hit, distance, r, g, b, size, kin, mark a, b, c, height
 const SOUND_DIM := 5 * 4
-const DIM := MAX_RAYS * RAY_DIM + SOUND_DIM + 5 * 4
 
 var body: AgentBody
 var planet: Planet
+var eyes: LidarEyes
+var nose: Smell
 
 var berries: BerryBushes  ## berries still hanging on bushes (null = none)
 
-static var _tri := {}             ## Mesh -> {"tm": TriangleMesh, "col": PackedColorArray, "r": float}
+static var _tri := {}             ## Mesh -> {"tm": TriangleMesh, "col": PackedColorArray, "mid": Vector3, "r": float}
 var _near_faces := PackedInt32Array()   ## macro faces of ground within sight
+var _near_water_meshes: Array = []
 var _near_props: Array = []   ## [centre, radius, inverse transform, transform, type, tint]
 var _near_at := Vector3.INF
 var _near_reach := 0.0
@@ -31,29 +37,48 @@ var _near_reach := 0.0
 func _init(p_body: AgentBody, p_planet: Planet) -> void:
 	body = p_body
 	planet = p_planet
+	eyes = LidarEyes.new(self)
+	nose = Smell.new(body, planet)
 
 
 ## The whole sensor block for this moment.
-func read(n_rays: int, sight: float) -> PackedFloat32Array:
+func read(n_rays: int, sight: float, n_dots := 0) -> PackedFloat32Array:
+	eyes.n_slices = mini(n_rays, MAX_RAYS)
+	eyes.look(n_dots, sight)
+	if not LidarEyes.works():
+		eyes.slices = _slow_slices(n_rays, sight)
+	return block()
+
+
+## The corner of the eye without the plug-in in native/: slower, but not blind.
+func _slow_slices(n_rays: int, sight: float) -> PackedFloat32Array:
 	var out := PackedFloat32Array()
-	out.resize(DIM)
-	var rays := see(n_rays, sight)
-	for i in rays.size():
-		var h: Dictionary = rays[i]
-		var o := i * RAY_DIM
-		out[o + 1] = 1.0
+	out.resize(MAX_RAYS * RAY_DIM)
+	for i in MAX_RAYS:
+		out[i * RAY_DIM + 1] = 1.0
+	var seen := see(n_rays, sight * eyes.last_clear)
+	for i in seen.size():
+		var h: Dictionary = seen[i]
 		if h.is_empty():
 			continue
-		out[o] = 1.0
-		out[o + 1] = h["distance"] / sight
-		out[o + 2] = h["color"].r
-		out[o + 3] = h["color"].g
-		out[o + 4] = h["color"].b
-		out[o + 5] = h["size"]
-		out[o + 6] = h["kin"]
+		var c: Color = h["color"]
+		var o := i * RAY_DIM
+		var numbers := [1.0, h["distance"] / sight, c.r, c.g, c.b, h["size"], h["kin"]]
+		for k in numbers.size():
+			out[o + k] = numbers[k]
 		out[o + 10] = h["height"]
+	return out
+
+
+## The sensor block for the look the eyes did last. (With many agents: gather() all eyes,
+## shoot() them on several threads, then ask for the blocks.)
+func block() -> PackedFloat32Array:
+	var out := eyes.slices.duplicate()
+	out.append_array(eyes.dots)
+	out.append_array(eyes.gaze())
 	# Sounds: nothing in the world makes any yet, so the ears stay at zero.
-	var t := MAX_RAYS * RAY_DIM + SOUND_DIM
+	var t := out.size() + SOUND_DIM
+	out.resize(t + 5 * 4)
 	var scale_c := Tuning.num("senses", "temperature_scale_c", 40.0)
 	var felt := body.touch()
 	for part in AgentBody.PARTS:
@@ -63,12 +88,31 @@ func read(n_rays: int, sight: float) -> PackedFloat32Array:
 		out[t + 2] = f[2] / scale_c
 		out[t + 3] = f[3]
 		t += 4
+	nose.berries = berries
+	out.append_array(nose.sniff(body.mouth_position()))
+	out.append_array(_air())
+	for part in BodyCondition.PARTS:
+		out.append(body.injury(part))
 	return out
 
 
-## One Dictionary per slice, left to right. Empty = nothing within sight, otherwise
-## distance (m), color, size (0..1), kin, height (-1 = far below the gaze, 0 = level
-## with it, 1 = far above) and `what` (for the debug view only).
+## Wind and rain on the skin: where the wind comes from (to the right, ahead; both fade out
+## when it is calm), how strong it is, rain, and how wet the skin is.
+func _air() -> PackedFloat32Array:
+	var at := body.eye_transform().origin
+	var wind := Climate.wind_at(at)
+	var speed := wind.length()
+	var from := -wind / maxf(speed, 1.0)
+	return PackedFloat32Array([from.dot(body.global_basis.x), from.dot(-body.global_basis.z),
+			clampf(speed / Tuning.num("senses", "strong_wind_m_s", 15.0), 0.0, 1.0),
+			clampf(Weather.rain_on(at, body.get_world_3d().direct_space_state) / Tuning.num("weather", "max_rain_mm_h", 40.0), 0.0, 1.0),
+			body.condition.wetness])
+
+
+## The slices the slow way, with names, for the debug view and tests (the brain gets the
+## fast version from native/lidar_core.c). One Dictionary per slice, left to right.
+## Empty = nothing within sight, otherwise distance (m), color, size (0..1), kin, height
+## (-1 = far below the gaze, 0 = level with it, 1 = far above) and `what`.
 func see(n_rays: int, sight: float) -> Array:
 	var eye := body.eye_transform()
 	var n := mini(n_rays, MAX_RAYS)
@@ -198,7 +242,7 @@ func fresh_water_above(point: Vector3) -> float:
 	if not w["fresh"] or absf(w["depth"]) > 5.0:
 		return -INF
 	_find_near_props(point, _near_reach if _near_reach > 0.0 else 15.0)
-	var g: Dictionary = _cast_fine_ground(point + up * 5.0, -up, 10.0)
+	var g := _cast_fine_ground(point + up * 5.0, -up, 10.0)
 	if not g.is_empty() and 5.0 - g["distance"] > w["depth"]:
 		return -INF   # the bank is higher than the water here
 	return w["depth"]
@@ -245,6 +289,8 @@ func _cast_fine_ground(from: Vector3, dir: Vector3, sight: float) -> Dictionary:
 
 
 func _cast_water(from: Vector3, dir: Vector3, sight: float) -> Dictionary:
+	if _near_water_meshes.is_empty():
+		return {}
 	# Sea level water moves with the tide (in the shader), rivers above it don't.
 	var tide := SkySystem.tide_at(from)
 	var sea := _cast_water_meshes(from - Planet.up_at(from) * tide, dir, sight)
@@ -269,11 +315,8 @@ func _cast_water(from: Vector3, dir: Vector3, sight: float) -> Dictionary:
 ## The water surfaces of the planet.
 func _cast_water_meshes(from: Vector3, dir: Vector3, sight: float) -> Dictionary:
 	var best := {}
-	var box := AABB(from, Vector3.ZERO).grow(sight + 3.0)
-	if planet.terrain == null:
-		return best
-	for mesh: Mesh in planet.terrain.water_meshes():
-		if not mesh.get_aabb().intersects(box):
+	for mesh: Mesh in _near_water_meshes:
+		if not mesh.get_aabb().intersects_segment(from, from + dir * sight):
 			continue
 		var t := _triangles(mesh)
 		var r: Dictionary = t["tm"].intersect_ray(from, dir)
@@ -293,6 +336,7 @@ func _triangles(mesh: Mesh) -> Dictionary:
 	if not _tri.has(mesh):
 		var cols := PackedColorArray()
 		var r := 0.0
+		var mid := mesh.get_aabb().get_center()
 		for s in mesh.get_surface_count():
 			var a := mesh.surface_get_arrays(s)
 			var v: PackedVector3Array = a[Mesh.ARRAY_VERTEX]
@@ -306,8 +350,8 @@ func _triangles(mesh: Mesh) -> Dictionary:
 			else:
 				cols.append_array(c)
 			for p in v:
-				r = maxf(r, p.length())
-		_tri[mesh] = {"tm": mesh.generate_triangle_mesh(), "col": cols, "r": r}
+				r = maxf(r, p.distance_to(mid))
+		_tri[mesh] = {"tm": mesh.generate_triangle_mesh(), "col": cols, "mid": mid, "r": r}
 	return _tri[mesh]
 
 
@@ -321,14 +365,19 @@ func _find_near_props(at: Vector3, sight: float) -> void:
 	_near_reach = sight
 	_near_props.clear()
 	_near_faces = PackedInt32Array()
+	_near_water_meshes.clear()
 	if planet.terrain:
 		for fd in planet.terrain._faces_near(at, sight + 9.0):
 			_near_faces.append(fd[0])
+		var box := AABB(at, Vector3.ZERO).grow(sight + 9.0)
+		for mesh: Mesh in planet.terrain.water_meshes():
+			if mesh.get_aabb().intersects(box):
+				_near_water_meshes.append(mesh)
 	for e in planet.props_near(at, sight + 20.0):
 		var mesh: Mesh = planet._meshes[e.type]
 		var xf: Transform3D = e.xf
 		var r: float = _triangles(mesh)["r"] * xf.basis.get_scale().x
-		_near_props.append([xf.origin, r, xf.affine_inverse(), xf, e.type, e.tint])
+		_near_props.append([xf * (_triangles(mesh)["mid"] as Vector3), r, xf.affine_inverse(), xf, e.type, e.tint])
 
 
 func _cast_props(from: Vector3, dir: Vector3, sight: float, among: Array) -> Dictionary:

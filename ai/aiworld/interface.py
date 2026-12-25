@@ -10,7 +10,10 @@ from dataclasses import dataclass
 
 import numpy as np
 
-# ---- vision: lidar-like rays, each covering one slice of the view --------------------------------------------------------
+from . import tuning as _tuning
+
+# ---- vision 1: the corner of the eye. Each entry covers one slice of the whole view and
+# reports the thing that stands out most in it: a hint where to aim the dots. ----------
 MAX_RAYS = 24
 RAY_FEATURES = (
     "hit",        # 1 if the ray hit something within eyesight range
@@ -23,6 +26,36 @@ RAY_FEATURES = (
 )
 RAY_DIM = len(RAY_FEATURES)
 
+# ---- vision 2: lidar dots. Many tiny dots cover the whole view. To focus, the agent borrows
+# some of them from all over the view and packs them where it aims; the rest stay put
+# (actions aim_side, aim_up, borrow, focus_size). Each dot has fixed places and a fixed turn
+# to be borrowed. How many dots is one number in tuning.toml; changing it changes the size
+# of the brains, so old brains won't fit. ---------------------------------------------
+DOTS = int(_tuning.load().senses.dots)
+DOT_FEATURES = ("distance", "r", "g", "b")     # distance 1 = nothing within sight
+DOT_DIM = len(DOT_FEATURES)
+GAZE_FEATURES = ("aim_side", "aim_up", "borrowed", "focus_size")   # what the eyes do now
+GAZE_DIM = len(GAZE_FEATURES)
+
+
+def dot_places(n: int = DOTS) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Per dot: its place in the wide view and in the focus ([n, 2], right and up, within a
+    circle of radius 1), and its turn: it is borrowed when turn < the borrowed share.
+    Same formula as native/lidar_core.c and body/lidar_eyes.gd."""
+    i = np.arange(n)
+
+    def shaken(step, shake):   # evenly spread, then shaken a little (always the same way)
+        return (0.5 + i * step + 0.08 * (np.sin((i + 1) * shake) * 43758.5453 % 1.0)) % 1.0
+
+    def disc(r, turn):
+        r, turn = shaken(*r) ** 0.55, shaken(*turn) * 2 * np.pi
+        return np.stack([r * np.cos(turn), r * np.sin(turn)], axis=1).astype(np.float32)
+
+    return (disc((0.7548776662466927, 39.425), (0.5698402909980532, 93.989)),
+            disc((0.8191725133961645, 12.9898), (0.6710436067037893, 78.233)),
+            ((0.5 + i * 0.5497004779019703) % 1.0).astype(np.float32))
+
+
 # ---- hearing: loudest few sounds ----------------------------------------------------
 SOUND_SLOTS = 4
 SOUND_FEATURES = ("dir_sin", "dir_cos", "volume", "pitch", "length")
@@ -33,18 +66,57 @@ BODY_PARTS = ("head", "torso", "left_hand", "right_hand", "feet")
 TOUCH_FEATURES = ("contact", "pressure", "temperature", "pain")
 TOUCH_DIM = len(TOUCH_FEATURES)
 
+# ---- room kept for senses that come later. The size of a brain is fixed at birth, so adding
+# inputs afterwards would mean converting every old brain. Until a sense works, its name
+# stays in NOT_YET and brains don't look at it. ---------------------------------------
+SMELL_FEATURES = tuple(f"scent_{k}" for k in "abcdefgh")   # strength of 8 kinds of scent, 0..1 (body/smell.gd)
+AIR_FEATURES = ("wind_sin", "wind_cos", "wind_strength", "rain", "wetness")   # wind: where it comes from, relative to the head
+INJURY_PARTS = ("head", "torso", "left_arm", "right_arm", "left_leg", "right_leg")   # 0 fine .. 1 useless
+MOOD_FEATURES = ("mood_dir_sin", "mood_dir_cos", "mood_good", "mood_excited")   # of the closest other agent
+SPARE = 8
+
 # ---- interoception: filled by the AI core itself (drives/body), not the world --------
 INTERO_FEATURES = (
     "hunger", "thirst", "sleepiness", "cold", "heat", "pain", "health",
     "light", "holding", "lying_down", "pregnant", "baby_cling",
+    "ill", "fever",
 )
 INTERO_DIM = len(INTERO_FEATURES)
 
 VISION_SLICE = slice(0, MAX_RAYS * RAY_DIM)
-HEARING_SLICE = slice(VISION_SLICE.stop, VISION_SLICE.stop + SOUND_SLOTS * SOUND_DIM)
+DOTS_SLICE = slice(VISION_SLICE.stop, VISION_SLICE.stop + DOTS * DOT_DIM)
+GAZE_SLICE = slice(DOTS_SLICE.stop, DOTS_SLICE.stop + GAZE_DIM)
+HEARING_SLICE = slice(GAZE_SLICE.stop, GAZE_SLICE.stop + SOUND_SLOTS * SOUND_DIM)
 TOUCH_SLICE = slice(HEARING_SLICE.stop, HEARING_SLICE.stop + len(BODY_PARTS) * TOUCH_DIM)
-INTERO_SLICE = slice(TOUCH_SLICE.stop, TOUCH_SLICE.stop + INTERO_DIM)
+SMELL_SLICE = slice(TOUCH_SLICE.stop, TOUCH_SLICE.stop + len(SMELL_FEATURES))
+AIR_SLICE = slice(SMELL_SLICE.stop, SMELL_SLICE.stop + len(AIR_FEATURES))
+INJURY_SLICE = slice(AIR_SLICE.stop, AIR_SLICE.stop + len(INJURY_PARTS))
+MOOD_SLICE = slice(INJURY_SLICE.stop, INJURY_SLICE.stop + len(MOOD_FEATURES))
+SPARE_SLICE = slice(MOOD_SLICE.stop, MOOD_SLICE.stop + SPARE)
+INTERO_SLICE = slice(SPARE_SLICE.stop, SPARE_SLICE.stop + INTERO_DIM)
 SENSOR_DIM = INTERO_SLICE.stop
+WORLD_DIM = INJURY_SLICE.stop    # what the world sends today: vision, gaze, hearing, touch, smell, air, injuries
+
+NOT_YET = (MOOD_SLICE, SPARE_SLICE,
+           slice(INTERO_SLICE.start + INTERO_FEATURES.index("ill"), INTERO_SLICE.stop))
+
+
+def input_mask(rays: int) -> np.ndarray:
+    """Which inputs a newborn with this many slices is wired to."""
+    m = np.ones(SENSOR_DIM, np.float32)
+    m[VISION_SLICE.start + rays * RAY_DIM: VISION_SLICE.stop] = 0.0
+    for part in NOT_YET:
+        m[part] = 0.0
+    return m
+
+
+def surprise_weight() -> np.ndarray:
+    """How much a wrong guess of each input counts as a surprise. All dots together weigh as
+    much as one row of slices. Otherwise wiggling the eyes would be the best toy there is and
+    real discoveries would drown in it."""
+    w = np.ones(SENSOR_DIM, np.float32)
+    w[DOTS_SLICE] = MAX_RAYS * RAY_DIM / max(1, DOTS * DOT_DIM)
+    return w
 
 
 def intero_index(name: str) -> int:
@@ -53,6 +125,14 @@ def intero_index(name: str) -> int:
 
 def ray_index(ray: int, feature: str) -> int:
     return ray * RAY_DIM + RAY_FEATURES.index(feature)
+
+
+def dot_index(dot: int, feature: str) -> int:
+    return DOTS_SLICE.start + dot * DOT_DIM + DOT_FEATURES.index(feature)
+
+
+def gaze_index(name: str) -> int:
+    return GAZE_SLICE.start + GAZE_FEATURES.index(name)
 
 
 def sound_index(slot: int, feature: str) -> int:
@@ -93,6 +173,10 @@ ACTIONS = (
     "hand_side",   # which hand grab/drop/throw/push/hit/eat uses: < 0 left, >= 0 right
     "left_x", "left_y", "left_z",     # where each hand goes, relative to its rest pose:
     "right_x", "right_y", "right_z",  # x right, y up, z back (so -z reaches forward)
+    # The lidar dots. aim: a full step is half the size of the focus, so a tight focus moves in
+    # small steps. borrow: > 0 takes more dots from the wide view for the focus, < 0 gives
+    # them back. focus_size: > 0 makes the focus bigger, < 0 smaller.
+    "aim_side", "aim_up", "borrow", "focus_size",
 )
 ACTION_DIM = len(ACTIONS)
 TRIGGER_THRESHOLD = 0.5
@@ -143,6 +227,7 @@ class WorldEvents:
     drank: np.ndarray | None = None           # fresh water, 0..1 of full
     damage: np.ndarray | None = None          # [capacity, n_organs] health lost this tick
     ambient_temp: np.ndarray | None = None    # deg C felt by the body (after wind, wet, fire)
+    body_temp: np.ndarray | None = None       # deg C inside the body, NaN = not known (the AI core works it out)
     light: np.ndarray | None = None           # 0 dark .. 1 bright
     effort: np.ndarray | None = None          # 0 idle .. 1 sprinting/swimming hard
     holding: np.ndarray | None = None         # 0/1
