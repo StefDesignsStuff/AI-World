@@ -23,6 +23,11 @@ func _initialize() -> void:
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--only="):
 			_only = a.substr(7)
+		if a.begins_with("--hz="):
+			HZ = float(a.substr(5))
+	# These tests count steps, so the rate is held (project rate or --hz=N).
+	Engine.physics_ticks_per_second = int(HZ)
+	SandboxPhysics.fixed_step_rate = int(HZ)
 	_run_all.call_deferred()
 
 

@@ -14,6 +14,8 @@ static var gravity_provider: Callable = Callable()
 static var ambient_temp_provider: Callable = Callable()
 ## Callable(pos: Vector3) -> float. 0 = dry air, 1 = under water. Rain can return in-between.
 static var wetness_provider: Callable = Callable()
+## > 0: physics steps per second are held at this (tests). 0 = StepRate picks.
+static var fixed_step_rate := 0
 ## Callable(pos: Vector3) -> Vector3. Wind in m/s.
 static var wind_provider: Callable = Callable()
 
