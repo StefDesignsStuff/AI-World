@@ -62,6 +62,15 @@ var step_height := 0.3
 var _shape: CollisionShape3D
 var _hurt_cool := [0.0, 0.0]
 var _condition_wait := 0.0
+var _air := 15.0                ## air temperature around the body, asked together with its condition
+
+## A sleeper that has settled costs almost nothing: its body pauses and only looks up every
+## REST_CHECK seconds (still on the ground? getting cold, wet or hurt?). Any order to move
+## wakes it at once.
+const REST_CHECK := 0.5
+var resting := false
+var _rested := 0.0              ## seconds paused since the last look
+var _settled := 0.0             ## seconds it has been lying still
 
 # Visual parts.
 var _vis: Node3D
@@ -131,6 +140,8 @@ func place_at(point: Vector3, facing := Vector3.ZERO) -> void:
 	var f := facing if facing != Vector3.ZERO else up.cross(Vector3.RIGHT if absf(up.x) < 0.9 else Vector3.FORWARD)
 	heading = (f - up * f.dot(up)).normalized()
 	velocity = Vector3.ZERO
+	resting = false
+	_settled = 0.0
 	_orient(up)
 	_place_hands()
 	reset_physics_interpolation()
@@ -212,6 +223,15 @@ func to_eye_space(world_point: Vector3) -> Vector3:
 func _physics_process(delta: float) -> void:
 	if delta <= 0.0:
 		return
+	if resting and controls.lie_down and not controls.wants_to_move():
+		_rested += delta
+		if _rested < REST_CHECK:
+			return
+	else:
+		resting = false
+	var slept := _rested
+	_rested = 0.0
+	_condition_wait += slept
 	var c := controls
 	var up := up_dir()
 	up_direction = up
@@ -228,10 +248,22 @@ func _physics_process(delta: float) -> void:
 	_push_things_we_walk_into()
 	_update_hands(delta)
 	_do_actions(delta)
-	_feel(delta)
+	_feel(delta + slept)
 	_update_exceptions()
 	_update_visual(delta)
+	_settle(delta)
 	c.clear_triggers()
+
+
+## Lying still for half a second, on dry ground, hands where they should be: pause.
+func _settle(delta: float) -> void:
+	if controls.lie_down and not controls.wants_to_move() and is_on_floor() and not in_water \
+			and velocity.length() < 0.05 and _stance >= 1.0 and _action[0].is_empty() and _action[1].is_empty() \
+			and (resting or (hand_at_target(0) and hand_at_target(1))):
+		_settled += delta
+	else:
+		_settled = 0.0
+	resting = _settled >= 0.5
 
 
 func _orient(up: Vector3) -> void:
@@ -574,6 +606,7 @@ func _update_condition(delta: float, depth: float) -> void:
 	var tall := maxf(_capsule.height, 0.1)
 	condition.pass_time(_condition_wait, global_position, clampf(depth / tall, 0.0, 1.0), effort)
 	_condition_wait = 0.0
+	_air = SandboxPhysics.ambient_temp_at(global_position)
 	for i in 2:
 		hands[i].strength = strength * condition.hand_power(i)
 
@@ -608,7 +641,7 @@ func _feel(delta: float) -> void:
 		pain[part] = maxf(condition.soreness(part, use), pain[part] - delta * 0.25)
 	for i in 2:
 		_hurt_cool[i] = maxf(0.0, _hurt_cool[i] - delta)
-		var t: float = hands[i].felt_temperature()
+		var t: float = hands[i].felt_temperature() if hands[i].is_holding() else _air
 		if t > 45.0:
 			_add_pain(PARTS[2 + i], clampf((t - 45.0) / 40.0, 0.0, 1.0) * delta * 3.0, i)
 		# Burns last. Uses the whole thing's heat: a glowing tip far from the hand doesn't burn it.
