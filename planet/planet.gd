@@ -19,26 +19,27 @@ const BIOME_HEAT := [-1, -1, 2, 1, 1, 3, 4, 0, 3, 4, 2, 1, 2]
 const STEP_DOWN := [0, 1, 2, 3, 4, 2, 5, 7, 2, 5, 10, 11, 3]
 
 const GROUND_COLORS := [
-	Color(0.55, 0.52, 0.40),  # ocean floor
-	Color(0.45, 0.50, 0.38),  # lake floor
-	Color(0.20, 0.40, 0.17),  # temperate forest
-	Color(0.24, 0.32, 0.20),  # cold forest (taiga: moss + needles)
-	Color(0.52, 0.50, 0.50),  # rock
-	Color(0.38, 0.54, 0.24),  # coast grass
-	Color(0.88, 0.74, 0.45),  # desert
-	Color(0.40, 0.48, 0.28),  # tundra (Iceland-style moss grassland)
-	Color(0.12, 0.30, 0.10),  # rainforest (dark: orange-dwarf light)
-	Color(0.48, 0.50, 0.28),  # cactus forest (dry scrub)
-	Color(0.38, 0.30, 0.36),  # fungi plateau (mossy purple)
-	Color(0.40, 0.52, 0.26),  # alpine meadow
-	Color(0.19, 0.17, 0.17),  # volcano (basalt + ash)
+	Color(0.70, 0.66, 0.48),  # ocean floor
+	Color(0.58, 0.62, 0.46),  # lake floor
+	Color(0.40, 0.64, 0.28),  # temperate forest
+	Color(0.36, 0.48, 0.30),  # cold forest (taiga: moss + needles)
+	Color(0.66, 0.63, 0.61),  # rock
+	Color(0.54, 0.72, 0.30),  # coast grass
+	Color(0.95, 0.83, 0.55),  # desert
+	Color(0.58, 0.66, 0.40),  # tundra (Iceland-style moss grassland)
+	Color(0.32, 0.62, 0.24),  # rainforest (lush and bright, like Hestia in the video)
+	Color(0.68, 0.68, 0.40),  # cactus forest (dry scrub)
+	Color(0.60, 0.46, 0.60),  # fungi plateau (mossy purple)
+	Color(0.58, 0.72, 0.34),  # alpine meadow
+	Color(0.32, 0.29, 0.29),  # volcano (basalt + ash)
 ]
 ## Rich volcanic soil around the volcano: ground darkens towards this.
-const RICH_SOIL := Color(0.16, 0.20, 0.08)
-const SNOW_COLOR := Color(0.93, 0.96, 1.00)
-const SAND_COLOR := Color(0.86, 0.80, 0.58)
-const OCEAN_COLOR := Color(0.09, 0.28, 0.55, 0.93)
-const FRESH_COLOR := Color(0.18, 0.52, 0.62, 0.9)
+const RICH_SOIL := Color(0.28, 0.36, 0.15)
+const SNOW_COLOR := Color(0.95, 0.97, 1.00)
+const SAND_COLOR := Color(0.95, 0.88, 0.64)
+const OCEAN_COLOR := Color(0.05, 0.40, 0.70, 0.93)     # deep sea (red < 0.13 = salty, see water.gdshader)
+const SHALLOW_COLOR := Color(0.12, 0.66, 0.76, 0.9)    # shallow sea: Hestia's bright turquoise
+const FRESH_COLOR := Color(0.28, 0.70, 0.78, 0.9)
 
 ## Physics layer bit of the ground. Loose objects (boulders...) use layer 2.
 const TERRAIN_LAYER := 1
@@ -1490,6 +1491,13 @@ func _water_mesh(f0: int, f1: int, fine: Dictionary = {}) -> ArrayMesh:
 		wv.resize(wused + 3); wn.resize(wused + 3); wc.resize(wused + 3); wu.resize(wused + 3)
 		_put_tri(wv, wn, wc, wused, _verts[_faces[fi * 3]] * r, _verts[_faces[fi * 3 + 1]] * r,
 				_verts[_faces[fi * 3 + 2]] * r, FRESH_COLOR if _face_wkind[fi] == 2 else OCEAN_COLOR)
+		if _face_wkind[fi] != 2:
+			# Shallow sea is bright turquoise, deep sea blue (per corner, so it blends).
+			for j in 3:
+				var v := _faces[fi * 3 + j]
+				for q in 3:
+					if wv[wused + q] == _verts[v] * r:
+						wc[wused + q] = _sea_color(wl - _vert_elev[v])
 		wused += 3
 	if wused == 0:
 		return null
@@ -1552,6 +1560,12 @@ func _edge_owner(a: int, b: int) -> int:
 		if _faces[f * 3] == b or _faces[f * 3 + 1] == b or _faces[f * 3 + 2] == b:
 			best = mini(best, f)
 	return best
+
+
+## Sea colour over water `depth` m deep.
+func _sea_color(depth: float) -> Color:
+	var k := _height_k()
+	return SHALLOW_COLOR.lerp(OCEAN_COLOR, smoothstep(1.0 * k, Tuning.num("surface", "deep_sea_m", 7.0) * k, depth))
 
 
 ## Called by the sky every frame: where the moons and the star pull the sea.
@@ -1715,7 +1729,7 @@ func _scatter_on_face(fi: int, rng: RandomNumberGenerator, mult: float, trees_on
 	var area_m2 := cross.length() * 0.5
 	var flatness := absf(cross.normalized().dot(((pa + pb + pc) / 3.0).normalized()))
 	var boreal_temp := Tuning.num("climate", "pine_forest_below_temperature", 0.3)
-	var dark := Tuning.num("props", "foliage_darkness", 0.78)
+	var dark := Tuning.num("props", "foliage_darkness", 1.0)
 	var isl := _island_look(fi)
 	for rule in rules[b]:
 		if rule[2] and flatness < 0.8:
