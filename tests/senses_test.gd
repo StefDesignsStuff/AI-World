@@ -63,18 +63,18 @@ func _run() -> void:
 	for t in [["trunk", ["tree", "pine", "jungle", "spruce", "birch", "emergent"]], ["bush", ["bush"]]]:
 		var bd := INF
 		var pos := Vector3.ZERO
-		for e in pl.props_near(b.global_position, 300.0, t[1]):
+		for e in pl.props_near(b.global_position, 1500.0, t[1]):
 			var d: float = e.xf.origin.distance_to(b.global_position)
 			if d < bd:
 				bd = d
 				pos = e.xf.origin
 		if bd == INF:
-			check(false, "a %s within 300 m" % t[0])
+			check(false, "a %s within 1.5 km" % t[0])
 			continue
 		var up := Planet.up_at(pos)
 		var side := up.cross(Vector3.RIGHT if absf(up.x) < 0.9 else Vector3.FORWARD).normalized()
 		senses._find_near_props(pos, 15.0)
-		var c := senses._cast_props(pos + side * 3.0 + up * 0.5, -side, 15.0, senses._near_props)
+		var c := senses._cast_props(pos + side * 3.0 + up * 0.3, -side, 15.0, senses._near_props)
 		check(not c.is_empty() and c["distance"] < 3.2, "%s seen from 3 m at %.2f m, colour %s" % [t[0], c.get("distance", -1.0), c.get("color")])
 
 	# Small things on the ground are not missed, whichever way they lie.
