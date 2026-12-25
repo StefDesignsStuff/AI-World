@@ -167,6 +167,19 @@ func _in_the_water(bank: Vector3) -> void:
 	b.pitch = -0.5
 	var dots := _wet_dots(senses)
 	check(dots.x > 200 and dots.y < dots.x / 20, "the dots land on the flood (%d on the water, %d under it)" % [dots.x, dots.y])
+	# A river that keeps rising must not make a look slow.
+	var slowest := 0.0
+	var usual := 0.0
+	for i in 20:
+		w._high = 0.1 + i * 0.075
+		var t0 := Time.get_ticks_usec()
+		senses.eyes.look(1000, 15.0)
+		var ms := (Time.get_ticks_usec() - t0) / 1000.0
+		slowest = maxf(slowest, ms)
+		usual += ms / 20.0
+	print("      one look while the river rises: %.1f ms, slowest %.1f ms" % [usual, slowest])
+	check(usual < 8.0, "looking stays quick while a river rises")
+	w._high = Weather.highest_rise()
 	w.try_weather(DRY)
 	await frames(60)
 	check(not b.in_water and pl.water_at(b.global_position)["depth"] < 0.0, "the water drains away again")
