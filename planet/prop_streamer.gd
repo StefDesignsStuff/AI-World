@@ -331,7 +331,8 @@ func _build_col_tile(t: int) -> void:
 
 
 ## Props standing within r of pos: [{"type", "xf", "index", "tint"}] (index = face * 4096 + k).
-## The answers are shared between everyone who asks: read them, don't change them.
+## The answers are shared between everyone who asks: don't change what is in them (the eyes
+## keep their own notes about a prop in it, "for_eyes").
 func props_near(pos: Vector3, r: float, types: Array = []) -> Array:
 	var out := []
 	var lod: TerrainLOD = planet.terrain
@@ -339,15 +340,17 @@ func props_near(pos: Vector3, r: float, types: Array = []) -> Array:
 		return out
 	var tree_scale := Tuning.num("props", "tree_scale", 1.0)
 	for fd in lod._faces_near(pos, r):
-		for p: Array in _placed_props(fd[0], tree_scale):
-			if (p[0] as Vector3).distance_to(pos) <= r and (types.is_empty() or types.has(p[1])):
-				out.append(p[2])
+		var by_type := _placed_props(fd[0], tree_scale)
+		for pname: String in (by_type if types.is_empty() else types):
+			for p: Array in by_type.get(pname, []):
+				if (p[0] as Vector3).distance_to(pos) <= r:
+					out.append(p[1])
 	return out
 
 
-## Where the props of a face stand: [place, type, the answer for props_near] each. Working
+## Where the props of a face stand: type -> [[place, the answer for props_near], ...]. Working
 ## out where a hundred trees stand takes a while and many agents ask about the same ones.
-func _placed_props(fi: int, tree_scale: float) -> Array:
+func _placed_props(fi: int, tree_scale: float) -> Dictionary:
 	var fp := face_props(fi)
 	if _placed.has(fi) and is_same(_placed[fi][0], fp) and _placed[fi][1] == tree_scale:
 		return _placed[fi][2]
@@ -355,11 +358,13 @@ func _placed_props(fi: int, tree_scale: float) -> Array:
 		_placed.clear()
 	var tp: PackedByteArray = fp[0]
 	var data: PackedFloat32Array = fp[1]
-	var list := []
+	var by_type := {}
 	for k in tp.size():
 		var pname: String = Planet.PROP_TYPES[tp[k]]
 		var xf := planet._face_prop_xf(fi, data, k, int(tp[k]), tree_scale)
-		list.append([xf.origin, pname, {"type": pname, "xf": xf, "index": fi * 4096 + k,
+		if not by_type.has(pname):
+			by_type[pname] = []
+		by_type[pname].append([xf.origin, {"type": pname, "xf": xf, "index": fi * 4096 + k,
 				"tint": Color(data[k * 8 + 5], data[k * 8 + 6], data[k * 8 + 7])}])
-	_placed[fi] = [fp, tree_scale, list]
-	return list
+	_placed[fi] = [fp, tree_scale, by_type]
+	return by_type

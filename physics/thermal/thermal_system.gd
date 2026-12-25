@@ -11,6 +11,10 @@ var _near_accum := 0.0
 var _far_accum := 0.0
 const CALM_BELOW_C := 45.0   ## nothing cooks, dries out fast or burns skin below this
 var _waited := {}            ## calm thing -> [seconds since its last tick, how wet it was]
+var _calm_time := 0.0        ## seconds of heat worked out so far
+var _rope_done := {}         ## rope or plant -> _calm_time of its last tick
+var _hot_ropes := {}         ## those that burn or are hot
+var _turn := 0
 var _fires: Array = []       ## [place, size] of everything hot, this tick
 
 
@@ -49,6 +53,8 @@ func step(delta: float) -> void:
 			active.append([o, due])
 	if _waited.size() > 2 * (SandboxPhysics.objects.size() + SandboxPhysics.flex_bodies.size()) + 50:
 		_waited.clear()   # full of things that are gone
+	if _rope_done.size() > 2 * SandboxPhysics.flex_bodies.size() + 50:
+		_rope_done.clear()
 
 	_conduct_contacts(active)
 	_radiate_flames(active)
@@ -243,19 +249,36 @@ func _tick_flex(near_dt: float, far_dt: float, far_tick: float) -> void:
 	for o in SandboxPhysics.objects:
 		if is_instance_valid(o) and o.burning:
 			burners.append(o)
-	for fb in SandboxPhysics.flex_bodies:
+	# With nothing hot around there is no hurry: each step looks at a slice of the ropes and
+	# plants, plus those that are hot themselves, so all have had their turn every far_tick.
+	var all := SandboxPhysics.flex_bodies
+	_calm_time += near_dt
+	if _fires.is_empty() and near_dt > 0.0 and far_dt <= 0.0:
+		var share := clampf(near_dt / far_tick, 0.0, 1.0)
+		var some: Array = _hot_ropes.keys()
+		for i in ceili(all.size() * share):
+			_turn = (_turn + 1) % all.size()
+			some.append(all[_turn])
+		all = some
+	for fb in all:
 		if not is_instance_valid(fb):
+			_hot_ropes.erase(fb)
 			continue
 		var dt := far_dt if fb.dormant else near_dt
 		if dt <= 0.0:
 			continue
 		if not fb.dormant:
-			dt += _waited.get(fb, [0.0])[0]
-			if dt < _patience(fb, far_tick) and not fb.burning and fb.temperature < CALM_BELOW_C \
-					and (_fires.is_empty() or not _fire_near(fb.center(), fb.aabb().size.length() * 0.5)):
-				_waited[fb] = [dt]
-				continue
-			_waited.erase(fb)
+			dt = _calm_time - float(_rope_done.get(fb, _calm_time - near_dt))
+			var hot: bool = fb.burning or fb.temperature >= CALM_BELOW_C
+			if hot:
+				_hot_ropes[fb] = true
+			else:
+				_hot_ropes.erase(fb)
+				if dt <= 0.0 or (dt < _patience(fb, far_tick) and (_fires.is_empty() or not _fire_near(fb.center(), fb.aabb().size.length() * 0.5))):
+					if not _rope_done.has(fb):
+						_rope_done[fb] = _calm_time - near_dt
+					continue
+			_rope_done[fb] = _calm_time
 		var amb := SandboxPhysics.ambient_temp_at(fb.center())
 		var heat := 0.0
 		for b in burners:

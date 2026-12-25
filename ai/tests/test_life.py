@@ -125,17 +125,36 @@ def test_sleep_is_chosen_not_forced(pop):
     d.sleep_pressure[i] = 0.1                    # not tired
     want = np.zeros(pop.capacity, bool); want[i] = True
     none = np.zeros(pop.capacity, np.float32)
-    d.update_sleep(0.5, 3600.0, pop.ph, pop.alive, want, none, none)
+    d.update_sleep(0.5, 3600.0, pop.ph, pop.alive, want, none, none, pop.body.temp)
     assert not d.asleep[i]                       # lying down but can't fall asleep
     d.sleep_pressure[i] = 0.9                    # tired, but doesn't choose to
-    d.update_sleep(0.5, 3600.0, pop.ph, pop.alive, np.zeros(pop.capacity, bool), none, none)
+    d.update_sleep(0.5, 3600.0, pop.ph, pop.alive, np.zeros(pop.capacity, bool), none, none, pop.body.temp)
     assert not d.asleep[i]
-    d.update_sleep(0.5, 3600.0, pop.ph, pop.alive, want, none, none)
+    d.update_sleep(0.5, 3600.0, pop.ph, pop.alive, want, none, none, pop.body.temp)
     assert d.asleep[i]                           # tired + chooses = sleeps
     # loud noise wakes you
     startled = none.copy(); startled[i] = 1.0
-    d.update_sleep(0.5, 3600.0, pop.ph, pop.alive, want, startled, none)
+    d.update_sleep(0.5, 3600.0, pop.ph, pop.alive, want, startled, none, pop.body.temp)
     assert not d.asleep[i]
+
+
+def test_dangerous_cold_or_heat_wakes_sleepers(pop):
+    """The world says how warm the bodies are; 27 degrees used to be slept through."""
+    d = pop.drives
+    d.sleep_pressure[:] = 0.7                    # tired, but not worn out
+    d.asleep[:] = pop.alive
+    ev = WorldEvents()
+    ev.body_temp = np.full(pop.capacity, 37.0, np.float32)
+    ev.body_temp[0], ev.body_temp[1], ev.body_temp[2] = 27.0, 40.5, 36.0
+    for _ in range(3):
+        pop.tick(blank(pop), ev, time_of_day=3600.0)
+    assert not d.asleep[0] and not d.asleep[1]
+    assert d.asleep[2] and d.asleep[3]           # a bit chilly is no reason to get up
+    # and they don't choose to go back to sleep while it is still dangerous
+    none = np.zeros(pop.capacity, np.float32)
+    d.asleep[:] = False
+    d.update_sleep(0.5, 3600.0, pop.ph, pop.alive, np.ones(pop.capacity, bool), none, none, pop.body.temp)
+    assert not d.asleep[0] and d.asleep[3]
 
 
 def test_wakes_up_on_its_own_after_resting(pop):
@@ -147,7 +166,7 @@ def test_wakes_up_on_its_own_after_resting(pop):
     day = pop.sec_per_day
     tod = 0.70 * day            # night
     for k in range(40000):
-        d.update_sleep(5.0, tod % day, pop.ph, pop.alive, np.zeros(pop.capacity, bool), none, none)
+        d.update_sleep(5.0, tod % day, pop.ph, pop.alive, np.zeros(pop.capacity, bool), none, none, pop.body.temp)
         tod += 5.0
         if not d.asleep[pop.alive].any():
             awake_at = tod
@@ -161,7 +180,7 @@ def test_lying_around_stops_feeling_good(pop):
     d.rest_fresh[:] = 1.0
     none = np.zeros(pop.capacity, np.float32)
     for _ in range(2000):
-        d.update_sleep(0.5, 3600.0, pop.ph, pop.alive, np.ones(pop.capacity, bool), none, none)
+        d.update_sleep(0.5, 3600.0, pop.ph, pop.alive, np.ones(pop.capacity, bool), none, none, pop.body.temp)
     awake = pop.alive & ~d.asleep
     assert np.all(d.rest_fresh[awake] < 0.1)
 

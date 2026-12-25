@@ -372,6 +372,13 @@ func _smell(main: Node3D, b: AgentBody, pl: Planet, senses: AgentSenses) -> void
 	Smell._things = Smell._things.filter(func(t: Array) -> bool: return t[0] != vine)
 	var plain := nose.sniff(mid + b.up_dir() * 0.2)
 	check(on_vine > 10 and green[1] > plain[1] + 0.02, "a vine up close is seen (%d dots) and smelled (%.2f, %.2f without)" % [on_vine, green[1], plain[1]])
+	# Ropes move their points in place: the next look must see the new shape, not the last one.
+	senses.eyes.gather(200, 15.0)
+	var old_shape := senses.eyes._lines.duplicate()
+	for k in vine.pos.size():
+		vine.pos[k] += b.up_dir() * 0.3
+	senses.eyes.gather(200, 15.0)
+	check(not old_shape.is_empty() and senses.eyes._lines != old_shape, "a vine that moved is seen in its new place")
 	vine.queue_free()
 
 	# Fog hides what is far, and near things stay at their real distance.

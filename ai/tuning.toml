@@ -76,6 +76,7 @@ dark_sleepiness = 0.25
 comfort_temp = 37.0
 cold_damage_temp = 35.0
 hot_damage_temp = 40.0
+wake_temp_margin = 0.5   # sleepers wake this many degrees before cold or heat hurts them
 curiosity_fast = 0.05
 curiosity_slow = 0.005
 curiosity_novelty = 0.15      # small raw-surprise part (capped)
