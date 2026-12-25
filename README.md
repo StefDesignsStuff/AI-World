@@ -68,6 +68,7 @@ Things to try:
 | , / . | Sky time slower / faster (paused, 1x, 60x, 600x, 6000x). / = normal speed |
 | O | Moon orbit lines on / off (zoom far out to see them) |
 | J | Try the weather: real, clear, rain, storm, fog |
+| U | Puffy 3D clouds from space on / off (the FPS is shown next to it) |
 | B | Drop a test boulder where you look (checks gravity) |
 | H | Hide / show the text |
 | F2 | See what an AI sees: its lidar dots in the world, then only the dots, then off. **]** borrows more dots for a tight focus on what you look at, **[** gives them back |
@@ -135,6 +136,8 @@ Wind, clouds, rain, wet ground, rivers that rise and fall, fog and thunderstorms
 ([`sky/weather.gd`](sky/weather.gd), numbers and switches in `tuning.cfg` `[weather]`).
 Press **J** in game to try it: real weather, clear, rain, storm, fog.
 
+- **Clouds** are puffy 3D lumps from far away and a flat layer near the ground, both where
+  the map has clouds.
 - **One coarse map** of 72 x 36 patches covers the planet at any size, with new weather every
   15 minutes of sky time. It is not an air simulation, so it costs almost nothing in fast-forward.
 - **Cause and effect:** rainforests make the air damp, the desert dries it, mountains catch the
@@ -159,6 +162,7 @@ Tests: `godot --headless --script res://tests/weather_test.gd`,
 `godot --headless --fixed-fps 60 --script res://tests/weather_things_test.gd` and
 `godot --headless --fixed-fps 60 --script res://tests/flood_test.gd`
 
+![Puffy clouds from space, day and night side](docs/puffy_clouds.jpg)
 ![Thunderstorm](docs/storm.jpg)
 ![The same river, dry and in a flood](docs/flood.jpg)
 ![Total eclipse](docs/eclipse.jpg)
