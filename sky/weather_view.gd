@@ -13,6 +13,10 @@ static var _glow_overlay: ShaderMaterial
 
 var _cloud_mat: ShaderMaterial
 var _clouds: MeshInstance3D
+var _puffy: MeshInstance3D            # 3D clouds, only seen from far away
+var _puffy_mats: Array[ShaderMaterial] = []
+var _puffy_on := true
+var _carried := Vector3.ZERO
 var _rain: GPUParticles3D
 var _rain_mat: ParticleProcessMaterial
 var _flash_light: OmniLight3D
@@ -43,6 +47,7 @@ func _ready() -> void:
 		set_process(false)
 		return
 	_build_clouds()
+	_build_puffy()
 	_build_rain()
 	_build_lightning()
 	weather.lightning.connect(_show_bolt)
@@ -66,6 +71,8 @@ func fit_planet() -> void:
 		_cloud_height = minf(Tuning.num("weather", "cloud_height_m", 420.0), Planet.radius * 0.16)
 		_clouds.scale = Vector3.ONE * (Planet.radius + _cloud_height)
 		_clouds.visible = weather.on
+	if _puffy:
+		_fit_puffy()
 	_last_pos.clear()
 
 
@@ -88,6 +95,54 @@ func _build_clouds() -> void:
 	_clouds.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_clouds)
 	fit_planet()
+
+
+## The puffy clouds and their shadows: two balls with few corners, one draw each. The
+## shaders push the corners into shape, so nothing is computed here.
+func _build_puffy() -> void:
+	_puffy_on = Tuning.integer("weather", "puffy_clouds", 1) == 1
+	_puffy = _puffy_ball("PuffyClouds", "res://sky/puffy_clouds.gdshader", 111)
+	var shade := _puffy_ball("Shadows", "res://sky/puffy_shadows.gdshader", 63)
+	shade.material_override.render_priority = 1
+	_puffy.add_child(shade)
+	add_child(_puffy)
+	_fit_puffy()
+
+
+func _puffy_ball(called: String, shader: String, cuts: int) -> MeshInstance3D:
+	var m := ShaderMaterial.new()
+	m.shader = load(shader)
+	_puffy_mats.append(m)
+	var box := BoxMesh.new()
+	box.size = Vector3.ONE * 2.0
+	box.subdivide_width = cuts
+	box.subdivide_height = cuts
+	box.subdivide_depth = cuts
+	var mi := MeshInstance3D.new()
+	mi.name = called
+	mi.mesh = box
+	mi.material_override = m
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return mi
+
+
+func _fit_puffy() -> void:
+	# A share of the planet, so they look the same on any size.
+	var lump := Planet.radius * Tuning.num("weather", "puffy_size", 0.06)
+	var far := Planet.radius * 1.2
+	for n: MeshInstance3D in [_puffy, _puffy.get_child(0)]:
+		n.custom_aabb = AABB(Vector3.ONE * -far, Vector3.ONE * far * 2.0)
+	for m in _puffy_mats:
+		m.set_shader_parameter("planet_radius", Planet.radius)
+		m.set_shader_parameter("lump_size", lump)
+		m.set_shader_parameter("base_height", Planet.radius * 0.006)
+		m.set_shader_parameter("tallness", Tuning.num("weather", "puffy_height", 0.6))
+
+
+## U: puffy clouds from space on / off, to compare looks and frames per second.
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_U and _puffy:
+		_puffy_on = not _puffy_on
 
 
 func _build_rain() -> void:
@@ -147,12 +202,18 @@ func _process(delta: float) -> void:
 	var alt := eye.length() - Planet.radius
 	var near_ground := 1.0 - smoothstep(0.05, 0.7, alt / Planet.radius)
 	_show_glow(delta)
+	# 0 = the flat clouds you see from the ground, 1 = the puffy ones from space.
+	var puffy := smoothstep(0.10, 0.28, alt / Planet.radius) if _puffy_on and weather.on else 0.0
+	_puffy.visible = puffy > 0.0
+	_clouds.visible = weather.on and puffy < 1.0
+	if weather.on and alt > Planet.radius * 0.28 and sky.label.visible:
+		sky.label.text += "\nPuffy clouds %s (U)   %d FPS" % ["on" if _puffy_on else "off", Engine.get_frames_per_second()]
 	_update_maps()
 	if not weather.on:
 		return
 	var wind := Weather.wind_at(eye)
 	var rain := Weather.rain_at(eye)
-	_draw_clouds(delta, eye, wind)
+	_draw_clouds(delta, eye, wind, puffy)
 	_draw_rain(eye, wind, rain, alt)
 	_draw_fog(eye, rain, near_ground)
 	_wet_the_ground(eye, near_ground)
@@ -163,6 +224,8 @@ func _process(delta: float) -> void:
 
 func _update_maps() -> void:
 	var mats: Array[ShaderMaterial] = [_cloud_mat]
+	if _puffy.visible:
+		mats.append_array(_puffy_mats)
 	if planet and planet._water_material:
 		mats.append(planet._water_material)
 	if _tex_step != weather.maps_changed or _tex[0] == null:
@@ -185,17 +248,27 @@ func _update_maps() -> void:
 
 # ---------------------------------------------------------------- clouds, rain, fog
 
-func _draw_clouds(delta: float, eye: Vector3, wind: Vector3) -> void:
+func _draw_clouds(delta: float, eye: Vector3, wind: Vector3, puffy: float) -> void:
 	# Puffs move with the wind up there (faster than near the ground).
 	var puff: float = _cloud_mat.get_shader_parameter("puff_size")
-	_drift -= wind * 2.0 * delta * clampf(sky.speed, 0.0, 60.0) / puff
+	var moved := wind * 2.0 * delta * clampf(sky.speed, 0.0, 60.0)
+	_drift -= moved / puff
+	_carried -= moved / (Planet.radius * Tuning.num("weather", "puffy_size", 0.06))
+	# Half of the ball is behind the planet: skip it (tall clouds peek over the edge).
+	var turn := acos(clampf(Planet.radius / eye.length(), 0.0, 1.0)) + 0.42
+	for m in _puffy_mats:
+		m.set_shader_parameter("eye_dir", eye.normalized())
+		m.set_shader_parameter("horizon", cos(minf(turn, PI)))
+		m.set_shader_parameter("carried", _carried)
+		m.set_shader_parameter("grown", puffy)
+		m.set_shader_parameter("sun_dir", sky.star_dir)
 	_cloud_mat.set_shader_parameter("drift", _drift)
 	_cloud_mat.set_shader_parameter("sun_dir", sky.star_dir)
 	_cloud_mat.set_shader_parameter("up_dir", Planet.up_at(eye))
 	for p in ["air", "eclipse", "overcast"]:
 		_cloud_mat.set_shader_parameter(p, sky._sky_mat.get_shader_parameter(p))
 	_cloud_mat.set_shader_parameter("flash", _flash * 0.5)
-	_cloud_mat.set_shader_parameter("see_through", 1.0 - 0.95 * Weather.fog_at(eye) * _in_fog(eye))
+	_cloud_mat.set_shader_parameter("see_through", (1.0 - 0.95 * Weather.fog_at(eye) * _in_fog(eye)) * (1.0 - puffy))
 
 
 func _draw_rain(eye: Vector3, wind: Vector3, rain: float, alt: float) -> void:

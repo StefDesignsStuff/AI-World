@@ -11,6 +11,7 @@ extends Node3D
 ##   H .... hide / show the HUD
 ##   , . / . sky time slower / faster / normal, O orbit lines (see sky/sky_system.gd)
 ##   J .... try the weather: real / clear / rain / storm / fog (see sky/weather.gd)
+##   U .... puffy 3D clouds from space on / off (see sky/weather_view.gd)
 ##   F4 ... run the PC benchmark (physics objects + bigger planets)
 
 var planet: Planet
