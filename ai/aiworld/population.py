@@ -211,7 +211,8 @@ class Population:
         awake = self.alive & ~self.drives.asleep
         # Possessed moves count as the agent's own choice; sleepers lie still.
         actions, info = self.brain.act(x, self.rng, noise_scale=noise,
-                                       override=forced * awake[:, None], override_mask=possessed | ~awake)
+                                       override=forced * awake[:, None], override_mask=possessed | ~awake,
+                                       who=self.alive)
         self.brain.memory[~self.alive] = 0.0
         # startle overrides whatever the brain wanted: flinch and jump away
         st = startled > 0
@@ -253,11 +254,10 @@ class Population:
             return 0
         b, r = self.t.brain, self.t.replay
         for _ in range(r.replay_batch):
-            ok, X, A, R, reset, active, logp, m0 = self.replay.sample(sleepers, self.rng)
-            self.brain.learn(X, A, R, m0, reset=reset, active=active, behaviour_logp=logp,
-                             gamma=b.gamma, lam=b.gae_lambda, value_coef=b.value_coef,
-                             forward_coef=b.forward_coef, entropy_coef=b.entropy_coef,
-                             grad_clip=b.grad_clip, agents=ok.astype(np.float32))
+            self.replay.replay_into(self.brain, sleepers, self.rng,
+                                    gamma=b.gamma, lam=b.gae_lambda, value_coef=b.value_coef,
+                                    forward_coef=b.forward_coef, entropy_coef=b.entropy_coef,
+                                    grad_clip=b.grad_clip)
         repaired = self.brain.tidy(sleepers, r.cleanup_decay)
         if repaired:
             self._log("brain_repair", -1, weights=repaired)

@@ -1,13 +1,13 @@
 # AI core (agents' DNA, brains and feelings)
 
-World-independent part of AI World. Python + numpy only (no torch, no CUDA), runs batched
-on the CPU. The Godot planet will talk to it later; for now a tiny stub "berry field"
+World-independent part of AI World. Python + numpy, plus one C file for speed (no torch, no CUDA).
+Runs on the CPU. The Godot planet will talk to it later; for now a tiny stub "berry field"
 stands in for the world so everything can be tested.
 
 ```
 pip install numpy pytest
 cd ai
-python -m pytest            # 36 tests, ~10 s
+python -m pytest            # 49 tests, ~12 s
 python scripts/berry_demo.py --ticks 6000   # blank brains in the stub world
 ```
 
@@ -19,6 +19,7 @@ python scripts/berry_demo.py --ticks 6000   # blank brains in the stub world
 | `aiworld/genome.py` | Diploid DNA. Mendelian genes (dominant/recessive, e.g. eye colour brown > green > blue), polygenic sliding traits (6 small loci each, e.g. height), XY sex, chromosomes with crossover, mutation, neutral drift markers, genetic distance and cross-species fertility. Brain **birth wiring** is genes too. |
 | `aiworld/traits.py` | Genome -> body: ~60 traits (body, brain size, memory size, ray count, feeling volumes, organs, markings, taste in looks, body clock, talents). Looks signature for the lidar, symmetry, attractive vs creepy. |
 | `aiworld/brain.py` | Tiny blank brains, every agent with its own weights, all run as one batched op. Encoder -> GRU memory -> action / value / world-prediction heads, plus a fixed inherited instinct path. Hand-written backprop-through-time (checked against finite differences). Brain-size genes switch units off inside fixed max sizes so everyone batches. |
+| `aiworld/fastbrain.c`, `fastbrain.py` | The same brains in C, about 10 to 40x quicker, and the code that builds and calls it. |
 | `aiworld/drives.py` | Feelings = rewards: food, drink, hunger, thirst, pain, cold/heat, rest, exhaustion, curiosity, boredom, social, loneliness, empathy, guilt, grief, pride, imitation, parent bond, baby comfort, mating, sleep deprivation. Sleep pressure + body clock, startle reflex, familiarity between agents. |
 | `aiworld/body.py` | Organs as numbers (brain, heart, lungs, gut, liver, muscles, bones, skin/fat, immune) with damage, aging wear and healing; stomach, fat, water, protein, vitamins, body heat, milk; trainable skills with talent ceilings. |
 | `aiworld/population.py` | Slots, founders (3 seed species), mating, 25-day pregnancy, births, deaths, learning windows, sleep replay, possession, inspector data, event log. |
@@ -48,4 +49,19 @@ and in Python `GodotLink` (`aiworld/godot_link.py`): `frame, events = link.step(
 
 ## Speed (honest numbers)
 
-On this 4-core cloud box: about 35 brain ticks per second for 100 agents including learning. At 0.5 sim-seconds per tick that is ~18x real time. A Ryzen 7 7700 should be a few times faster, but the 1000x headless target will need more work: think less often (`tick_seconds`), learn every other window, or move the hot loops to numba/C. Learning (backprop + optimizer) is most of the cost.
+The brains run in C (`aiworld/fastbrain.c`), compiled for your CPU the first time you use them. That needs a compiler (`sudo apt install gcc`). Without one they still work through numpy, slower, with a warning. `brain.py` is the readable version of the same maths, and `tests/test_fastbrain.py` checks that the two agree. **If you change the maths in `act`, `learn` or `tidy`, change both.**
+
+100 agents with average brains, 4-core cloud box, milliseconds per brain tick (0.5 sim-seconds), learning included:
+
+| | numpy | C |
+|---|---|---|
+| 316 inputs (24 rays), awake | 20 | 2.6 |
+| 316 inputs, everyone asleep (dreaming = extra learning) | 148 | 5.2 |
+| ~1,020 inputs (168 lidar dots), awake | 52 | 4.7 |
+| ~1,020 inputs, everyone asleep | 464 | 11.5 |
+
+With a third of the day spent asleep, 168 dots gives about 70x real time (numpy: 3x). Most of what is left is waiting for memory, so extra cores help less than you'd hope. Inputs switched off by `in_mask` cost nothing, as long as they sit in long stretches.
+
+The brains are no longer the slow part: one Godot body runs at a few times real time, 100 bodies at about real time (before eyes).
+
+`AIWORLD_THREADS=4` limits the cores used, `AIWORLD_FAST=0` forces numpy.
