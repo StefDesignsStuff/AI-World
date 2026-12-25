@@ -281,75 +281,136 @@ func _collect_still(s: AgentSenses) -> void:
 				river_at[still.size()] = float(k - 1) / RISE_BANDS
 				_add(still, w[k], Transform3D.IDENTITY, Color.WHITE, WATER, 1.0)
 	for p in s._near_props:
-		var mesh: Mesh = p[6] if p.size() > 6 else s.planet._meshes[p[4]]
-		_add(still, _plant_id(s, mesh), p[3], p[5], BUSH if p[4] == "bush" else PLANT,
-				AgentSenses.size_of(mesh.get_aabb().get_longest_axis_size() * (p[3] as Transform3D).basis.get_scale().x))
+		if p[6] == null:
+			var mesh: Mesh = p[7] if p.size() > 7 else s.planet._meshes[p[4]]
+			p[6] = PackedFloat32Array()
+			_add(p[6], _plant_id(s, mesh), p[3], p[5], BUSH if p[4] == "bush" else PLANT,
+					AgentSenses.size_of(mesh.get_aabb().get_longest_axis_size() * (p[3] as Transform3D).basis.get_scale().x))
+		still.append_array(p[6])
 	s.place.still = still
 	s.place.sea_at = sea_at
 	s.place.river_at = river_at
 	s.place.emptied = _emptied
 
 
-## Loose things, other agents, ropes and vines. Listed once per physics step for all eyes:
-## [thing, where, how far it sticks out, its numbers for LidarCore (made when first seen)].
-static var _around := [[], [], []]
-static var _around_at := -1
-static var _around_count := -1
+## Loose things, other agents, ropes and vines, sorted into squares of land (SQUARE wide) and
+## listed again LISTS_PER_S times per game second for all eyes together: square -> [[thing, how
+## far it sticks out, its numbers for LidarCore, where it was then], ...]. Whoever looks takes
+## the list as "who could be near" and checks where the thing is right now, so nothing is seen
+## in an old place. LEEWAY = how far things may have come since (m).
+const SQUARE := 16.0
+const LISTS_PER_S := 4
+const LEEWAY := 3.0
+static var _things := {}
+static var _ropes := {}
+static var _agents: Array = []
+static var _biggest := 0.0     ## the thing and the rope that stick out furthest (m)
+static var _longest := 0.0
+static var _listed_at := -1
+static var _listed_count := -1
 
 
-static func _list_around(tree: SceneTree) -> void:
+static func _list_around(tree: SceneTree, berries: BerryBushes) -> void:
 	var now := Engine.get_physics_frames()
-	var count := SandboxPhysics.objects.size() + SandboxPhysics.flex_bodies.size()
-	if now == _around_at and count == _around_count:
+	# New things are seen at once. (Berries that come and go on bushes are not in this list.)
+	var count := SandboxPhysics.objects.size() + SandboxPhysics.flex_bodies.size() - (berries._live.size() if berries else 0)
+	if _listed_at >= 0 and now >= _listed_at and now - _listed_at < maxi(1, Engine.physics_ticks_per_second / LISTS_PER_S) and count == _listed_count:
 		return
-	_around_at = now
-	_around_count = count
-	_around = [[], [], []]
+	_listed_at = now
+	_listed_count = count
+	var before := {}         # numbers of things that didn't move are still good
+	for old in [_things, _ropes]:
+		for c in old:
+			for e: Array in old[c]:
+				before[e[4]] = e
+	_things = {}
+	_ropes = {}
+	_agents = []
+	_biggest = 0.0
+	_longest = 0.0
 	for o in SandboxPhysics.objects:
-		if is_instance_valid(o) and o.collision_layer != 0 and o._mesh_instance and o._mesh_instance.mesh:
-			_around[0].append([o, o.global_position, o.max_dimension(), null])
-	for a in tree.get_nodes_in_group("detail_watchers"):
-		if a is AgentBody:
-			_around[1].append([a, a.global_position, 2.0, null])
+		if is_instance_valid(o):
+			_biggest = maxf(_biggest, o.max_dimension())
+			_put(_things, o.global_position, before.get(o.get_instance_id(), [o, o.max_dimension(), null, null, o.get_instance_id()]))
 	for fb in SandboxPhysics.flex_bodies:
 		if is_instance_valid(fb) and not fb.pos.is_empty():
 			var box: AABB = fb.aabb()
-			_around[2].append([fb, box.get_center(), box.size.length() * 0.5, null])
+			var e: Array = before.get(fb.get_instance_id(), [fb, 0.0, null, null, fb.get_instance_id()])
+			e[1] = box.size.length() * 0.5
+			_longest = maxf(_longest, e[1])
+			_put(_ropes, box.get_center(), e)
+	for a in tree.get_nodes_in_group("detail_watchers"):
+		if a is AgentBody:
+			_agents.append(a)
 
 
-## What of that is within sight, plus the berries.
+static func _put(squares: Dictionary, at: Vector3, e: Array) -> void:
+	var c := Vector3i((at / SQUARE).floor())
+	if not squares.has(c):
+		squares[c] = []
+	squares[c].append(e)
+
+
+## The squares that could hold something within r.
+static func _squares_near(at: Vector3, r: float) -> Array:
+	var out := []
+	var a := ((at - Vector3.ONE * r) / SQUARE).floor()
+	var b := ((at + Vector3.ONE * r) / SQUARE).floor()
+	for x in range(int(a.x), int(b.x) + 1):
+		for y in range(int(a.y), int(b.y) + 1):
+			for z in range(int(a.z), int(b.z) + 1):
+				var c := Vector3i(x, y, z)
+				if _things.has(c) or _ropes.has(c):
+					out.append(c)
+	return out
+
+
+## What of that is within sight, plus the other agents and the berries.
 func _collect_moving(s: AgentSenses, from: Vector3, sight: float) -> void:
 	var b := s.body
-	_list_around(b.get_tree())
-	for e: Array in _around[0]:
-		if from.distance_to(e[1]) > sight + e[2] or e[0] == b.left.held_object or e[0] == b.right.held_object:
-			continue
-		if e[3] == null:
+	_list_around(b.get_tree(), s.berries)
+	for c: Vector3i in _squares_near(from, sight + LEEWAY + _biggest):
+		for e: Array in _things.get(c, []):
+			if not is_instance_valid(e[0]):
+				continue
 			var o: SandboxObject = e[0]
-			e[3] = PackedFloat32Array()
-			_add(e[3], _thing_id(o._mesh_instance.mesh), o._mesh_instance.global_transform,
-					Color(1.0, 0.55, 0.1) if o.burning else o._render_mat.albedo_color, LOOSE, AgentSenses.size_of(e[2]))
-		_meshes.append_array(e[3])
-	for e: Array in _around[1]:
-		if from.distance_to(e[1]) >= sight + e[2] or e[0] == b:
-			continue
-		if e[3] == null:
-			var a: AgentBody = e[0]
-			var up := a.up_dir()
-			e[3] = _line(PackedVector3Array([a.global_position + up * 0.25, a.global_position + up * (a.height - 0.2)]),
-					0.24, Color(0.32, 0.42, 0.55), a.height, 1.0)
-		_lines.append_array(e[3])
+			if o.collision_layer == 0 or o == b.left.held_object or o == b.right.held_object \
+					or from.distance_to(o.global_position) > sight + o.max_dimension():
+				continue
+			var mi: MeshInstance3D = o._mesh_instance
+			if mi == null or mi.mesh == null:
+				continue
+			# Same place, same shape and same colour as last time: same numbers.
+			var tint: Color = Color(1.0, 0.55, 0.1) if o.burning else o._render_mat.albedo_color
+			var now := [mi.global_transform, mi.mesh, tint]
+			if e[2] == null or e[3] != now:
+				e[3] = now
+				e[2] = PackedFloat32Array()
+				_add(e[2], _thing_id(mi.mesh), now[0], tint, LOOSE, AgentSenses.size_of(o.max_dimension()))
+			_meshes.append_array(e[2])
+	for a in _agents:
+		if is_instance_valid(a) and a != b and from.distance_to(a.global_position) < sight + 2.0:
+			var up: Vector3 = a.up_dir()
+			_lines.append_array(_line(PackedVector3Array([a.global_position + up * 0.25, a.global_position + up * (a.height - 0.2)]),
+					0.24, Color(0.32, 0.42, 0.55), a.height, 1.0))
 	if s.berries:
 		var red := SandboxPhysics.material("berry").color
 		for at in s.berries.bunches_near(from, sight):
 			_lines.append_array(_line(PackedVector3Array([at]), BERRY_RADIUS, red, 0.09))
-	for e: Array in _around[2]:
-		if from.distance_to(e[1]) >= sight + e[2] or e[0] == b.left.held_flex or e[0] == b.right.held_flex:
-			continue
-		if e[3] == null:
+	for c: Vector3i in _squares_near(from, sight + LEEWAY + _longest):
+		for e: Array in _ropes.get(c, []):
+			if not is_instance_valid(e[0]):
+				continue
 			var fb: FlexBody = e[0]
-			e[3] = _line(Transform3D(Basis.IDENTITY, fb.origin) * fb.pos, fb.radius, SandboxPhysics.material(fb.mat.name).color, fb.total_length())
-		_lines.append_array(e[3])
+			if fb.pos.is_empty() or fb == b.left.held_flex or fb == b.right.held_flex:
+				continue
+			var box: AABB = fb.aabb()
+			if box.get_center().distance_to(from) >= sight + box.size.length() * 0.5:
+				continue
+			if e[2] == null or e[3] != [fb.origin, fb.pos]:
+				e[3] = [fb.origin, fb.pos.duplicate()]   # a copy: ropes move their points in place
+				e[2] = _line(Transform3D(Basis.IDENTITY, fb.origin) * fb.pos, fb.radius, SandboxPhysics.material(fb.mat.name).color, fb.total_length())
+			_lines.append_array(e[2])
 
 
 static func _line(points: PackedVector3Array, thick: float, col: Color, long_m: float, kin := 0.0) -> PackedFloat32Array:

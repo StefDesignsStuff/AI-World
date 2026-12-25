@@ -180,7 +180,7 @@ class Population:
         self.drives.settle_startle(dt, self.body.pain)
         prev_actions = self.window.A[self.window.k - 1] if self.window.k > 0 else np.zeros((self.capacity, self.A), np.float32)
         want_sleep = prev_actions[:, action_index("sleep")] > 0.5
-        sleepy = self.drives.update_sleep(dt, time_of_day, self.ph, alive, want_sleep, startled, self.body.pain)
+        sleepy = self.drives.update_sleep(dt, time_of_day, self.ph, alive, want_sleep, startled, self.body.pain, self.body.temp)
         # a sleeper who is moved by whoever possesses it wakes up
         stir = np.abs(np.delete(forced, action_index("sleep"), axis=1)).max(axis=1) > STIR
         self.drives.wake(possessed & stir & (sleepy < COLLAPSE))

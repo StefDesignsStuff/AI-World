@@ -2,6 +2,9 @@
   "_comment": "Every physics number lives here. Edit numbers, not code. Temperatures are in degrees C, sizes in metres, masses in kg, forces in newtons.",
 
   "world": {
+    "_comment_catch": "Safety net on the planet: a loose thing more than catch_depth m under the ground goes back on top (checked every catch_every_s s, fast movers every step).",
+    "catch_depth": 1.0,
+    "catch_every_s": 1.0,
     "ambient_temp": 15.0,
     "static_collision_mask": 1,
     "object_collision_layer": 2,
@@ -293,13 +296,14 @@
     }
   },
   "step_rate": {
-    "_comment": "Physics steps per second (the engine steps the whole world at one rate; ropes take their own substeps per 1/60 s). low: everything near agents asleep. normal: the usual rate, anything awake or an agent walking faster than moving_speed (m/s). high: a hand holding a moving rope (tying), a hand pressing a held thing on something (rubbing fire), something settling on another loose thing for settle_s after it last moved faster than land_speed (m/s), or a dropped boulder falling. fast: something flying faster than fast_speed (m/s). A higher rate is kept for hold_s after it was last needed. enabled false = the project setting (60) all the time.",
+    "_comment": "Physics steps per second (the engine steps the whole world at one rate; ropes take their own substeps per 1/60 s). low: everything near agents asleep. normal: the usual rate, anything awake or an agent walking faster than moving_speed (m/s). high: a hand holding a moving rope (tying), a hand pressing a held thing on something (rubbing fire), something settling on another loose thing for settle_s after it last moved faster than land_speed (m/s), or a dropped boulder falling. Something faster than fast_speed (m/s) gets swept collision on itself (fast_uses_sweep); with that off the world goes to fast instead. A higher rate is kept for hold_s after it was last needed. enabled false = the project setting (60) all the time.",
     "enabled": true,
     "low": 20,
     "normal": 30,
     "high": 60,
     "fast": 90,
     "fast_speed": 10.0,
+    "fast_uses_sweep": true,
     "moving_speed": 0.1,
     "land_speed": 1.0,
     "hold_s": 1.0,

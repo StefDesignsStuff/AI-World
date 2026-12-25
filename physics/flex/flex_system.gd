@@ -15,6 +15,36 @@ func _init() -> void:
 	_query.collide_with_bodies = true
 
 
+const REST_CELL := 4.0
+const REST_MARGIN := 2.0   ## m around a resting rope's box: covers a thing's size and one step of travel
+var _rest_grid := {}       ## cell -> resting ropes whose box (plus margin) reaches into it
+var _rest_grid_age := 99.0
+var _rest_grid_n := -1
+
+
+func _build_rest_grid(awake_list: Array) -> void:
+	_rest_grid.clear()
+	_rest_grid_age = 0.0
+	_rest_grid_n = -1
+	var n_resting := 0
+	for fb in awake_list:
+		if not fb.resting:
+			continue
+		n_resting += 1
+		var box: AABB = fb.aabb().grow(REST_MARGIN)
+		var c0 := Vector3i(floori(box.position.x / REST_CELL), floori(box.position.y / REST_CELL), floori(box.position.z / REST_CELL))
+		var e := box.end
+		var c1 := Vector3i(floori(e.x / REST_CELL), floori(e.y / REST_CELL), floori(e.z / REST_CELL))
+		for x in range(c0.x, c1.x + 1):
+			for y in range(c0.y, c1.y + 1):
+				for z in range(c0.z, c1.z + 1):
+					var k := Vector3i(x, y, z)
+					if not _rest_grid.has(k):
+						_rest_grid[k] = []
+					_rest_grid[k].append(fb)
+	_rest_grid_n = awake_list.size() * 100000 + n_resting
+
+
 func step(dt: float, space: PhysicsDirectSpaceState3D) -> void:
 	var awake_list: Array = []
 	for fb in SandboxPhysics.flex_bodies:
@@ -36,25 +66,36 @@ func step(dt: float, space: PhysicsDirectSpaceState3D) -> void:
 	var body_h := dt / float(base_sub)
 
 	# Resting ropes first: one that lies still, with no moving pin and nothing
-	# moving near it, is skipped before any lists are built (hundreds of resting
-	# vines on trees cost ~3 ms a step just looking up their grid cells).
-	var movers: Array = []
+	# moving near it, is skipped before any lists are built. Resting ropes sit in
+	# a grid (rebuilt every rest_grid_s or when ropes come and go), and each
+	# moving thing looks up only its own cell, so hundreds of vines on trees
+	# cost next to nothing while things move elsewhere.
+	_rest_grid_age += dt
+	var n_resting := 0
+	for fb in awake_list:
+		if fb.resting:
+			n_resting += 1
+	if _rest_grid_age >= float(SandboxPhysics.t("flex", "rest_grid_s", 0.5)) or _rest_grid_n != awake_list.size() * 100000 + n_resting:
+		_build_rest_grid(awake_list)
+	var near_mover := {}
 	for o in SandboxPhysics.objects:
-		if is_instance_valid(o) and not o.dormant and not o.sleeping and not o.is_queued_for_deletion() \
-				and o.linear_velocity.length_squared() > 0.0025:
-			movers.append(o)
+		if not is_instance_valid(o) or o.dormant or o.sleeping or o.is_queued_for_deletion():
+			continue
+		var ov: Vector3 = o.linear_velocity
+		if ov.length_squared() <= 0.0025:
+			continue
+		var gp: Vector3 = o.global_position
+		var key := Vector3i(floori(gp.x / REST_CELL), floori(gp.y / REST_CELL), floori(gp.z / REST_CELL))
+		if not _rest_grid.has(key):
+			continue
+		var reach: float = o.max_dimension() * 0.87 + 0.05 + ov.length() * dt
+		for fb in _rest_grid[key]:
+			if not near_mover.has(fb) and is_instance_valid(fb) and fb.aabb().grow(reach).has_point(gp):
+				near_mover[fb] = true
 	var waking: Array = []
 	for fb in awake_list:
-		if fb.resting and not fb.has_moving_pins():
-			var near := false
-			if not movers.is_empty():
-				var fbox: AABB = fb.aabb()
-				for o in movers:
-					if fbox.grow(o.max_dimension() * 0.87 + 0.05 + o.linear_velocity.length() * dt).has_point(o.global_position):
-						near = true
-						break
-			if not near:
-				continue
+		if fb.resting and not near_mover.has(fb) and not fb.has_moving_pins():
+			continue
 		waking.append(fb)
 	if waking.is_empty():
 		return

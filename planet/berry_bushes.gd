@@ -20,6 +20,10 @@ var world: PhysicsSandboxWorld
 var sky: SkySystem                  ## its clock decides when berries are back
 
 var _bushes := {}                   ## key -> {"at": Vector3, "spots": Array[Vector3]}, near watchers
+const SQUARE := 16.0
+var _squares := {}                 ## square of land (SQUARE wide) -> keys of the bushes in it
+var _found_by := {}                ## watcher id -> bushes it found at its last search
+var draw := true                   ## off without a screen
 var _picked := {}                   ## key -> [day each spot is ripe again]
 var _live := {}                     ## [key, spot] -> SandboxObject still hanging
 var _loose: Array = []              ## [picked SandboxObject, day it rots]
@@ -50,6 +54,8 @@ func clear() -> void:
 		if is_instance_valid(o):
 			o.queue_free()
 	_bushes.clear()
+	_squares.clear()
+	_found_by.clear()
 	_picked.clear()
 	_live.clear()
 	_loose.clear()
@@ -60,13 +66,25 @@ func clear() -> void:
 ## Bunches hanging within r metres of a point (world positions), for the agents' eyes.
 func bunches_near(at: Vector3, r: float) -> PackedVector3Array:
 	var out := PackedVector3Array()
-	for key in _bushes:
+	for key in _bushes_near(at, r + 2.0):
 		var b: Dictionary = _bushes[key]
-		if (b["at"] as Vector3).distance_to(at) > r + 2.0:
-			continue
 		for k in SPOTS.size():
 			if is_ripe(key, k) and (b["spots"][k] as Vector3).distance_to(at) <= r:
 				out.append(b["spots"][k])
+	return out
+
+
+## The bushes (their keys) within r of a point. Looks only in the squares around it.
+func _bushes_near(at: Vector3, r: float) -> Array:
+	var out := []
+	var a := ((at - Vector3.ONE * r) / SQUARE).floor()
+	var b := ((at + Vector3.ONE * r) / SQUARE).floor()
+	for x in range(int(a.x), int(b.x) + 1):
+		for y in range(int(a.y), int(b.y) + 1):
+			for z in range(int(a.z), int(b.z) + 1):
+				for key in _squares.get(Vector3i(x, y, z), []):
+					if (_bushes[key]["at"] as Vector3).distance_to(at) <= r:
+						out.append(key)
 	return out
 
 
@@ -147,11 +165,14 @@ func _find_bushes() -> void:
 	var cam := get_viewport().get_camera_3d()
 	if cam:
 		eyes.append(cam)
-	var moved: bool = _seen_from.size() != eyes.size() or source.prop_count != _prop_count   # or bushes were planted
-	_prop_count = source.prop_count
+	if source.prop_count != _prop_count:   # bushes were planted
+		_prop_count = source.prop_count
+		_seen_from.clear()
+	var moved: bool = _seen_from.size() != eyes.size()
 	for n in eyes:
 		if not _seen_from.has(n.get_instance_id()) or (_seen_from[n.get_instance_id()] as Vector3).distance_to(n.global_position) > 5.0:
 			moved = true
+			_seen_from.erase(n.get_instance_id())   # only those that moved search again
 	# Berries that ripened since the last look appear without anyone moving.
 	for key in _picked.keys():
 		var waiting := false
@@ -164,44 +185,58 @@ func _find_bushes() -> void:
 			_picked.erase(key)
 	if not moved:
 		return
-	_seen_from.clear()
 	var found := {}
+	var found_by := {}
+	var seen_from := {}
 	for n in eyes:
+		var id: int = n.get_instance_id()
+		var mine := {}
+		found_by[id] = mine
+		if _seen_from.has(id):
+			seen_from[id] = _seen_from[id]
+			mine.merge(_found_by[id])
+			found.merge(mine)
+			continue
 		var at: Vector3 = n.global_position
-		_seen_from[n.get_instance_id()] = at
+		seen_from[id] = at
 		if n is Camera3D and at.length() > Planet.radius + 400.0:
 			continue   # looking at the whole planet
 		for p in source.props_near(at, r + 5.0, ["bush"]):
 			var xf: Transform3D = p["xf"]
 			# Named by where it stands: prop numbers change when the world is edited.
 			var key := Vector3i((xf.origin * 20.0).round())
-			if found.has(key):
-				continue
-			found[key] = _bushes.get(key, {"at": xf.origin, "spots": SPOTS.map(func(s): return xf * s)})
+			if not found.has(key):
+				found[key] = _bushes[key] if _bushes.has(key) else {"at": xf.origin, "spots": SPOTS.map(func(s): return xf * s)}
+			mine[key] = found[key]
 	for id in _live.keys():
 		if not found.has(id[0]):
 			_unhang(id)
 	_bushes = found
+	_seen_from = seen_from
+	_found_by = found_by
+	_squares.clear()
+	for key in _bushes:
+		var c := Vector3i(((_bushes[key]["at"] as Vector3) / SQUARE).floor())
+		if not _squares.has(c):
+			_squares[c] = []
+		_squares[c].append(key)
 	_redraw = true
 
 
 ## Bunches within reach soon become real objects; the rest go back to being pictures.
 func _hang_real_ones() -> void:
 	var r := Tuning.num("food", "berry_real_distance_m", 3.5)
-	var agents := _agents()
-	for key in _bushes:
-		var b: Dictionary = _bushes[key]
-		var near := false
-		for n in agents:
-			if (n.global_position as Vector3).distance_to(b["at"]) < r:
-				near = true
-				break
+	var near := {}
+	for n in _agents():
+		for key in _bushes_near(n.global_position, r):
+			near[key] = true
+	for key in near:
 		for k in SPOTS.size():
-			var id := [key, k]
-			if near and is_ripe(key, k) and not _live.has(id):
-				_hang(id, b["spots"][k])
-			elif not near and _live.has(id):
-				_unhang(id)
+			if is_ripe(key, k) and not _live.has([key, k]):
+				_hang([key, k], _bushes[key]["spots"][k])
+	for id in _live.keys():
+		if not near.has(id[0]):
+			_unhang(id)
 
 
 func _hang(id: Array, at: Vector3) -> void:
@@ -225,6 +260,8 @@ func _unhang(id: Array) -> void:
 
 
 func _draw_pictures() -> void:
+	if not draw:
+		return
 	var at := PackedVector3Array()
 	for key in _bushes:
 		for k in SPOTS.size():

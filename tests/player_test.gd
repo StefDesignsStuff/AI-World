@@ -52,7 +52,7 @@ func _run() -> void:
 	main.leave_body()   # stop the keyboard from writing controls; the test drives the body
 	b = main.body
 	await secs(2.0)
-	for t in ["stand", "walk", "tree", "pile", "treehit", "grab", "eat", "fire", "knot", "swim"]:
+	for t in ["stand", "walk", "tree", "pile", "treehit", "grab", "eat", "fire", "knot", "underground", "swim"]:
 		if only == "" or only == t:
 			await call("test_" + t)
 			b.controls.reset()
@@ -292,6 +292,35 @@ func test_knot() -> void:
 	b.controls.drop[1] = true
 
 
+## Safety net (physics_sandbox_world.gd _catch_fallen): a stone that ends up
+## under the ground comes back on top. And with the world at 30 steps a second,
+## a stone thrown hard down at the ground doesn't go through it.
+func test_underground() -> void:
+	var up := b.up_dir()
+	var spot: Vector3 = main.planet.surface_point((b.global_position + b.heading * 2.0).normalized(), false)
+	var buried: SandboxObject = main.physics_world.spawn("stone", spot - up * 3.0, null, up)
+	await secs(2.5)
+	var g: Vector3 = main.planet.surface_point(buried.global_position.normalized(), false)
+	var h := buried.global_position.length() - g.length()
+	check(h > -0.3 and h < 1.0, "a stone 3 m under the ground comes back on top (%.2f m above it)" % h)
+	var thrown: SandboxObject = main.physics_world.spawn("stone", spot + up * 2.0 + b.heading * 0.5, null, up)
+	await frames(1)
+	thrown.integrity = 1e9   # don't let it shatter: this checks the ground, not the stone
+	thrown.linear_velocity = -up * 40.0
+	var lowest := 99.0
+	var tt := 0.0
+	while tt < 1.0:
+		await physics_frame
+		tt += 1.0 / float(Engine.physics_ticks_per_second)
+		var gg: Vector3 = main.planet.surface_point(thrown.global_position.normalized(), false)
+		lowest = minf(lowest, thrown.global_position.length() - gg.length())
+	var gt: Vector3 = main.planet.surface_point(thrown.global_position.normalized(), false)
+	var ht := thrown.global_position.length() - gt.length()
+	check(ht > -0.3 and ht < 3.0, "a stone thrown down at 40 m/s at %d steps/s stays on top of the ground (%.2f m, lowest %.2f m)" % [Engine.physics_ticks_per_second, ht, lowest])
+	buried.queue_free()
+	thrown.queue_free()
+
+
 func test_swim() -> void:
 	# Find the sea and drop the body in it.
 	var sea := Vector3.ZERO
@@ -375,8 +404,10 @@ func test_pile() -> void:
 	var top := 0.0
 	var worst_gap := 0.0
 	b.controls.move = Vector2(0, 1)
-	for f in 240:
+	var tw := 0.0
+	while tw < 4.0:   # game seconds, whatever the step rate
 		await physics_frame
+		tw += 1.0 / float(Engine.physics_ticks_per_second)
 		for o in things:
 			if is_instance_valid(o):
 				top = maxf(top, o.linear_velocity.length())
@@ -384,7 +415,10 @@ func test_pile() -> void:
 	b.controls.move = Vector2.ZERO
 	var walked := (b.global_position - start).length()
 	check(walked > 3.0, "walked through the pile (%.1f m in 4 s)" % walked)
-	check(worst_gap < 0.45, "the pile doesn't launch the body (highest %.2f m above ground)" % worst_gap)
+	# Climbing over a log lying across the path lifts the body 0.3 to 0.5 m at a
+	# fixed 60 and with the changing step rate alike (measured 25 Dec); a real
+	# launch throws it metres up. 0.45 failed now and then at both rates.
+	check(worst_gap < 0.6, "the pile doesn't launch the body (highest %.2f m above ground)" % worst_gap)
 	check(top < 6.0, "walking doesn't fling things (fastest %.1f m/s)" % top)
 	var lost := 0
 	for o in things:

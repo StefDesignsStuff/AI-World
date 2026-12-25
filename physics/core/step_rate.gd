@@ -8,8 +8,10 @@ extends RefCounted
 ## it. Things that need more all the time do it inside our own code instead:
 ## ropes and vines take substeps per 1/60 s (flex_system.gd), and hand grips
 ## work in seconds, not steps (hand.gd).
-##   fast   (90): something flies faster than fast_speed (a hard throw), so it
-##               can't skip through a thin stick between two steps
+##   fast   (90): only with fast_uses_sweep off. Otherwise a thing faster than
+##               fast_speed (a hard throw, a stone sliding down a hill) gets the
+##               engine's swept collision on itself, so it can't skip through a
+##               thin stick or the ground, and the world stays at 30
 ##   high   (60): a hand holds a moving rope (tying: knots by hand were flaky
 ##               at 30), a hand presses a held thing onto something (rubbing for fire:
 ##               at 30 the stick pivots on its tip instead of sliding), something
@@ -26,6 +28,7 @@ var reason := ""          ## why (for the debug overlay and tests)
 var _hold := {}           ## rate -> seconds left at least at that rate
 var _base_ticks := 0
 var _clock := 0.0         ## game seconds
+var _swept := {}          ## id -> object with the engine's swept (continuous) collision on
 var _moved_at := {}       ## object id -> _clock when it last moved
 var _need := ""           ## what last asked for more than the low rate
 
@@ -33,10 +36,12 @@ var _need := ""           ## what last asked for more than the low rate
 func step(delta: float, flex_active: int, tree: SceneTree = null, flex_in_hand := 0) -> void:
 	if _base_ticks == 0:
 		_base_ticks = Engine.physics_ticks_per_second
+	var cfg: Dictionary = SandboxPhysics.tuning().get("step_rate", {})
+	if bool(cfg.get("fast_uses_sweep", true)):
+		_sweep_fast(float(cfg.get("fast_speed", 10.0)))
 	if SandboxPhysics.fixed_step_rate > 0:
 		_apply(SandboxPhysics.fixed_step_rate, "fixed")
 		return
-	var cfg: Dictionary = SandboxPhysics.tuning().get("step_rate", {})
 	if not bool(cfg.get("enabled", true)):
 		_apply(_base_ticks, "off")
 		return
@@ -63,12 +68,18 @@ func step(delta: float, flex_active: int, tree: SceneTree = null, flex_in_hand :
 		why = "rope or plant moving"
 	var fast2 := fast_speed * fast_speed
 	var land2 := land_speed * land_speed
+	var fast_ccd: bool = cfg.get("fast_uses_sweep", true)
 	var frame := Engine.get_physics_frames()
 	for o in SandboxPhysics.objects:
 		if not is_instance_valid(o) or o.freeze or o.dormant or o.sleeping:
 			continue
 		var v2: float = o.linear_velocity.length_squared()
 		if v2 > fast2:
+			if fast_ccd:
+				if want < normal:
+					want = normal
+					why = "%s flying fast (swept)" % o.mat.name
+				continue
 			want = fast
 			why = "%s flying fast" % o.mat.name
 			break
@@ -121,6 +132,24 @@ func step(delta: float, flex_active: int, tree: SceneTree = null, flex_in_hand :
 	if held != want:
 		why = "still %d for a moment after: %s" % [held, _need]
 	_apply(held, why)
+
+
+## Per thing: a body faster than fast_speed gets the engine's swept collision,
+## so it can't skip through a thin stick or the ground between steps, and the
+## rest of the world stays at its rate (a flint sliding down a hill held the
+## whole world at 90 for seconds). Off again once it is under half that speed.
+func _sweep_fast(fast_speed: float) -> void:
+	var on2 := fast_speed * fast_speed
+	for id in _swept.keys():
+		var so: Object = _swept[id]
+		if not is_instance_valid(so) or (so as RigidBody3D).linear_velocity.length_squared() < on2 * 0.25:
+			if is_instance_valid(so):
+				so.continuous_cd = false
+			_swept.erase(id)
+	for o in SandboxPhysics.objects:
+		if is_instance_valid(o) and not o.sleeping and not o.continuous_cd and o.linear_velocity.length_squared() > on2:
+			o.continuous_cd = true
+			_swept[o.get_instance_id()] = o
 
 
 func _apply(hz: int, why: String) -> void:

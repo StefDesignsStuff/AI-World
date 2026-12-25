@@ -102,16 +102,18 @@ class Drives:
         self.habituation[done] += h * (1.0 - self.habituation[done])
 
     # ------------------------------------------------------------------ sleep
-    def update_sleep(self, dt, time_of_day, ph, alive, want_sleep, startled, pain):
+    def update_sleep(self, dt, time_of_day, ph, alive, want_sleep, startled, pain, temp):
         d = self.t.drives
         sleepy = self.sleepiness(time_of_day, ph)
+        # nearly cold or hot enough to get hurt: nobody chooses to sleep through that
+        danger = (temp < d.cold_damage_temp + d.wake_temp_margin) | (temp > d.hot_damage_temp - d.wake_temp_margin)
         awake = alive & ~self.asleep
         self.sleep_pressure += (awake * d.sleep_pressure_per_sec * ph.sleep_need * dt).astype(np.float32)
         self.sleep_pressure -= (self.asleep * d.sleep_recovery_per_sec * dt).astype(np.float32)
         self.sleep_pressure = np.clip(self.sleep_pressure, 0.0, 2.0)
         # lying down is a choice; falling asleep needs tiredness (or total collapse)
         self.lying = alive & (want_sleep | self.asleep)
-        fall = awake & ((want_sleep & (sleepy > d.sleepy_threshold)) | (sleepy > COLLAPSE))
+        fall = awake & ((want_sleep & ~danger & (sleepy > d.sleepy_threshold)) | (sleepy > COLLAPSE))
         self.asleep |= fall
         self.wake_timer[fall] = -1.0
         # waking: rested and it's getting light -> gene-set wake time inside a 100 sim-min window
@@ -123,6 +125,7 @@ class Drives:
         self.wake_timer[counting] -= dt
         wake = (counting & (self.wake_timer <= 0)) | (self.asleep & ((startled > 0) | (pain > 0.3)))
         wake |= self.asleep & (self.sleep_pressure <= 0.0) & (dark < 0.9)
+        wake |= self.asleep & danger & (sleepy < COLLAPSE)     # someone who collapsed stays out a bit longer
         self.asleep &= ~wake
         self.wake_timer[wake] = -1.0
         # sleep debt: staying up past tired
