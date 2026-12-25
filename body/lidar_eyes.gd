@@ -226,6 +226,14 @@ func _collect_still(s: AgentSenses) -> void:
 			ClassDB.class_call_static("LidarCore", "free_mesh", g[0])
 		_ground.clear()
 		_emptied += 1
+	if _water.size() > 300:   # river water comes in small pieces that are made anew all the time
+		for mesh in _water:
+			for id in _water[mesh]:
+				if id >= 0:
+					ClassDB.class_call_static("LidarCore", "free_mesh", id)
+			AgentSenses._tri.erase(mesh)
+		_water.clear()
+		_emptied += 1
 	_still_emptied = _emptied
 	for fi in s._near_faces:
 		var sf: Dictionary = s.planet.terrain.sense_face(fi)
