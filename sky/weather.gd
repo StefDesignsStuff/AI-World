@@ -101,7 +101,7 @@ func _init() -> void:
 	_max_rain = _t("max_rain_mm_h", 40.0)
 	_dampness = _t("dampness", 0.0)
 	_low = _t("river_low_m", 0.4)
-	_high = _t("flood_high_m", 1.6) if _floods_on else _t("river_high_m", 0.5)
+	_high = highest_rise()
 	for n: FastNoiseLite in [_noise_a, _noise_b]:
 		n.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
 		n.fractal_octaves = 2
@@ -207,6 +207,13 @@ static func river_rise_at(pos: Vector3, level: float) -> float:
 	if now == null or level <= 0.0:
 		return 0.0
 	return now._read(now._air, pos).a * smoothstep(0.0, 1.5, level)
+
+
+## The most a river can ever rise (m), with the switches as they are in tuning.cfg.
+static func highest_rise() -> float:
+	if not (_sw("enabled", 1) and _sw("rain", 1) and _sw("rivers", 1)):
+		return 0.0
+	return _t("flood_high_m", 1.6) if _sw("floods", 0) else _t("river_high_m", 0.5)
 
 
 ## The two map positions around a point, with weights: [column, row, fx, fy].

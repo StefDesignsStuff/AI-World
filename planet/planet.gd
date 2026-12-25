@@ -126,6 +126,7 @@ var _collider_shapes := {}   # "type:scale" -> Shape3D (shared between props)
 var _water_material: ShaderMaterial
 var _tide_reach := PackedByteArray()  # 1 = dry face that high tide can flood
 var _max_tide := 0.0
+var _lake_shore := {}   # dry face beside a lake above the sea -> lake level (m); a flood reaches it
 
 const WORLD_PATH := "res://world/planet.world"
 ## Bumped when the generator changes what a world means (2 = Hestia biomes).
@@ -1120,12 +1121,15 @@ static func _put_tri(verts: PackedVector3Array, norms: PackedVector3Array, cols:
 	cols[o] = col; cols[o + 1] = col; cols[o + 2] = col
 
 
-static func _arrays_mesh(verts: PackedVector3Array, norms: PackedVector3Array, cols: PackedColorArray) -> ArrayMesh:
+static func _arrays_mesh(verts: PackedVector3Array, norms: PackedVector3Array, cols: PackedColorArray,
+		uvs := PackedVector2Array()) -> ArrayMesh:
 	var arr := []
 	arr.resize(Mesh.ARRAY_MAX)
 	arr[Mesh.ARRAY_VERTEX] = verts
 	arr[Mesh.ARRAY_NORMAL] = norms
 	arr[Mesh.ARRAY_COLOR] = cols
+	if not uvs.is_empty():
+		arr[Mesh.ARRAY_TEX_UV] = uvs
 	var m := ArrayMesh.new()
 	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
 	return m
@@ -1376,6 +1380,13 @@ func river_level(fi: int, x: Vector3) -> float:
 	return river_near(fi, x).y + _riv_water
 
 
+## How much of a flood gets this far (m) from the middle of a river: all of it on the
+## low land near the banks, nothing at the edge of the river's faces, so the water
+## slopes away into the ground instead of ending in a wall.
+func flood_share(distance: float) -> float:
+	return 1.0 - smoothstep(_macro_edge * 0.35, _macro_edge * 0.7, distance)
+
+
 ## Distance (m) from a point of face fi to the nearest river centre line, and the
 ## river bed height (m) at that nearest spot.
 func river_near(fi: int, x: Vector3) -> Vector2:
@@ -1446,27 +1457,42 @@ func _face_base_color(fi: int) -> Color:
 	return col
 
 
-## Water triangles of macro faces f0..f1 (seas, lakes, rivers, and beaches the
-## tide can flood), or null if there is none.
+## Water triangles of macro faces f0..f1 (seas, lakes, rivers, and the beaches and
+## lake shores that tide and rain can flood), or null if there is none.
+## UV.x = how little a corner rises with the rain (0 = all the way).
 func _water_mesh(f0: int, f1: int, fine: Dictionary = {}) -> ArrayMesh:
 	var wv := PackedVector3Array()
 	var wn := PackedVector3Array()
 	var wc := PackedColorArray()
+	var wu := PackedVector2Array()
 	var wused := 0
 	for fi in range(f0, f1):
 		var wl := _face_wlevel[fi]
 		if wl == NO_WATER and _tide_reach[fi] == 1:
 			wl = 0.0  # hidden under the beach until the tide lifts it
+		if wl == NO_WATER and _lake_shore.has(fi):
+			# Hidden under the shore until rain lifts the lake.
+			var lake: float = _lake_shore[fi]
+			var p := [Vector3.ZERO, Vector3.ZERO, Vector3.ZERO]
+			wv.resize(wused + 3); wn.resize(wused + 3); wc.resize(wused + 3); wu.resize(wused + 3)
+			for k in 3:
+				var v := _faces[fi * 3 + k]
+				p[k] = _verts[v] * (radius + lake - (0.0 if _on_lake(v, lake) else SHORE_DIP))
+			_put_tri(wv, wn, wc, wused, p[0], p[1], p[2], FRESH_COLOR)
+			for k in 3:
+				wu[wused + k].x = clampf((radius + lake - wv[wused + k].length()) / SHORE_DIP, 0.0, 1.0)
+			wused += 3
+			continue
 		if wl == NO_WATER or (fine.has(fi) and is_river_face(fi)):
 			continue   # (near the camera rivers get their own water, see TerrainLOD)
 		var r := radius + wl
-		wv.resize(wused + 3); wn.resize(wused + 3); wc.resize(wused + 3)
+		wv.resize(wused + 3); wn.resize(wused + 3); wc.resize(wused + 3); wu.resize(wused + 3)
 		_put_tri(wv, wn, wc, wused, _verts[_faces[fi * 3]] * r, _verts[_faces[fi * 3 + 1]] * r,
 				_verts[_faces[fi * 3 + 2]] * r, FRESH_COLOR if _face_wkind[fi] == 2 else OCEAN_COLOR)
 		wused += 3
 	if wused == 0:
 		return null
-	return _arrays_mesh(wv, wn, wc)
+	return _arrays_mesh(wv, wn, wc, wu)
 
 
 ## Called by the sky every frame: where the moons and the star pull the sea.
@@ -1482,9 +1508,12 @@ func _find_tide_reach() -> void:
 	_tide_reach = PackedByteArray()
 	_tide_reach.resize(_face_wlevel.size())
 	var todo := PackedInt32Array()
+	_lake_shore.clear()
 	for fi in _face_wlevel.size():
 		if _face_wlevel[fi] == 0.0:
 			todo.append(fi)
+		elif _is_lake(fi):
+			_mark_shore(fi)
 	while not todo.is_empty():
 		var fi := todo[todo.size() - 1]
 		todo.remove_at(todo.size() - 1)
@@ -1512,6 +1541,38 @@ func _update_tide_reach(faces: PackedInt32Array) -> void:
 						if other != fi and (_face_wlevel[other] == 0.0 or _tide_reach[other] == 1):
 							wet = true
 		_tide_reach[fi] = 1 if wet else 0
+	for fi in faces:
+		_lake_shore.erase(fi)
+		for k in 3:
+			var v := _faces[fi * 3 + k]
+			for j in range(_v_face_start[v], _v_face_start[v + 1]):
+				if _is_lake(_v_faces[j]):
+					_mark_shore(_v_faces[j])
+
+
+const SHORE_DIP := 2.5   # how far (m) hidden shore water slopes down, away from the lake
+
+## Flat water above the sea that is not a river.
+func _is_lake(fi: int) -> bool:
+	return _face_wlevel[fi] != NO_WATER and _face_wlevel[fi] > 0.05 and not is_river_face(fi)
+
+
+## Is this corner on the edge of a lake that stands at this height?
+func _on_lake(v: int, level: float) -> bool:
+	for j in range(_v_face_start[v], _v_face_start[v + 1]):
+		if _is_lake(_v_faces[j]) and absf(_face_wlevel[_v_faces[j]] - level) < 0.01:
+			return true
+	return false
+
+
+## The dry faces around a lake face: a flood can lift the lake over them.
+func _mark_shore(lake: int) -> void:
+	for k in 3:
+		var v := _faces[lake * 3 + k]
+		for j in range(_v_face_start[v], _v_face_start[v + 1]):
+			var f := _v_faces[j]
+			if _face_wlevel[f] == NO_WATER and _tide_reach[f] == 0:
+				_lake_shore[f] = maxf(_lake_shore.get(f, 0.0), _face_wlevel[lake])
 
 
 # ---------------------------------------------------------------- props
@@ -2283,22 +2344,48 @@ static func _same_side(p: Vector3, q: Vector3, corner: Vector3, dir: Vector3) ->
 
 
 ## Water at a place: {"depth": how far the surface is above pos (m, negative = below),
-## "fresh": can you drink it, "face": pass back as `hint`}. Sea (with tide), lakes and
-## rivers alike. No water there = depth -INF.
+## "fresh": can you drink it, "face": pass back as `hint`}. Sea (with tide), lakes,
+## rivers and the land they flood alike. No water there = depth -INF.
 func water_at(pos: Vector3, hint := -1) -> Dictionary:
 	var fi := face_at(pos.normalized(), hint)
 	if fi < 0:
 		return {"depth": -INF, "fresh": false, "face": -1}
 	var level := _face_wlevel[fi]
 	if level == NO_WATER and _tide_reach[fi] == 0:
+		if _lake_shore.has(fi):
+			return {"depth": radius + _shore_level(fi, pos) - pos.length(), "fresh": true, "face": fi}
 		return {"depth": -INF, "fresh": false, "face": fi}
-	if level <= 0.0:
+	if is_river_face(fi):
+		var near := river_near(fi, pos.normalized())
+		level = near.y + _riv_water
+		var rise := Weather.river_rise_at(pos, level)   # rain
+		level += rise * flood_share(near.x) if rise > 0.0 else rise
+		if level < _max_tide:
+			level = maxf(level, SkySystem.tide_at(pos))   # river mouths
+	elif level <= 0.0:
 		level = SkySystem.tide_at(pos)
 	else:
-		if is_river_face(fi):
-			level = maxf(river_level(fi, pos.normalized()), level)
-		level += Weather.river_rise_at(pos, level)   # rain
+		level += Weather.river_rise_at(pos, level)
 	return {"depth": radius + level - pos.length(), "fresh": _face_wkind[fi] == 2, "face": fi}
+
+
+## Where the rain has moved a corner of river or lake water right now: the same sum as
+## water.gdshader. `less` is the corner's UV.x.
+static func risen(corner: Vector3, less: float) -> Vector3:
+	var rise := Weather.river_rise_at(corner, corner.length() - radius)
+	return corner + corner.normalized() * (rise * (1.0 - less) if rise > 0.0 else rise)
+
+
+## Height (m) of a lake's water over the shore face fi: it slopes away from the lake.
+func _shore_level(fi: int, pos: Vector3) -> float:
+	var lake: float = _lake_shore[fi]
+	var w := macro_bary(fi, pos.normalized())
+	var share := 0.0
+	for k in 3:
+		if _on_lake(_faces[fi * 3 + k], lake):
+			share += w[k]
+	var rise := Weather.river_rise_at(pos, lake)
+	return lake - SHORE_DIP * (1.0 - share) + (rise * share if rise > 0.0 else rise)
 
 
 ## The ground point right under a direction (on the fine ground, the same one

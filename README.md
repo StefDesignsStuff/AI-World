@@ -147,15 +147,20 @@ Press **J** in game to try it: real weather, clear, rain, storm, fog.
 - **Eclipses:** when a moon covers the star it really gets dark, in one part of the planet.
 - **Night glow:** the sea lights up where something moves in it, fungi and corals glow softly.
 - Fog, lightning and floods are off at the start (`fog=0` and so on), so the first brains learn
-  in an easy world. Floods only raise the rivers for now, they don't spill over the banks yet.
+  in an easy world.
+- **Floods** (`floods=1`): after heavy rain upstream, rivers and lakes spill over the low land
+  beside them, up to about 70 m from a river. You can wade, swim and drink there. Steep valleys
+  stay dry, and the water drains away again.
 
 Any code can ask `Weather.wind_at(pos)`, `rain_at(pos)`, `rain_on(pos, space)`, `ground_wet_at(pos)`,
 `cloud_at(pos)`, `fog_at(pos)`, `sight_share_at(pos)`, `sun_at(pos)` and `river_rise_at(pos, level)`.
 
-Tests: `godot --headless --script res://tests/weather_test.gd` and
-`godot --headless --fixed-fps 60 --script res://tests/weather_things_test.gd`
+Tests: `godot --headless --script res://tests/weather_test.gd`,
+`godot --headless --fixed-fps 60 --script res://tests/weather_things_test.gd` and
+`godot --headless --fixed-fps 60 --script res://tests/flood_test.gd`
 
 ![Thunderstorm](docs/storm.jpg)
+![The same river, dry and in a flood](docs/flood.jpg)
 ![Total eclipse](docs/eclipse.jpg)
 ![Fungi glowing at night](docs/glow.jpg)
 

@@ -296,9 +296,19 @@ func _cast_water(from: Vector3, dir: Vector3, sight: float) -> Dictionary:
 	var sea := _cast_water_meshes(from - Planet.up_at(from) * tide, dir, sight)
 	if not sea.is_empty() and absf(sea["radius"] - Planet.radius) > 0.05:
 		sea = {}
-	var high := _cast_water_meshes(from, dir, sight)
+	# Rivers and lakes rise and fall with the rain instead.
+	var up := Planet.up_at(from)
+	var rise := Weather.river_rise_at(from, maxf(from.length() - Planet.radius, 0.0))
+	var high := _cast_water_meshes(from - up * rise, dir, sight)
 	if not high.is_empty() and absf(high["radius"] - Planet.radius) <= 0.05:
 		high = {}
+	if rise > 0.0 and not high.is_empty():
+		# Floods thin out away from the river: is there really water here?
+		var spot: Vector3 = from + dir * float(high["distance"])
+		if absf(planet.water_at(spot)["depth"]) > 0.4:
+			high = _cast_water_meshes(from, dir, sight)
+			if not high.is_empty() and absf(high["radius"] - Planet.radius) <= 0.05:
+				high = {}
 	return _nearer(sea, high)
 
 
