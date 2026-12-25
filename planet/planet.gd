@@ -135,6 +135,7 @@ var _v_face_start := PackedInt32Array() # vertex -> faces (CSR)
 var _v_faces := PackedInt32Array()
 var terrain: TerrainLOD      # the ground, built in pieces near the camera
 var props: PropStreamer      # trees and rocks, grown near the camera and agents
+var kept: KeptPlaces           # pictures of places everybody has left
 var _prop_edits := {}        # macro face -> {"removed": PackedInt32Array, "add_t", "add_d"}
 var _meshes := {}
 var _collider_info := {}     # prop type (or plant name) -> {"kind": "cyl"/"box", ...} measured from its mesh
@@ -228,6 +229,9 @@ func _setup_materials() -> void:
 func _build_visuals() -> void:
 	for c in get_children():
 		c.queue_free()
+	if kept:
+		kept.clear()
+	kept = KeptPlaces.new()
 	_meshes = PlanetProps.build_all(seed_used)
 	_use_plants = -1
 	_collider_info.clear()
@@ -2399,7 +2403,7 @@ func _after_edit(faces: PackedInt32Array, fix_water := true) -> void:
 	dirty = true
 	var cells := {}
 	var sh := _detail_shift()
-	for fi in faces:
+	for fi in terrain.faces_touched_by(faces) if terrain else faces:
 		cells[fi >> sh] = true
 	detail_cells_changed.emit(cells.keys())
 
