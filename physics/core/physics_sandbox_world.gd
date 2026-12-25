@@ -40,7 +40,49 @@ func _physics_process(delta: float) -> void:
 	flex.step(delta, get_world_3d().direct_space_state)
 	_step_bonds(delta)
 	thermal.step(delta)
+	_catch_fallen(delta)
 	rate.step(delta, flex.last_active, get_tree(), flex.last_in_hand)
+
+
+var _ground: Node = null      ## a sibling with surface_point(dir, on_water) (the planet)
+var _ground_looked := false
+var _catch_age := 0.0
+var fallen_caught := 0        ## things put back on top of the ground so far
+
+
+## Safety net: a small stone now and then drops through the ground (seen in the
+## 100-agent test: 1 to 3 of 400 things, falling for ever at 33 m/s, which also
+## held the world at 90 steps a second). Anything more than catch_depth under
+## the ground goes back on top, still. Fast movers are checked every step, the
+## rest every catch_every_s.
+func _catch_fallen(delta: float) -> void:
+	if not _ground_looked:
+		_ground_looked = true
+		if get_parent() != null:
+			for n in get_parent().get_children():
+				if n.has_method("surface_point"):
+					_ground = n
+					break
+	if _ground == null or not is_instance_valid(_ground):
+		return
+	_catch_age += delta
+	var all := _catch_age >= float(SandboxPhysics.t("world", "catch_every_s", 1.0))
+	if all:
+		_catch_age = 0.0
+	var depth: float = SandboxPhysics.t("world", "catch_depth", 1.0)
+	for o in SandboxPhysics.objects:
+		if not is_instance_valid(o) or o.freeze or o.sleeping or o.dormant:
+			continue
+		if not all and o.linear_velocity.length_squared() < 4.0:
+			continue
+		var p: Vector3 = o.global_position
+		var g: Vector3 = _ground.surface_point(p.normalized(), false)
+		if p.length() < g.length() - depth - o.max_dimension():
+			var up := g.normalized()
+			o.global_position = g + up * (o.max_dimension() * 0.5 + 0.05)
+			o.linear_velocity = Vector3.ZERO
+			o.angular_velocity = Vector3.ZERO
+			fallen_caught += 1
 
 
 func _step_bonds(delta: float) -> void:

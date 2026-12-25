@@ -375,8 +375,10 @@ func test_pile() -> void:
 	var top := 0.0
 	var worst_gap := 0.0
 	b.controls.move = Vector2(0, 1)
-	for f in 240:
+	var tw := 0.0
+	while tw < 4.0:   # game seconds, whatever the step rate
 		await physics_frame
+		tw += 1.0 / float(Engine.physics_ticks_per_second)
 		for o in things:
 			if is_instance_valid(o):
 				top = maxf(top, o.linear_velocity.length())
