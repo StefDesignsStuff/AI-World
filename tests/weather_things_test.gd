@@ -67,7 +67,7 @@ func _run() -> void:
 	_check(Weather.rain_on(roof_at - up * 1.0, space) == 0.0 and Weather.rain_on(roof_at + up * 1.0, space) > 10.0,
 			"rain stops at a roof")
 
-	# Wind: carries a falling light thing, hardly a stone; a resting stone stays put.
+	# Wind: carries a falling light thing, hardly a stone; a stone on the ground stays put.
 	var drift := {}
 	for kind in ["grass_bundle", "stone"]:
 		var o := world.spawn(kind, at + up * 12.0 + side * 8.0, null, up) as SandboxObject
@@ -77,11 +77,29 @@ func _run() -> void:
 		drift[kind] = (d - up * d.dot(up)).length()
 	_check(drift["grass_bundle"] > 1.0 and drift["stone"] < drift["grass_bundle"] * 0.35,
 			"storm wind blows falling grass %.1f m aside, a stone %.2f m" % [drift["grass_bundle"], drift["stone"]])
-	var rest := world.spawn("stone", ground.call(-side * 2.0) + up * 0.1, null, up) as SandboxObject
+	# On a flat slab, so the lie of the land can't hold it or roll it away.
+	var slab := StaticBody3D.new()
+	var slab_shape := CollisionShape3D.new()
+	slab_shape.shape = BoxShape3D.new()
+	slab_shape.shape.size = Vector3(20, 0.5, 20)
+	slab.add_child(slab_shape)
+	slab.collision_layer = Planet.TERRAIN_LAYER
+	main.add_child(slab)
+	var blow := Weather.wind_at(at).normalized()
+	slab.global_transform = Transform3D(Basis(blow, up, blow.cross(up)), at + up * 15.0)
+	await _steps(3)
+	var rest := world.spawn("stone", at + up * 15.35, null, up) as SandboxObject
 	await _steps(60)
 	var lay := rest.global_position
-	await _steps(300)
-	_check(rest.global_position.distance_to(lay) < 0.1, "a stone on the ground stays put in a storm")
+	await _steps(120)
+	_check(rest.global_position.distance_to(lay) < 0.05, "a stone on flat ground stays put in a storm")
+	rest.linear_velocity = blow * 0.6
+	rest.angular_velocity = up.cross(blow) * 10.0
+	await _steps(240)
+	_check(rest.linear_velocity.length() < 0.05 and rest.global_position.distance_to(lay) < 1.5,
+			"and stops again after a nudge (%.2f m)" % rest.global_position.distance_to(lay))
+	rest.queue_free()
+	slab.queue_free()
 
 	# Rivers: what you wade in rises with the rain.
 	var p: Planet = main.planet
