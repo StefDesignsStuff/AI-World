@@ -1330,16 +1330,16 @@ func _apply_river_faces(is_river: PackedByteArray, wlev: PackedFloat32Array) -> 
 		if is_river[v] == 1:
 			_vriv[v] = 1
 	for fi in nf:
-		var sum := 0.0
-		var n := 0
+		# The lowest river spot of the face: a flat water plane any higher would
+		# spill over the banks on steep stretches.
+		var lvl := INF
 		for k in 3:
 			var v := _faces[fi * 3 + k]
 			if is_river[v] == 1:
-				sum += wlev[v]
-				n += 1
-		if n == 0:
+				lvl = minf(lvl, wlev[v])
+		if lvl == INF:
 			continue
-		var lvl := maxf(sum / n, 0.0)
+		lvl = maxf(lvl, 0.0)
 		if _face_wlevel[fi] == NO_WATER or _face_wlevel[fi] < lvl:
 			if _face_wlevel[fi] == NO_WATER:
 				n_river += 1
@@ -2410,12 +2410,14 @@ func _fine_vertex(v: int) -> void:
 		col += _face_base_color(f)
 		n += 1.0
 	# Slope from the neighbours (least squares on a roughly even ring).
+	# (river beds are left out: the slope is the valley's, the channel is cut later)
 	var g := Vector3.ZERO
 	var m := 0
+	var ev_nat := ev + _vcarve[v] * _vriv[v]
 	for j in range(_v_face_start[v] * 2, _v_face_start[v + 1] * 2, 2):
 		var nb := _v_adj[j]
 		var d := _verts[nb] * radius - xv
-		g += d * ((_vert_elev[nb] - ev) / maxf(d.length_squared(), 0.0001))
+		g += d * ((_vert_elev[nb] + _vcarve[nb] * _vriv[nb] - ev_nat) / maxf(d.length_squared(), 0.0001))
 		m += 1
 	g *= 2.0 / maxf(m, 1)
 	var up := _verts[v]

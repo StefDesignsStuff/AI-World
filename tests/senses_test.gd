@@ -122,6 +122,11 @@ func _run() -> void:
 			if pl._face_wkind[fi] != kind:
 				continue
 			var p := (pl._vpos(pl._faces[fi * 3]) + pl._vpos(pl._faces[fi * 3 + 1]) + pl._vpos(pl._faces[fi * 3 + 2])) / 3.0
+			if pl.is_river_face(fi):
+				# rivers run in a narrow channel: take a spot on the centre line
+				for k in 3:
+					if pl._vriv[pl._faces[fi * 3 + k]] == 1:
+						p = pl.surface_point(pl._verts[pl._faces[fi * 3 + k]], false)
 			var wl: float = Planet.radius + pl._face_wlevel[fi]
 			if wl - p.length() < 0.3:
 				continue
