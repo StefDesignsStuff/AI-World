@@ -171,6 +171,7 @@ func throw(direction: Vector3, effort: float = 1.0) -> void:
 func push_held(direction: Vector3, effort: float = 1.0) -> void:
 	if held_object:
 		_press = direction.normalized() * strength * clampf(effort, 0.0, 1.0)
+		held_object.pressed_frame = Engine.get_physics_frames()   # step_rate.gd: rubbing
 
 
 ## Push a thing at a point (one physics frame). Call every frame while pushing.
@@ -269,6 +270,11 @@ func _physics_process(delta: float) -> void:
 	if delta <= 0.0:
 		return
 	linear_velocity = (global_position - _last_pos) / delta
+	# A jump (first step, or the hand was placed somewhere new) isn't a swing:
+	# its huge "speed" flung the held stick at the strength limit, and at 30
+	# steps a second that kick is twice as big.
+	if (global_position - _last_pos).length_squared() > 1.0:
+		linear_velocity = Vector3.ZERO
 	_last_pos = global_position
 	if held_object:
 		if not is_instance_valid(held_object) or held_object.is_queued_for_deletion():
@@ -299,7 +305,9 @@ func _hold_object(delta: float) -> void:
 		release()
 		return
 	var steps: float = SandboxPhysics.t("hands", "hold_response_steps", 4.0)
-	var tau: float = max(steps * delta, 1e-3)
+	# Steps are counted at 60 a second, so the grip is as quick at 30 (a grip
+	# that took 4 world steps lagged twice as far behind a rubbing hand there).
+	var tau: float = maxf(steps / 60.0, delta)
 	# Things tied/glued to what we hold count too (holding an axe = stick + head).
 	var bundle := FrictionLock.bundle_of(o)
 	var m := 0.0
@@ -350,7 +358,7 @@ func _hold_object(delta: float) -> void:
 	var inertia := inv_i.inverse()
 	inertia = Basis(inertia.x + Vector3(extra_i, 0, 0), inertia.y + Vector3(0, extra_i, 0), inertia.z + Vector3(0, 0, extra_i))
 	var turn_steps: float = SandboxPhysics.t("hands", "turn_response_steps", 4.0)
-	var dw: Vector3 = err / maxf(turn_steps * delta, 1e-3) - o.angular_velocity
+	var dw: Vector3 = err / maxf(turn_steps / 60.0, 1.0 * delta) - o.angular_velocity
 	var lmax: float = strength * max(o.max_dimension(), 0.1) * 0.5 * delta
 	# Twist about a stick's own long axis is held by the fingers on their own.
 	# Sharing one torque limit with tilting let a fire stick pressed on a board

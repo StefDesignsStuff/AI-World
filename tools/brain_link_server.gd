@@ -69,9 +69,14 @@ func _run() -> void:
 				return
 			senses.eyes_shut = msg.get("asleep", false)
 			link.act(msg["actions"])
-			for f in int(TICK * Engine.physics_ticks_per_second):
-				link.drive(1.0 / Engine.physics_ticks_per_second, TICK)
+			# Count game time, not steps: the physics step rate can change
+			# halfway through a tick (physics/core/step_rate.gd).
+			var t := 0.0
+			while t < TICK - 1e-4:
+				var dt := 1.0 / float(Engine.physics_ticks_per_second)
+				link.drive(dt, TICK)
 				await physics_frame
+				t += dt
 			# Skipping time (sleeping): the sky moves on, the body lies still.
 			# It still gets cold or dries, so go in steps: a night is colder than its first minute.
 			var left := float(msg.get("skip_seconds", 0.0))

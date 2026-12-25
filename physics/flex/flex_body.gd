@@ -57,6 +57,10 @@ var _bend_rest: float = 0.0
 var _body_impulses: Dictionary = {}    ## instance_id -> [body, impulse, point_sum, count]
 var _multimesh: MultiMeshInstance3D
 var _lock_cooldown: float = 0.0
+## World step / base substeps: pushes on rigid bodies are sized to the world
+## step, so they don't overshoot when the rope takes more substeps at 30.
+var body_h: float = 1.0 / 120.0
+var _pin_from := {}   ## pinned index -> world target at the end of the last world step
 var _lock_check_accum: float = 0.0
 var _render_mat: StandardMaterial3D
 var _splitting := false
@@ -297,6 +301,7 @@ func _let_go(i: int) -> void:
 
 func unpin(i: int) -> void:
 	wake()
+	_pin_from.erase(i)
 	if pins.has(i):
 		pins.erase(i)
 		pin_force.erase(i)
@@ -328,6 +333,15 @@ func _pin_dynamic_body(i: int) -> SandboxObject:
 # ---------------------------------------------------------------- simulation (called by FlexSystem)
 
 ## True when a hand or moving body holds one of our pins (keeps the rope awake).
+## A hand (not a rigid body) holds one of the bits: someone is tying or pulling it.
+func held_by_hand() -> bool:
+	for i in pins.keys():
+		var node = pins[i]["node"]
+		if node != null and is_instance_valid(node) and not (node is RigidBody3D):
+			return true
+	return false
+
+
 func has_moving_pins() -> bool:
 	for i in pins.keys():
 		var node = pins[i]["node"]
@@ -368,7 +382,11 @@ func wake() -> void:
 	_still_frames = 0
 
 
-func begin_substep(h: float) -> void:
+## frac: how far through the world step this substep ends (0..1]. Pinned bits
+## (a hand holding the rope) move there smoothly instead of jumping the whole
+## world step in the first substep, which at 30 steps a second pulled the rope
+## through the stick it was wound on.
+func begin_substep(h: float, frac := 1.0) -> void:
 	_last_h = h
 	if _frame_start.size() != pos.size() or _frame_start.is_empty():
 		_frame_start = pos.duplicate()
@@ -385,7 +403,15 @@ func begin_substep(h: float) -> void:
 		unpin(i)
 	for i in pos.size():
 		if inv_mass[i] == 0.0:
-			var target := _pin_target(pins[i]) - origin if pins.has(i) else pos[i]
+			var target := pos[i]
+			if pins.has(i):
+				var now := _pin_target(pins[i])
+				var from: Vector3 = _pin_from.get(i, now)
+				if from.distance_squared_to(now) > 0.25:
+					from = now   # teleported or newly pinned
+				target = from.lerp(now, frac) - origin
+				if frac >= 0.999:
+					_pin_from[i] = now
 			prev[i] = pos[i]
 			pos[i] = target
 			continue
@@ -488,7 +514,7 @@ func collide_objects(candidates: Array, h: float, push_bodies: bool) -> void:
 			var ws := wp + wb
 			pos[i] += n * depth * (wp / ws)
 			if wb > 0.0 and push_bodies:
-				_add_body_impulse(o, -n * depth / (ws * h), world(i))
+				_add_body_impulse(o, -n * depth / (ws * body_h), world(i))
 			# Coulomb friction against the surface (this is what makes wraps grip).
 			var surf_v: Vector3 = o.linear_velocity + o.angular_velocity.cross(pos[i] - (o.global_position - origin))
 			var rel := (pos[i] - prev[i]) - surf_v * h
@@ -499,7 +525,7 @@ func collide_objects(candidates: Array, h: float, push_bodies: bool) -> void:
 				var cut: float = min(tl, mu * depth * 2.0)
 				pos[i] -= tang * (cut / tl)
 				if wb > 0.0 and push_bodies:
-					_add_body_impulse(o, tang * (cut / tl) * particle_mass / h, world(i))
+					_add_body_impulse(o, tang * (cut / tl) * particle_mass / body_h, world(i))
 			contact_body[i] = o
 			contact_timer[i] = memory
 
