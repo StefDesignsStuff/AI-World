@@ -109,6 +109,8 @@ def _load():
     lib.fb_learn.restype = C.c_int
     lib.fb_tidy.argtypes = [p, i, p, C.c_float, C.c_int]
     lib.fb_tidy.restype = i
+    lib.fb_squeeze.argtypes = [i, p, i, i, p, p, p, p, i, p, p, i, *[C.c_float] * 5, C.c_int]
+    lib.fb_squeeze.restype = None
     _lib = lib
     return lib
 
@@ -227,3 +229,14 @@ def learn_replay(b, buf, who, idx, *, gamma, lam, value_coef, forward_coef, entr
 def tidy(b, idx, decay) -> int:
     B = _brain(b)
     return int(_lib.fb_tidy(C.byref(B), idx.size, idx.ctypes.data, decay, threads))
+
+
+def squeeze(nerve, x, share, who, out):
+    """The eye nerve (eyenerve.py): fills the patches of `out` for the agents in `who`."""
+    from .eyenerve import CLEAR, DISTANCE_COUNTS, GREY, LOUDER, QUIET
+    x, share = _f32(x), _f32(share)
+    skip = nerve.dots.start * 4     # the dots start here in x and the patches in out (bytes)
+    _lib.fb_squeeze(who.size, who.ctypes.data, nerve.home.shape[0], nerve.patches, nerve.home.ctypes.data,
+                    nerve.place.ctypes.data, nerve.turn.ctypes.data, x.ctypes.data + skip, x.shape[1],
+                    share.ctypes.data, out.ctypes.data + skip, out.shape[1],
+                    DISTANCE_COUNTS, GREY, LOUDER, QUIET, CLEAR, threads)

@@ -4,8 +4,10 @@
 
 [time]
 tick_seconds = 0.5            # sim seconds per brain "think" step
-day_hours = 8.0               # 4h light / 4h dark (Earth scaled 3x down)
+day_hours = 12.0              # 6h light / 6h dark, same as the planet (tuning.cfg)
 year_days = 100
+life_speed = 10.0             # growing up, pregnancy, nursing and ageing go this many times faster than
+                              # the calendar. Days, hunger and sleep stay normal. 1 = full-length lives
 adult_years = 6.5
 max_age_years = 30.0
 pregnancy_days = 25.0
@@ -14,7 +16,7 @@ pregnancy_days = 25.0
 capacity = 160                # hard slot cap (soft safety cap so the PC stays smooth)
 start_agents = 100
 seed_species = 3
-mate_cooldown_hours = 8.0     # one sim day between matings that feel good
+mate_cooldown_hours = 12.0    # one sim day between matings that feel good
 
 [brain]
 # Fixed max sizes so everyone batches together; genes switch units off (design item 14).
@@ -41,6 +43,8 @@ per_memory = 0.0000006
 
 [senses]
 dots = 1000                   # lidar dots per agent. Changing it changes brain size: old brains won't fit
+nerve_wide = 32               # the eye nerve squeezes the dots into this many patches of the wide view
+nerve_focus = 32              # and this many of the focus. Both 0 = every dot straight into the brain (slow)
 
 [genome]
 polygenic_loci = 6            # small genes per sliding trait
@@ -64,8 +68,8 @@ cleanup_decay = 0.0005        # sleep tidies weights a little (pulls tiny noise 
 hunger_per_sec = 0.000035     # stomach empties in ~1 sim-day when idle (scaled by metabolism)
 thirst_per_sec = 0.00005
 fat_store_rate = 0.25         # how much surplus food turns into fat
-sleep_pressure_per_sec = 0.0000521   # ~16 of 24 human hours awake, scaled -> ~5.3 sim h
-sleep_recovery_per_sec = 0.000104
+sleep_pressure_per_sec = 0.0000347   # ~16 of 24 human hours awake, scaled -> ~8 sim h
+sleep_recovery_per_sec = 0.0000693
 sleepy_threshold = 0.55
 wake_threshold = 0.1
 dark_sleepiness = 0.25

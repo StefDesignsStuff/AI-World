@@ -7,7 +7,7 @@ stands in for the world so everything can be tested.
 ```
 pip install numpy pytest
 cd ai
-python -m pytest            # 51 tests, ~12 s
+python -m pytest            # 63 tests, ~14 s
 python scripts/berry_demo.py --ticks 6000   # blank brains in the stub world
 ```
 
@@ -20,6 +20,7 @@ python scripts/berry_demo.py --ticks 6000   # blank brains in the stub world
 | `aiworld/traits.py` | Genome -> body: ~60 traits (body, brain size, memory size, ray count, feeling volumes, organs, markings, taste in looks, body clock, talents). Looks signature for the lidar, symmetry, attractive vs creepy. |
 | `aiworld/brain.py` | Tiny blank brains, every agent with its own weights, all run as one batched op. Encoder -> GRU memory -> action / value / world-prediction heads, plus a fixed inherited instinct path. Hand-written backprop-through-time (checked against finite differences). Brain-size genes switch units off inside fixed max sizes so everyone batches. |
 | `aiworld/fastbrain.c`, `fastbrain.py` | The same brains in C, about 10 to 40x quicker, and the code that builds and calls it. |
+| `aiworld/eyenerve.py` | The eye nerve: squeezes the 1,000 lidar dots into 640 numbers before the brain sees them. |
 | `aiworld/drives.py` | Feelings = rewards: food, drink, hunger, thirst, pain, cold/heat, rest, exhaustion, curiosity, boredom, social, loneliness, empathy, guilt, grief, pride, imitation, parent bond, baby comfort, mating, sleep deprivation. Sleep pressure + body clock, startle reflex, familiarity between agents. |
 | `aiworld/body.py` | Organs as numbers (brain, heart, lungs, gut, liver, muscles, bones, skin/fat, immune) with damage, aging wear and healing; stomach, fat, water, protein, vitamins, body heat, milk; trainable skills with talent ceilings. |
 | `aiworld/population.py` | Slots, founders (3 seed species), mating, 25-day pregnancy, births, deaths, learning windows, sleep replay, possession, inspector data, event log. |
@@ -33,6 +34,8 @@ python scripts/berry_demo.py --ticks 6000   # blank brains in the stub world
 * **Kids get genetic wiring, never learned weights.** `Genome.birth_wiring()` is what a newborn's brain starts as; lifetime learning only touches `BrainBatch.params`, which is never read when making a child. Test: `test_babies_inherit_birth_wiring_not_learning`.
 * **Starter instincts** (`species.starter_instincts`): hungry -> grab + put in mouth, thirsty -> drink, pain -> back off, see kin -> turn toward them, tired -> lie down, baby -> cling. They live in the inherited reflex wiring `R`, which evolution can tune or lose but learning never edits.
 * **Curiosity fades with predictability**: pays for learning progress of the agent's own world-prediction (plus a small, capped surprise), so pure noise and already-known stuff stop paying.
+* **Eye nerve**: neighbouring dots go together in 64 patches (`[senses] nerve_wide`, `nerve_focus`). Each patch passes on its average distance and colour, plus the one dot that stands out most and how it differs, made louder. It is fixed, not learned, and has no names for things. Checked on 420 bushes of the real planet: small networks told "berries" from "no berries" 87% of the time through the nerve and 56% from the raw dots.
+* **Shorter lives**: `[time] life_speed = 10` makes growing up, pregnancy, nursing and ageing 10 times faster than the calendar, so evolution gets more generations. Days, hunger and sleep stay normal. 1 = full-length lives.
 * **Better or worse than usual**: lessons use reward minus the agent's own usual level (`UsualReward` in `replay.py`, speed `usual_reward_rate`). Without it, agents with a mostly nice life could not learn to use their memory at all.
 * **Sleep is chosen**: the `sleep` action lies down; you only fall asleep if sleepy (pressure + darkness, gene-shifted body clock). Wakes on its own inside a gene-set 100 sim-minute window, or from pain/a startle. While asleep the brain replays stored windows (importance-clipped) and tidies/repairs its wiring.
 * **Possession**: `tick(..., forced_actions={slot: actions})`. The agent records those actions as its own choice and learns from them. It still gets tired: it falls asleep when it lies down tired, and wakes when you move it. Moves the brain would almost never pick itself teach at a limited speed, so long possessions do not wreck it.
@@ -60,8 +63,12 @@ The brains run in C (`aiworld/fastbrain.c`), compiled for your CPU the first tim
 | 316 inputs, everyone asleep (dreaming = extra learning) | 148 | 5.2 |
 | ~1,020 inputs (168 lidar dots), awake | 52 | 4.7 |
 | ~1,020 inputs, everyone asleep | 464 | 11.5 |
+| 1,000 lidar dots through the eye nerve (993 inputs), awake | | 4.9 |
+| the same, everyone asleep | | 10.4 |
+| 1,000 lidar dots straight in (4,353 inputs), awake | | 16.2 |
+| the same, everyone asleep | | 43.5 |
 
-With a third of the day spent asleep, 168 dots gives about 70x real time (numpy: 3x). Most of what is left is waiting for memory, so extra cores help less than you'd hope. Inputs switched off by `in_mask` cost nothing, as long as they sit in long stretches.
+With a third of the day spent asleep, 1,000 dots gives about 74x real time through the eye nerve and 20x without it. Most of what is left is waiting for memory, so extra cores help less than you'd hope. Inputs switched off by `in_mask` cost nothing, as long as they sit in long stretches.
 
 The brains are no longer the slow part: one Godot body runs at a few times real time, 100 bodies at about real time (before eyes).
 
