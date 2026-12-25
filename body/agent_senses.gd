@@ -42,7 +42,29 @@ func _init(p_body: AgentBody, p_planet: Planet) -> void:
 func read(n_rays: int, sight: float, n_dots := 0) -> PackedFloat32Array:
 	eyes.n_slices = mini(n_rays, MAX_RAYS)
 	eyes.look(n_dots, sight)
+	if not LidarEyes.works():
+		eyes.slices = _slow_slices(n_rays, sight)
 	return block()
+
+
+## The corner of the eye without the plug-in in native/: slower, but not blind.
+func _slow_slices(n_rays: int, sight: float) -> PackedFloat32Array:
+	var out := PackedFloat32Array()
+	out.resize(MAX_RAYS * RAY_DIM)
+	for i in MAX_RAYS:
+		out[i * RAY_DIM + 1] = 1.0
+	var seen := see(n_rays, sight)
+	for i in seen.size():
+		var h: Dictionary = seen[i]
+		if h.is_empty():
+			continue
+		var c: Color = h["color"]
+		var o := i * RAY_DIM
+		var numbers := [1.0, h["distance"] / sight, c.r, c.g, c.b, h["size"], h["kin"]]
+		for k in numbers.size():
+			out[o + k] = numbers[k]
+		out[o + 10] = h["height"]
+	return out
 
 
 ## The sensor block for the look the eyes did last. (With many agents: gather() all eyes,

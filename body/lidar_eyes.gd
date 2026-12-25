@@ -73,6 +73,11 @@ func _init(p_senses: AgentSenses) -> void:
 			push_warning("The fast eyes (native/) are missing for this kind of PC: AIs won't see any lidar dots.")
 
 
+## Is the fast plug-in there? Without it there are no dots.
+static func works() -> bool:
+	return _core_ok == 1
+
+
 ## Half the width of the focus (radians).
 func focus_radius() -> float:
 	return _tight * pow(_loose / _tight, focus_size)
