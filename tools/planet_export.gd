@@ -11,7 +11,8 @@ extends RefCounted
 ## saved-world data, so if the terrain changes shape this is the only file to fix.
 
 const GROUND_LEVEL := 7          # 7 = 328k triangles before the deep sea floor is dropped
-const OCEAN_LEVEL := 5
+const OCEAN_LEVEL := 6
+const RIVER_SHARE := 0.2         # rivers are drawn this far into the ground triangles beside them, or nobody would see them
 const MAX_PROPS := 160000
 const SMALL_PROP_M := 2.5        # over the limit, props lower than this (ferns, bushes, moss) are thinned first
 const SEE_THROUGH_DEPTH_M := 1.0 # deeper sea floor is hidden by the water, so it is left out
@@ -27,6 +28,7 @@ const FLOAT := 5126
 
 var _bin := PackedByteArray()
 var _gltf := {}
+var _grow := 1.0                 # how much bigger than life the plants are drawn
 var _fine := PackedByteArray()   # 1 = this exported face is split into the planet's own finer faces
 
 
@@ -56,10 +58,10 @@ func _save(p: Planet, path: String) -> Error:
 
 	_split_river_faces(p, faces, pos, shift, stretch)
 	_add_ground_and_lakes(p, faces, pos, shift, stretch)
-	_add_ocean()
+	_add_ocean(p)
 	# The real planet grows its props only near the camera: take a fair sample.
 	var every := maxi(1, int(p.estimate_prop_total() / (3.0 * MAX_PROPS)))
-	p.sample_props(every)
+	_sample_props(p, every)
 	var kept := _add_props(p, faces, pos, shift, every)
 	p._clear_props_data()
 	_gltf.scenes[0].extras = _facts(p, top, stretch, kept)
@@ -91,7 +93,7 @@ func _split_river_faces(p: Planet, faces: PackedInt32Array, pos: PackedVector3Ar
 		var mixed := false
 		for k in range(f * 4, f * 4 + 4):
 			fresh = fresh or p._face_wkind[k] == 2
-			mixed = mixed or p._face_wlevel[k] != level
+			mixed = mixed or p._face_wlevel[k] != level or p.is_river_face(k)
 		_fine[f] = 1 if fresh and mixed else 0
 	pos.resize(p._verts.size())
 	for i in range(p._vert_elev.size()):
@@ -107,7 +109,7 @@ func _split_river_faces(p: Planet, faces: PackedInt32Array, pos: PackedVector3Ar
 # ---------------------------------------------------------------- ground and water
 
 func _add_ground_and_lakes(p: Planet, faces: PackedInt32Array, pos: PackedVector3Array, shift: int, stretch: float) -> void:
-	var snow_h := Tuning.num("terrain", "snow_line_m", 92.0)
+	var snow_h := p._snow_line
 	var verts := PackedVector3Array()
 	var cols := PackedColorArray()
 	var lakes := PackedVector3Array()
@@ -117,6 +119,8 @@ func _add_ground_and_lakes(p: Planet, faces: PackedInt32Array, pos: PackedVector
 		if _fine[f] == 1:
 			for k in range(first, end):
 				_add_face(p, p._faces, k, k, k + 1, pos, stretch, snow_h, verts, cols, lakes)
+				if p.is_river_face(k):
+					_add_river(p, k, pos, lakes)
 		else:
 			_add_face(p, faces, f, first, end, pos, stretch, snow_h, verts, cols, lakes)
 	_add_node("Ground", _add_mesh("Ground", _position_accessor(verts), _color_accessor(cols), -1, _add_material("Ground", Color.WHITE)))
@@ -137,7 +141,7 @@ func _add_face(p: Planet, faces: PackedInt32Array, f: int, first: int, end: int,
 	for k in range(first, end):
 		if p._face_wlevel[k] != Planet.NO_WATER:
 			wet += 1
-			if p._face_wkind[k] == 2 or p._face_wlevel[k] != 0.0:
+			if (p._face_wkind[k] == 2 or p._face_wlevel[k] != 0.0) and not (kids == 1 and p.is_river_face(k)):
 				fresh += 1
 				level_sum += p._face_wlevel[k]
 	if fresh > 0:
@@ -155,17 +159,47 @@ func _add_face(p: Planet, faces: PackedInt32Array, f: int, first: int, end: int,
 		cols.append(col)
 
 
-func _add_ocean() -> void:
-	var ball := Planet.icosphere(OCEAN_LEVEL)
+## A strip of water along the river corners of face `k`. The strips of neighbouring
+## faces join up, so a river is one unbroken ribbon lying on the ground.
+func _add_river(p: Planet, k: int, pos: PackedVector3Array, out: PackedVector3Array) -> void:
+	var lift := 1.00006
+	var c := [Vector3.ZERO, Vector3.ZERO, Vector3.ZERO]
+	var wet := []
+	for i in 3:
+		var v := p._faces[k * 3 + i]
+		c[i] = pos[v] * lift
+		if p._vriv[v] != 0:
+			wet.append(i)
+	match wet.size():
+		1:
+			var a: Vector3 = c[wet[0]]
+			_append_tri(out, a, a.lerp(c[(wet[0] + 1) % 3], RIVER_SHARE), a.lerp(c[(wet[0] + 2) % 3], RIVER_SHARE))
+		2:
+			var a: Vector3 = c[wet[0]]
+			var b: Vector3 = c[wet[1]]
+			var dry: Vector3 = c[3 - wet[0] - wet[1]]
+			_append_tri(out, a, b, b.lerp(dry, RIVER_SHARE))
+			_append_tri(out, a, b.lerp(dry, RIVER_SHARE), a.lerp(dry, RIVER_SHARE))
+		3:
+			_append_tri(out, c[0], c[1], c[2])
+
+
+## The sea, turquoise where it is shallow and blue where it is deep, like in the game.
+func _add_ocean(p: Planet) -> void:
+	var ball := Planet.icosphere(mini(OCEAN_LEVEL, p._subdiv))
 	var tris: PackedInt32Array = ball[1]
 	var idx := PackedByteArray()
 	idx.resize(tris.size() * 4)
 	for i in tris.size():
 		idx.encode_u32(i * 4, tris[i])
 	var normals: PackedVector3Array = ball[0]
+	var cols := PackedColorArray()
+	for i in normals.size():
+		cols.append(p._sea_color(-p._vert_elev[i]).srgb_to_linear())
 	var index := _add_accessor(idx, UINT, "SCALAR", tris.size())
 	var normal := _add_accessor(normals.to_byte_array(), FLOAT, "VEC3", normals.size())
-	var mesh := _add_mesh("Ocean", _position_accessor(normals), -1, index, _add_material("Ocean", Planet.OCEAN_COLOR))
+	var mesh := _add_mesh("Ocean", _position_accessor(normals), _color_accessor(cols), index,
+			_add_material("Ocean", Color(1, 1, 1, Planet.OCEAN_COLOR.a)))
 	_gltf.meshes[mesh].primitives[0].attributes["NORMAL"] = normal
 	_add_node("Ocean", mesh)
 
@@ -208,7 +242,7 @@ func _add_props(p: Planet, faces: PackedInt32Array, pos: PackedVector3Array, shi
 	rng.seed = p.seed_used
 	_shuffle(big_ones, rng)
 	# Fewer trees than the real planet has: make each one bigger to keep the forests full.
-	var grow := clampf(sqrt(float(big_ones.size()) * every / MAX_PROPS), 1.0, MAX_PROP_SCALE)
+	_grow = clampf(sqrt(float(big_ones.size()) * every / MAX_PROPS), 1.0, MAX_PROP_SCALE)
 	var order := big_ones
 	order.resize(mini(order.size(), MAX_PROPS))
 	# The room that is left is shared fairly, rarest kind first, so rare things stay.
@@ -255,7 +289,7 @@ func _add_props(p: Planet, faces: PackedInt32Array, pos: PackedVector3Array, shi
 			var a := pos[ground[f * 3]]
 			var normal := (pos[ground[f * 3 + 1]] - a).cross(pos[ground[f * 3 + 2]] - a)
 			where.append(dir * (normal.dot(a) / normal.dot(dir)))
-			size.append(xf.basis.get_scale() * grow / Planet.radius)
+			size.append(xf.basis.get_scale() * _grow / Planet.radius)
 			var q := xf.basis.get_rotation_quaternion()
 			var parts := [q.x, q.y, q.z, q.w]
 			for c in 4:
@@ -271,6 +305,42 @@ func _add_props(p: Planet, faces: PackedInt32Array, pos: PackedVector3Array, shi
 			"_COLOR_0": _add_accessor(tint, USHORT, "VEC3", n, true),
 		}}}
 	return order.size()
+
+
+## Fills the planet's prop lists with 1 in `every` of all its plants and rocks.
+## Whole triangles of plants would look like lonely clumps, so this looks at more triangles,
+## takes a few plants from each, and moves every plant to a random triangle of the same kind
+## close by. (Triangles next to each other in the list are next to each other on the planet.)
+func _sample_props(p: Planet, every: int) -> void:
+	p._clear_props_data()
+	var rng := RandomNumberGenerator.new()
+	rng.seed = p.seed_used + 1
+	var step := maxi(1, every / 8)
+	var keep := float(step) / every
+	var last := p._face_biome.size() - 1
+	for home in range(0, last + 1, step):
+		if p._face_wlevel[home] != Planet.NO_WATER:
+			continue  # corals and kelp can't be seen through the water
+		var grown := p._grow_face_props(home, false)
+		var types: PackedByteArray = grown[0]
+		var data: PackedFloat32Array = grown[1]
+		for k in types.size():
+			if keep < 1.0 and rng.randf() > keep:
+				continue
+			var face := home
+			var one := data.slice(k * 8, k * 8 + 8)
+			for _try in (12 if step > 1 else 0):
+				var f := clampi(home + rng.randi_range(-step, step), 0, last)
+				if p._face_biome[f] == p._face_biome[home] and p._face_wlevel[f] == Planet.NO_WATER:
+					face = f
+					var u := rng.randf()
+					var v := rng.randf()
+					one[0] = u if u + v <= 1.0 else 1.0 - u
+					one[1] = v if u + v <= 1.0 else 1.0 - v
+					break
+			p._prop_type.append(types[k])
+			p._prop_face.append(face)
+			p._prop_data.append_array(one)
 
 
 static func _shuffle(list: PackedInt32Array, rng: RandomNumberGenerator) -> void:
@@ -325,7 +395,7 @@ func _facts(p: Planet, top: float, stretch: float, kept: int) -> Dictionary:
 		"seed": p.seed_used, "saved_world": p.from_file and not p.dirty,
 		"exported": Time.get_date_string_from_system(),
 		"radius_m": Planet.radius, "highest_m": snappedf(top, 0.1),
-		"height_stretch": stretch, "props_kept": kept,
+		"height_stretch": stretch, "props_kept": kept, "prop_stretch": snappedf(_grow, 0.1),
 		"surface_shares": shares, "places": _places(p),
 	}
 

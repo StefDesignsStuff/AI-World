@@ -132,6 +132,7 @@ function fillPage(f) {
   }
   let note = `A copy made on ${f.exported}, not live. ${f.saved_world ? 'Saved world' : 'Generated planet'}, seed ${f.seed}.`;
   if (f.height_stretch > 1.01) note += ` Mountains are drawn ${f.height_stretch.toFixed(1)}x taller than they are, or you wouldn't see them.`;
+  if (f.prop_stretch > 1.01) note += ` There are fewer trees than in the game, drawn ${f.prop_stretch}x bigger, and the rivers are drawn wider.`;
   add('small', note);
   const whole = { name: 'Whole planet' };
   for (const place of [whole, ...(f.places || [])]) {
