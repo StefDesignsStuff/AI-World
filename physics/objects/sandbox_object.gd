@@ -373,7 +373,10 @@ func _air_drag(state: PhysicsDirectBodyState3D, dt: float) -> void:
 	if SandboxPhysics.wind_provider.is_valid() and (Engine.get_physics_frames() + get_instance_id()) % 30 == 0:
 		_wind = SandboxPhysics.wind_at(state.transform.origin)
 	var moving := state.linear_velocity.length_squared() > 0.09
-	var v := state.linear_velocity - _wind
+	# Right above the ground the air hardly moves: at the height of a lying stone
+	# there is about a third of the wind that a face feels.
+	var wind := _wind if touching.is_empty() else _wind * float(SandboxPhysics.t("air", "wind_on_the_ground", 0.3))
+	var v := state.linear_velocity - wind
 	var sp := v.length()
 	if sp < 0.3:
 		return

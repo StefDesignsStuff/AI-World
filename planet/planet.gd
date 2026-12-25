@@ -97,6 +97,7 @@ var _vriv := PackedByteArray()            # 1 = a river runs through this vertex
 var _vcarve := PackedFloat32Array()       # how deep the river bed was cut at this vertex (m)
 var _riv_w := 6.0                         # half width of a river channel (m)
 var _riv_bank := 5.0                      # width of its banks (m)
+var _riv_water := 1.875                   # water depth over the bed on a river's centre line (m)
 # Props: one entry per object. type index into PROP_TYPES, face, and
 # 8 floats each: u, v, yaw, lean, scale, tint r, g, b.
 ## Order matters: saved worlds store the index. Trees first (index <= 2), new types at the end.
@@ -1368,6 +1369,12 @@ func river_t(fi: int, x: Vector3, bank := -1.0) -> float:
 	return smoothstep(_riv_w, _riv_w + (_riv_bank if bank < 0.0 else bank), river_near(fi, x).x)
 
 
+## Height (m above sea) of a river's water at a point of river face fi: it runs
+## downhill along the centre line instead of lying flat over the face.
+func river_level(fi: int, x: Vector3) -> float:
+	return river_near(fi, x).y + _riv_water
+
+
 ## Distance (m) from a point of face fi to the nearest river centre line, and the
 ## river bed height (m) at that nearest spot.
 func river_near(fi: int, x: Vector3) -> Vector2:
@@ -1440,7 +1447,7 @@ func _face_base_color(fi: int) -> Color:
 
 ## Water triangles of macro faces f0..f1 (seas, lakes, rivers, and beaches the
 ## tide can flood), or null if there is none.
-func _water_mesh(f0: int, f1: int) -> ArrayMesh:
+func _water_mesh(f0: int, f1: int, fine: Dictionary = {}) -> ArrayMesh:
 	var wv := PackedVector3Array()
 	var wn := PackedVector3Array()
 	var wc := PackedColorArray()
@@ -1449,8 +1456,8 @@ func _water_mesh(f0: int, f1: int) -> ArrayMesh:
 		var wl := _face_wlevel[fi]
 		if wl == NO_WATER and _tide_reach[fi] == 1:
 			wl = 0.0  # hidden under the beach until the tide lifts it
-		if wl == NO_WATER:
-			continue
+		if wl == NO_WATER or (fine.has(fi) and is_river_face(fi)):
+			continue   # (near the camera rivers get their own water, see TerrainLOD)
 		var r := radius + wl
 		wv.resize(wused + 3); wn.resize(wused + 3); wc.resize(wused + 3)
 		_put_tri(wv, wn, wc, wused, _verts[_faces[fi * 3]] * r, _verts[_faces[fi * 3 + 1]] * r,
@@ -2182,8 +2189,10 @@ func detail_cell_data(cell: int) -> Dictionary:
 			bio.append(b)
 			var wk := wf
 			if wk == 1:
-				var h := (ft[k * 3] + ft[k * 3 + 1] + ft[k * 3 + 2]).length() / 3.0 - radius
-				if h > _face_wlevel[fi] + 0.05:
+				var cen := (ft[k * 3] + ft[k * 3 + 1] + ft[k * 3 + 2]) / 3.0
+				var h := cen.length() - radius
+				var wl := river_level(fi, cen.normalized()) if is_river_face(fi) else _face_wlevel[fi]
+				if h > wl + 0.05:
 					wk = 0   # fine ground poking out of the water: the shore
 			if wk == 0 and b == Biome.GRASS and (ft[k * 3]).length() - radius < beach:
 				wk = 2
@@ -2285,6 +2294,8 @@ func water_at(pos: Vector3, hint := -1) -> Dictionary:
 	if level <= 0.0:
 		level = SkySystem.tide_at(pos)
 	else:
+		if is_river_face(fi):
+			level = maxf(river_level(fi, pos.normalized()), level)
 		level += Weather.river_rise_at(pos, level)   # rain
 	return {"depth": radius + level - pos.length(), "fresh": _face_wkind[fi] == 2, "face": fi}
 
@@ -2357,6 +2368,7 @@ func _setup_fine() -> void:
 	_macro_edge = (_verts[_faces[0]] * radius).distance_to(_verts[_faces[1]] * radius)
 	_riv_w = minf(Tuning.num("rivers", "half_width_m", 6.0), _macro_edge * 0.15)
 	_riv_bank = minf(Tuning.num("rivers", "bank_m", 5.0), _macro_edge * 0.15)
+	_riv_water = Tuning.num("rivers", "depth_m", 2.5) * 0.75
 	_snow_line = Tuning.num("terrain", "snow_line_m", 92.0) * _height_k()
 	_macro_edge = (_verts[_faces[0]] * radius).distance_to(_verts[_faces[1]] * radius)
 	# Colour and rockiness of every vertex up front (cheap, one pass over the
