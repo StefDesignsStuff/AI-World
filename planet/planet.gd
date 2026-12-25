@@ -2368,6 +2368,13 @@ func water_at(pos: Vector3, hint := -1) -> Dictionary:
 	return {"depth": radius + level - pos.length(), "fresh": _face_wkind[fi] == 2, "face": fi}
 
 
+## Where the rain has moved a corner of river or lake water right now: the same sum as
+## water.gdshader. `less` is the corner's UV.x.
+static func risen(corner: Vector3, less: float) -> Vector3:
+	var rise := Weather.river_rise_at(corner, corner.length() - radius)
+	return corner + corner.normalized() * (rise * (1.0 - less) if rise > 0.0 else rise)
+
+
 ## Height (m) of a lake's water over the shore face fi: it slopes away from the lake.
 func _shore_level(fi: int, pos: Vector3) -> float:
 	var lake: float = _lake_shore[fi]

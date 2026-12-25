@@ -38,7 +38,7 @@ var last_clear := 1.0         ## share of that left by fog and rain
 
 static var _ids := {}             ## plant Mesh -> id
 static var _ground := {}          ## macro face -> [id, what TerrainLOD.sense_face gave]
-static var _water := {}           ## water Mesh -> [id of the sea in it, id of higher water]
+static var _water := {}           ## [water Mesh, river rise there, at the eye (0.1 m)] -> [id of the sea in it, id of higher water]
 static var _emptied := 0          ## how often _ground was thrown away
 static var _core_ok := -1
 
@@ -55,6 +55,7 @@ var _still := PackedFloat32Array()     ## ground, water and plants nearby (Lidar
 var _sea_at := PackedInt32Array()      ## where in _still the sea pieces are (the tide moves them)
 var _still_for := Vector3.INF
 var _still_emptied := -1
+var _still_rise := 0                   ## how far rain had lifted the rivers here (0.1 m)
 var _meshes := PackedFloat32Array()
 var _lines := PackedFloat32Array()
 
@@ -130,7 +131,9 @@ func gather(n: int, sight: float) -> void:
 		return
 	var from := last_eye.origin
 	s._find_near_props(from, sight)
-	if _still_for != s._near_at or _still_emptied != _emptied:
+	var rise := _rise_step(from)
+	if _still_for != s._near_at or _still_emptied != _emptied or _still_rise != rise:
+		_still_rise = rise
 		_collect_still(s)
 	if not _sea_at.is_empty():
 		var lift := Planet.up_at(from) * SkySystem.tide_at(from)
@@ -227,11 +230,11 @@ func _collect_still(s: AgentSenses) -> void:
 		_ground.clear()
 		_emptied += 1
 	if _water.size() > 300:   # river water comes in small pieces that are made anew all the time
-		for mesh in _water:
-			for id in _water[mesh]:
+		for key in _water:
+			for id in _water[key]:
 				if id >= 0:
 					ClassDB.class_call_static("LidarCore", "free_mesh", id)
-			AgentSenses._tri.erase(mesh)
+			AgentSenses._tri.erase(key[0])
 		_water.clear()
 		_emptied += 1
 	_still_emptied = _emptied
@@ -245,7 +248,7 @@ func _collect_still(s: AgentSenses) -> void:
 			_ground[fi] = g
 		_add(_still, g[0], Transform3D.IDENTITY, Color.WHITE, GROUND, 1.0)
 	for mesh: Mesh in s._near_water_meshes:
-		var w := _water_ids(s, mesh)
+		var w := _water_ids(s, mesh, _still_rise)
 		if w[0] >= 0:
 			_sea_at.append(_still.size())
 			_add(_still, w[0], Transform3D.IDENTITY, Color.WHITE, WATER, 1.0)
@@ -327,17 +330,29 @@ class LooseShape extends RefCounted:
 
 
 ## The sea in a water mesh moves with the tide, rivers and lakes above it don't.
-static func _water_ids(s: AgentSenses, mesh: Mesh) -> Array:
-	if not _water.has(mesh):
+## How far rain lifts river water at a place, in steps of 0.1 m.
+static func _rise_step(at: Vector3) -> int:
+	return roundi(Weather.river_rise_at(at, 100.0) * 10.0)
+
+
+## Water as it stands now: rivers and lakes higher after rain, lower in a dry spell.
+static func _water_ids(s: AgentSenses, mesh: Mesh, eye_rise: int) -> Array:
+	var key := [mesh, _rise_step(mesh.get_aabb().get_center()), eye_rise]
+	if not _water.has(key):
 		var t := s._triangles(mesh)
 		var faces: PackedVector3Array = (t["tm"] as TriangleMesh).get_faces()
 		var corner_cols: PackedColorArray = t["col"]
+		var less: PackedVector2Array = mesh.surface_get_arrays(0)[Mesh.ARRAY_TEX_UV]
 		var part := [PackedVector3Array(), PackedVector3Array()]
 		var cols := [PackedColorArray(), PackedColorArray()]
 		for i in range(0, faces.size(), 3):
 			var k := 0 if absf(faces[i].length() - Planet.radius) < 0.05 else 1
-			part[k].append_array(faces.slice(i, i + 3))
+			if k == 0:
+				part[k].append_array(faces.slice(i, i + 3))
+			else:
+				for j in 3:
+					part[k].append(Planet.risen(faces[i + j], less[i + j].x))
 			cols[k].append(corner_cols[i])
-		_water[mesh] = [ClassDB.class_call_static("LidarCore", "add_mesh", part[0], cols[0]),
+		_water[key] = [ClassDB.class_call_static("LidarCore", "add_mesh", part[0], cols[0]),
 				ClassDB.class_call_static("LidarCore", "add_mesh", part[1], cols[1])]
-	return _water[mesh]
+	return _water[key]

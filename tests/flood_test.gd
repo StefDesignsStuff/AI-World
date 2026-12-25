@@ -142,10 +142,7 @@ func _in_the_water(bank: Vector3) -> void:
 			for k in range(0, v.size() - 2, 21):
 				var mid := Vector3.ZERO
 				for j in 3:
-					var p := v[k + j]
-					var level := p.length() - Planet.radius
-					var rise := Weather.river_rise_at(p, level)
-					mid += p + p.normalized() * (rise * (1.0 - uv[k + j].x) if rise > 0.0 else rise)
+					mid += Planet.risen(v[k + j], uv[k + j].x)
 				mid /= 3.0
 				var feel := pl.water_at(mid)
 				if feel["depth"] > -100.0:
@@ -161,12 +158,35 @@ func _in_the_water(bank: Vector3) -> void:
 	var up := Planet.up_at(eye)
 	var ahead := (-b.global_basis.z - up * 1.5).normalized()
 	var senses := AgentSenses.new(b, pl)
+	senses._find_near_props(eye, 20.0)
 	var seen := senses._cast_water(eye, ahead, 20.0)
 	check(not seen.is_empty(), "eyes see the flood")
 	if not seen.is_empty():
 		var hit: Vector3 = eye + ahead * float(seen["distance"])
 		check(absf(pl.water_at(hit)["depth"]) < 0.25, "and see it where it is (%.2f m off)" % absf(pl.water_at(hit)["depth"]))
+	b.pitch = -0.5
+	var dots := _wet_dots(senses)
+	check(dots.x > 200 and dots.y < dots.x / 20, "the dots land on the flood (%d on the water, %d under it)" % [dots.x, dots.y])
 	w.try_weather(DRY)
 	await frames(60)
 	check(not b.in_water and pl.water_at(b.global_position)["depth"] < 0.0, "the water drains away again")
 	check(senses._cast_water(eye, ahead, 1.8).is_empty(), "and eyes see dry land")
+	b.pitch = -0.5
+	var dry_dots := _wet_dots(senses)
+	check(dry_dots.x < dots.x / 4 and dry_dots.y < 20, "the dots land on the ground again (%d on water, %d under it)" % [dry_dots.x, dry_dots.y])
+
+
+## One look with 1,000 dots: [on the water, more than a hand deep under it].
+func _wet_dots(senses: AgentSenses) -> Vector2i:
+	senses.eyes.look(1000, 15.0)
+	var n := Vector2i.ZERO
+	for i in 1000:
+		var p := senses.eyes.point(i)
+		if p == Vector3.INF:
+			continue
+		var deep: float = pl.water_at(p)["depth"]
+		if deep > 0.25:
+			n.y += 1
+		elif deep > -0.1:
+			n.x += 1
+	return n
