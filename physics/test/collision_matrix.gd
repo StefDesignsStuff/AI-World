@@ -1,4 +1,6 @@
 extends SceneTree
+## Physics steps per second (the project setting; tests time themselves by it).
+var HZ := float(Engine.physics_ticks_per_second)
 ## Every kind of item against every other kind, the ground (flat box and
 ## terrain-style triangle mesh), a tree trunk, a hand and a vine. Looks for the
 ## five classic physics bugs:
@@ -167,7 +169,7 @@ func _is_inside(p: Vector3, o: Object) -> bool:
 ## Jitter = how far it wandered back and forth in the last half second minus how
 ## far it really got (rolling away is fine, shaking on the spot is not).
 func _watch(objs: Array, secs: float) -> Array:
-	var n := int(secs * 60.0)
+	var n := int(secs * HZ)
 	var top: Array = []
 	var path: Array = []
 	var start: Array = []
@@ -216,7 +218,7 @@ func _test_rest(trimesh: bool) -> void:
 			o.global_basis = _random_basis()
 			objs.append(o)
 		x += 2.0
-	await frames(150)
+	await frames(int(150 * HZ / 60.0))
 	var res := await _watch(objs, 1.5)
 	for i in objs.size():
 		_cases += 1
@@ -259,7 +261,7 @@ func _test_stack() -> void:
 			# Lying down the way it would fall (a log on its side, not on end).
 			under.global_basis = _random_basis()
 			lot.append([p[0], p[1], under, null])
-		await frames(150)   # the bottom one settles
+		await frames(int(150 * HZ / 60.0))   # the bottom one settles
 		for e in lot:
 			if not is_instance_valid(e[2]):
 				print("  (%s broke while lying on the ground)" % e[1])
@@ -348,13 +350,13 @@ func _test_throw() -> void:
 		throws.append([k, a, board, b, c])
 		x += 2.5
 		# One trunk shot at a time so they don't hit each other.
-		await frames(40)
+		await frames(int(40 * HZ / 60.0))
 		_cases += 1
 		if is_instance_valid(a) and a.global_position.z > _origin.z - 10.0 + 0.25 and absf(a.global_position.x - _origin.x) < 0.25:
 			_problem("%s thrown at a tree trunk went through it" % k)
 		if is_instance_valid(a):
 			a.queue_free()
-	await frames(60)
+	await frames(int(HZ))
 	for t in throws:
 		_cases += 2
 		var k: String = t[0]
@@ -379,7 +381,7 @@ func _test_hand() -> void:
 		_setup()
 		var log_o: SandboxObject = spawn("log", Vector3(0, 0.11, 0))
 		log_o.global_basis = Basis(Vector3.RIGHT, PI * 0.5)   # lying along z
-		await frames(30)
+		await frames(int(30 * HZ / 60.0))
 		var o: SandboxObject = spawn(k, Vector3(-0.8, 0.15, 0))
 		var h := Hand.new()
 		_root.add_child(h)
@@ -394,7 +396,7 @@ func _test_hand() -> void:
 		while t < 0.6:
 			h.global_position = _origin + Vector3(-0.8 + t * 6.0, 0.15, 0)
 			await physics_frame
-			t += 1.0 / 60.0
+			t += 1.0 / HZ
 			if not is_instance_valid(o) or not is_instance_valid(log_o):
 				break
 			deepest = maxf(deepest, _sink(o, log_o))
@@ -424,14 +426,14 @@ func _test_vine() -> void:
 		var o: SandboxObject = spawn(k, Vector3(x, 0.3, 0))
 		setups.append([k, o, null])
 		x += 2.5
-	await frames(90)
+	await frames(int(90 * HZ / 60.0))
 	for s in setups:
 		if not is_instance_valid(s[1]):
 			continue
 		var o: SandboxObject = s[1]
 		var v: FlexBody = spawn("vine", Vector3(o.global_position.x - _origin.x, o.global_position.y - _origin.y + o.max_dimension() * 0.5 + 0.3, 0.0))
 		s[2] = v
-	await frames(180)
+	await frames(int(180 * HZ / 60.0))
 	for s in setups:
 		_cases += 1
 		if not is_instance_valid(s[1]) or not is_instance_valid(s[2]):
@@ -454,7 +456,7 @@ func _test_vine() -> void:
 			_problem("%d vine bits fell through the ground next to a %s" % [under, s[0]])
 		var moving := 0.0
 		for i in v.pos.size():
-			moving = maxf(moving, (v.pos[i] - v.prev[i]).length() * 60.0)
+			moving = maxf(moving, (v.pos[i] - v.prev[i]).length() * HZ)
 		if moving > 0.2 and not v.resting:
 			_problem("vine on a %s still twitches (%.2f m/s)" % [s[0], moving])
 	await _teardown()
@@ -502,9 +504,9 @@ func _test_slope() -> void:
 		at.y = ground_y.call(_origin + at) - _origin.y + 0.1
 		vines.append(spawn("vine", at))
 	var jumped: Array = []
-	for fr in 240:
+	for fr in int(4 * HZ):
 		await physics_frame
-		if fr < 60:
+		if fr < int(HZ):
 			for e in objs:
 				var o = e[1]
 				if is_instance_valid(o) and o.linear_velocity.y > 2.0 and not jumped.has(e[0]):
