@@ -275,6 +275,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		e[4] += 1
 	_age_pair_forces(pairs, dt)
 	_unsquash_from_ground(state)
+	_thin_on_ground(state, pairs)
 	if mat.changes.has("shape"):
 		ClayForm.step(self, state, pairs, dt)
 	var v_self := _avg_velocity()
@@ -365,6 +366,8 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 ## energy. The engine has no such loss: stones rolled forever on flat ground and
 ## a stick on a stone see-sawed for ages. While touching something, spin is
 ## damped (the engine does it, so things still fall asleep normally).
+var _braked_frames := 0
+
 func _rolling_resistance(state: PhysicsDirectBodyState3D, pairs: Dictionary, dt: float) -> void:
 	var want: float = SandboxPhysics.t("contact", "rolling_damping", 2.0) if not pairs.is_empty() else _air_angular_damp
 	# A foot or leg shoving it: let it roll away (a log under a foot rolls).
@@ -399,8 +402,29 @@ func _rolling_resistance(state: PhysicsDirectBodyState3D, pairs: Dictionary, dt:
 		var v := state.linear_velocity
 		if v.length() < spin * r * 1.5:
 			state.linear_velocity = Vector3.ZERO
+			# Held still by the brake for half a second: it is resting. Writing
+			# zero speeds every step restarts the engine's own sleep timer, so
+			# a stone on a gentle slope never fell asleep. Put it to sleep here.
+			_braked_frames += 1
+			if _braked_frames > int(SandboxPhysics.t("contact", "brake_sleep_frames", 30)):
+				state.sleeping = true
+				_braked_frames = 0
+		else:
+			_braked_frames = 0
 	else:
+		_braked_frames = 0
 		state.angular_velocity = w * (1.0 - dw / spin)
+		# Brake the roll itself too, not only the spin: braking spin alone was
+		# undone each step by ground friction spinning it back up from the
+		# forward speed, so a stone crept down a 2 degree slope for ever.
+		var up := -SandboxPhysics.gravity_at(state.transform.origin).normalized()
+		var v := state.linear_velocity
+		var flat := v - up * v.dot(up)
+		var fl := flat.length()
+		# Only round stones really rolling along on one thing: on sticks and
+		# logs (which have their own tuning) it made them jitter on stones.
+		if shape_kind == Shape.SPHERE and fl > 0.005 and fl > 0.6 * spin * r and pairs.size() == 1:
+			state.linear_velocity = v - flat * (minf(dw * r, fl) / fl)
 
 
 ## Air pushes back on big light things (a leaf flutters down, a stone doesn't).
@@ -728,6 +752,47 @@ func _process(_delta: float) -> void:
 var _stood_on_frames := 0
 ## How many hands hold it now (set by Hand).
 var hands_holding := 0
+
+## Thin flat things (a board lying flat, 4 cm) slowly sank into the triangle
+## ground of the 150 km planet: 24 km out, positions only step every 2 mm and the
+## engine's contact push-out loses a little each step, until the middle passed
+## under the one-sided surface and the board fell out of the world. A cheap
+## look straight down every few steps lifts it back onto the surface.
+func _thin_on_ground(state: PhysicsDirectBodyState3D, pairs: Dictionary) -> void:
+	if pairs.is_empty() or shape_kind == Shape.BOWL or hands_holding > 0:
+		return
+	if min_dimension() >= float(SandboxPhysics.t("contact", "thin_check_below", 0.06)):
+		return
+	if (Engine.get_physics_frames() + get_instance_id()) % 4 != 0:
+		return
+	var o := state.transform.origin
+	var g := SandboxPhysics.gravity_at(o)
+	var up := -g.normalized() if g.length() > 0.01 else Vector3.UP
+	var b := state.transform.basis.orthonormalized()
+	var half: float
+	match shape_kind:
+		Shape.SPHERE:
+			half = size.x * 0.5
+		Shape.CYLINDER:
+			var c := absf(b.y.dot(up))
+			half = 0.5 * (c * size.y + sqrt(maxf(0.0, 1.0 - c * c)) * size.x)
+		_:
+			half = 0.5 * (absf(b.x.dot(up)) * size.x + absf(b.y.dot(up)) * size.y + absf(b.z.dot(up)) * size.z)
+	var q := PhysicsRayQueryParameters3D.create(o + up * 0.5, o - up * (half + 0.01), 1)
+	q.exclude = [get_rid()]
+	var hit := state.get_space_state().intersect_ray(q)
+	if hit.is_empty() or (hit["normal"] as Vector3).dot(up) < 0.5 or not FlexBody._is_one_sided(hit):
+		return
+	var height := (o - (hit["position"] as Vector3)).dot(up)
+	if height >= half * 0.5:
+		return
+	var t := state.transform
+	t.origin += up * (half + 0.002 - height)
+	state.transform = t
+	var v := state.linear_velocity
+	if v.dot(up) < 0.0:
+		state.linear_velocity = v - up * v.dot(up)
+
 
 func _unsquash_from_ground(state: PhysicsDirectBodyState3D) -> void:
 	for id in touching:

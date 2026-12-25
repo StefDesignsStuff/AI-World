@@ -32,6 +32,7 @@ func _run_all() -> void:
 		"test_throw", "test_knapping", "test_dry_stick_snaps", "test_sapling_springs_back",
 		"test_sticky_attach", "test_sapling_stands", "test_branch_springs_back", "test_thick_branch_snaps_first",
 		"test_leaves_shake_off", "test_pluck_leaf", "test_vine_pulled_down", "test_plant_spawner", "test_vine_rests_on_planet",
+		"test_loose_vine_rests_far", "test_stone_holds_on_gentle_slope",
 		"test_clay_soft_wet_hard_dry", "test_press_clay_into_bowl", "test_clay_fires_in_fire",
 		"test_bowl_holds_water", "test_meat_cooks_then_chars", "test_raw_meat_stays_raw",
 	]
@@ -351,7 +352,7 @@ func test_dry_stick_snaps() -> void:
 	stick.pin(1)
 	var snapped := [false]
 	stick.torn.connect(func(_a, _b): snapped[0] = true)
-	var h := make_hand(stick.pos[stick.count() - 1])
+	var h := make_hand(stick.world(stick.count() - 1))
 	h.grab_flex(stick, stick.count() - 1)
 	var start := h.global_position
 	for i in 120:
@@ -367,7 +368,7 @@ func test_sapling_springs_back() -> void:
 	_root.add_child(sap)
 	await seconds(0.5)
 	var tip := sap.count() - 1
-	var rest_tip: Vector3 = sap.pos[tip]
+	var rest_tip: Vector3 = sap.world(tip)
 	var h := make_hand(rest_tip)
 	h.grab_flex(sap, tip)
 	for i in 90:
@@ -380,11 +381,11 @@ func test_sapling_springs_back() -> void:
 	check(whole, "green sapling bends without snapping")
 	if not whole:
 		return
-	var bent: Vector3 = sap.pos[tip]
+	var bent: Vector3 = sap.world(tip)
 	h.release()
 	await seconds(2.0)
 	check(bent.x > 0.5, "it really bent (tip moved %.2f m)" % bent.x)
-	check(absf(sap.pos[tip].x) < 0.25, "it springs back when let go (tip x=%.2f)" % sap.pos[tip].x)
+	check(absf(sap.world(tip).x) < 0.25, "it springs back when let go (tip x=%.2f)" % sap.world(tip).x)
 
 
 func test_sticky_attach() -> void:
@@ -425,13 +426,13 @@ func test_sapling_stands() -> void:
 	var snapped := [false]
 	sap.torn.connect(func(_a, _b): snapped[0] = true)
 	await seconds(4.0)
-	var tip: Vector3 = sap.pos[sap.count() - 1]
+	var tip: Vector3 = sap.world(sap.count() - 1)
 	check(not snapped[0], "a crooked sapling doesn't snap under its own weight")
 	check(tip.y > 1.4, "it stays standing (tip %.2f m up)" % tip.y)
 
 
 func _pull(fb: FlexBody, idx: int, by: Vector3, secs: float) -> Hand:
-	var h := make_hand(fb.pos[idx])
+	var h := make_hand(fb.world(idx))
 	h.grab_flex(fb, idx)
 	var start := h.global_position
 	var n := int(secs * 60.0)
@@ -444,11 +445,11 @@ func _pull(fb: FlexBody, idx: int, by: Vector3, secs: float) -> Hand:
 ## Swings bit `idx` round bit 1 (the last fixed one) by `deg` about `axis`, the
 ## way a hand pulling a branch down has to move: wood doesn't stretch.
 func _swing(fb: FlexBody, idx: int, deg: float, axis: Vector3, secs: float, strength: float = 350.0) -> Hand:
-	var h := make_hand(fb.pos[idx])
+	var h := make_hand(fb.world(idx))
 	h.strength = strength
 	h.grab_flex(fb, idx)
-	var pivot: Vector3 = fb.pos[1]
-	var r: Vector3 = fb.pos[idx] - pivot
+	var pivot: Vector3 = fb.world(1)
+	var r: Vector3 = fb.world(idx) - pivot
 	var n := int(secs * 60.0)
 	for i in n:
 		h.global_position = pivot + r.rotated(axis, deg_to_rad(deg) * float(i + 1) / n)
@@ -460,16 +461,16 @@ func test_branch_springs_back() -> void:
 	var br := _world.grow_branch(Vector3(0, 1.8, 0), Vector3.RIGHT, 1.2, 0.02, 0, _root)
 	await seconds(1.0)
 	var tip := br.count() - 1
-	var rest: Vector3 = br.pos[tip]
+	var rest: Vector3 = br.world(tip)
 	var snapped := [false]
 	br.torn.connect(func(_a, _b): snapped[0] = true)
 	var h := await _swing(br, tip, -18.0, Vector3.BACK, 1.0)
-	var bent: Vector3 = br.pos[tip]
+	var bent: Vector3 = br.world(tip)
 	h.release()
 	await seconds(3.0)
 	check(not snapped[0], "a thin branch pulled down 35 cm doesn't snap")
 	check(bent.distance_to(rest) > 0.25, "it bends (tip moved %.2f m)" % bent.distance_to(rest))
-	check(br.pos[tip].distance_to(rest) < 0.08, "it springs back (%.2f m from where it grew)" % br.pos[tip].distance_to(rest))
+	check(br.world(tip).distance_to(rest) < 0.08, "it springs back (%.2f m from where it grew)" % br.world(tip).distance_to(rest))
 
 
 func _swing_two(a: FlexBody, b: FlexBody, deg: float) -> void:
@@ -477,12 +478,12 @@ func _swing_two(a: FlexBody, b: FlexBody, deg: float) -> void:
 	var piv: Array = []
 	var rs: Array = []
 	for fb in [a, b]:
-		var h := make_hand(fb.pos[fb.count() - 1])
+		var h := make_hand(fb.world(fb.count() - 1))
 		h.strength = 1000.0
 		h.grab_flex(fb, fb.count() - 1)
 		hs.append(h)
-		piv.append(fb.pos[1])
-		rs.append(fb.pos[fb.count() - 1] - fb.pos[1])
+		piv.append(fb.world(1))
+		rs.append(fb.world(fb.count() - 1) - fb.world(1))
 	for i in 60:
 		for k in 2:
 			hs[k].global_position = piv[k] + (rs[k] as Vector3).rotated(Vector3.BACK, deg_to_rad(deg) * (i + 1) / 60.0)
@@ -510,7 +511,7 @@ func test_leaves_shake_off() -> void:
 	await seconds(1.0)
 	check(dropped.is_empty(), "leaves stay on a still branch")
 	var tip := br.count() - 1
-	var h := make_hand(br.pos[tip])
+	var h := make_hand(br.world(tip))
 	h.grab_flex(br, tip)
 	var start := h.global_position
 	for i in 120:
@@ -598,7 +599,7 @@ func test_plant_spawner() -> void:
 	for i in 3:
 		for fb in sp.parts_of(i):
 			if fb.mat.name == "vine":
-				lowest = minf(lowest, fb.pos[fb.count() - 1].y)
+				lowest = minf(lowest, fb.world(fb.count() - 1).y)
 	check(vines >= 6, "jungle trees get hanging vines (%d)" % vines)
 	check(lowest < 2.0, "a vine hangs low enough to grab from the ground (end %.1f m up)" % lowest)
 	sp.update_near([Vector3(500, 0, 0)])
@@ -615,9 +616,59 @@ func test_vine_rests_on_planet() -> void:
 	await seconds(4.0)
 	var m := 0.0
 	for j in fb.pos.size():
-		m = maxf(m, fb.pos[j].distance_to(fb.prev[j]))
+		m = maxf(m, fb.pos[j].distance_to(fb.prev[j]))  # both relative
 	check(fb.resting, "a vine hanging on the planet falls asleep (still moving %.1f mm a step)" % (m * 1000.0))
 	SandboxPhysics.use_flat_gravity(root.get_world_3d())
+
+
+## 24 km from the centre (the 150 km planet) a float only steps every 2 mm, and
+## a rope's gravity per step is under 1 mm: it was rounded away, so a loose vine
+## floated and buzzed for ever (4 FPS with the two starter vines). Rope points
+## are kept relative to the rope now. It must fall, lie on the ground and sleep.
+func test_loose_vine_rests_far() -> void:
+	var a := _origin + Vector3(-2.0, 0.3, 0.0)
+	var vine := FlexBody.create("vine", a, a + Vector3(4.0, 0.0, 0.0), 0.012, 50)
+	_root.add_child(vine)
+	await seconds(4.0)
+	var top := -INF
+	for i in vine.count():
+		top = maxf(top, vine.world(i).y - _origin.y)
+	check(top < 0.05, "a loose vine far out falls and lies on the ground (highest bit %.3f m up)" % top)
+	check(vine.resting, "and falls asleep")
+
+
+## A round stone on a 2.3 degree slope stays put (rolling resistance holds it up
+## to about 3.5 degrees) and falls asleep. Braking only its spin let ground
+## friction spin it back up from its forward speed, so it crept down for ever,
+## and zeroing its speed every step kept it from ever sleeping.
+func test_stone_holds_on_gentle_slope() -> void:
+	var slab := StaticBody3D.new()
+	var cs := CollisionShape3D.new()
+	var b := BoxShape3D.new()
+	b.size = Vector3(20, 1, 20)
+	cs.shape = b
+	slab.add_child(cs)
+	slab.rotation = Vector3(0, 0, deg_to_rad(2.3))
+	slab.position = _origin + Vector3(0, 0.5, 0)
+	_root.add_child(slab)
+	await frames(2)
+	var s: SandboxObject = spawn("stone", _origin + Vector3(0, 1.1, 0))
+	await seconds(1.0)
+	var at := s.global_position
+	await seconds(2.0)
+	check(s.global_position.distance_to(at) < 0.02, "a stone on a 2.3 degree slope stays put (moved %.2f m in 2 s)" % s.global_position.distance_to(at))
+	check(s.sleeping, "and falls asleep")
+	var steep := StaticBody3D.new()
+	var cs2 := CollisionShape3D.new()
+	cs2.shape = b
+	steep.add_child(cs2)
+	steep.rotation = Vector3(0, 0, deg_to_rad(8.0))
+	steep.position = _origin + Vector3(0, 0.5, 25.0)
+	_root.add_child(steep)
+	await frames(2)
+	var s2: SandboxObject = spawn("stone", _origin + Vector3(0, 1.3, 25.0))
+	await seconds(2.0)
+	check(s2.linear_velocity.length() > 0.2, "but rolls down an 8 degree one (%.2f m/s)" % s2.linear_velocity.length())
 
 
 # ---------------------------------------------------------------- clay and cooking

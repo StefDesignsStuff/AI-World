@@ -23,6 +23,11 @@ var segment_length: float = 0.05
 var bend_stiffness: float = 0.0     ## 0..1
 var dormant: bool = false
 
+## Bit positions, RELATIVE TO `origin` (world = origin + pos[i]; use world()).
+## 24 km from the planet centre a float only steps every 2 mm, and one step of
+## gravity is under 1 mm, so in world coordinates it was rounded away: loose
+## vines floated and buzzed and never rested. Near zero there's room to spare.
+var origin := Vector3.ZERO
 var pos := PackedVector3Array()
 var prev := PackedVector3Array()
 var inv_mass := PackedFloat32Array()   ## 0 = pinned
@@ -86,8 +91,8 @@ static func create_from_points(material_name: String, points: PackedVector3Array
 	fb._bend_rest = fb.segment_length * 2.0
 	fb.particle_mass = max(0.0005, fb.mat.density * PI * fb.radius * fb.radius * fb.segment_length)
 	for i in points.size():
-		fb.pos[i] = points[i]
-		fb.prev[i] = points[i]
+		fb.pos[i] = points[i] - fb.origin
+		fb.prev[i] = fb.pos[i]
 		fb.inv_mass[i] = 1.0 / fb.particle_mass
 	return fb
 
@@ -109,8 +114,9 @@ func setup(material_name: String, a: Vector3, b: Vector3, thickness: float, segm
 	self_contact_timer.resize(segments + 1)
 	segment_force.resize(segments)
 	contact_body.resize(segments + 1)
+	origin = a
 	for i in segments + 1:
-		var p := a.lerp(b, float(i) / segments)
+		var p := (b - a) * (float(i) / segments)
 		pos[i] = p
 		prev[i] = p
 		inv_mass[i] = 1.0 / particle_mass
@@ -122,7 +128,7 @@ func setup(material_name: String, a: Vector3, b: Vector3, thickness: float, segm
 
 func _ready() -> void:
 	top_level = true
-	global_transform = Transform3D.IDENTITY
+	global_transform = Transform3D(Basis.IDENTITY, origin)
 	if not SandboxPhysics.flex_bodies.has(self):
 		SandboxPhysics.flex_bodies.append(self)
 	temperature = SandboxPhysics.ambient_temp_at(center())
@@ -137,10 +143,37 @@ func count() -> int:
 	return pos.size()
 
 
+## Where bit i is in the world.
+func world(i: int) -> Vector3:
+	return origin + pos[i]
+
+
 func center() -> Vector3:
 	if pos.is_empty():
-		return global_position
-	return (pos[0] + pos[pos.size() - 1] + pos[pos.size() / 2]) / 3.0
+		return origin
+	return origin + (pos[0] + pos[pos.size() - 1] + pos[pos.size() / 2]) / 3.0
+
+
+## Moves `origin` to the middle of the rope when the rope has wandered off it,
+## so the numbers stay small. Nothing moves in the world.
+func _rebase() -> void:
+	if pos.is_empty():
+		return
+	var c := (pos[0] + pos[pos.size() - 1] + pos[pos.size() / 2]) / 3.0
+	if c.length_squared() < 400.0:
+		return
+	origin += c
+	for i in pos.size():
+		pos[i] -= c
+		prev[i] -= c
+	for i in rest_pose.size():
+		rest_pose[i] -= c
+	for i in _frame_start.size():
+		_frame_start[i] -= c
+	for i in _rest_ref.size():
+		_rest_ref[i] -= c
+	if is_inside_tree():
+		global_transform = Transform3D(Basis.IDENTITY, origin)
 
 
 func aabb() -> AABB:
@@ -151,12 +184,14 @@ func aabb() -> AABB:
 	var box := AABB(pos[0], Vector3.ZERO)
 	for p in pos:
 		box = box.expand(p)
+	box.position += origin
 	_aabb_cache = box.grow(radius)
 	_aabb_frame = 0 if resting else -1
 	return _aabb_cache
 
 
 func distance_to_point(p: Vector3) -> float:
+	p -= origin
 	var best := INF
 	for i in range(0, pos.size(), 2):
 		best = min(best, pos[i].distance_to(p))
@@ -164,6 +199,7 @@ func distance_to_point(p: Vector3) -> float:
 
 
 func nearest_particle(p: Vector3) -> int:
+	p -= origin
 	var best := INF
 	var idx := -1
 	for i in pos.size():
@@ -243,14 +279,14 @@ func pin(i: int, node: Node3D = null, world_point: Vector3 = Vector3.INF, hold: 
 	if i < 0 or i >= pos.size():
 		return
 	wake()
-	var wp := pos[i] if world_point == Vector3.INF else world_point
+	var wp := world(i) if world_point == Vector3.INF else world_point
 	var local := wp
 	if node != null:
 		local = node.global_transform.affine_inverse() * wp
 	pins[i] = {"node": node, "local": local, "world": wp, "hold": hold}
 	inv_mass[i] = 0.0
-	pos[i] = wp
-	prev[i] = wp
+	pos[i] = wp - origin
+	prev[i] = pos[i]
 
 
 func _let_go(i: int) -> void:
@@ -349,7 +385,7 @@ func begin_substep(h: float) -> void:
 		unpin(i)
 	for i in pos.size():
 		if inv_mass[i] == 0.0:
-			var target := _pin_target(pins[i]) if pins.has(i) else pos[i]
+			var target := _pin_target(pins[i]) - origin if pins.has(i) else pos[i]
 			prev[i] = pos[i]
 			pos[i] = target
 			continue
@@ -420,10 +456,28 @@ func _add_body_impulse(body: SandboxObject, impulse: Vector3, at: Vector3) -> vo
 
 func collide_objects(candidates: Array, h: float, push_bodies: bool) -> void:
 	var memory: float = SandboxPhysics.t("flex", "contact_memory", 0.15)
+	# Cheap reject first: the full shape test per bit per thing per pass was
+	# most of the cost of an awake vine next to the starter pile (~10 ms).
+	var centres := PackedVector3Array()
+	var reach2 := PackedFloat32Array()
+	var near: Array = []
+	var box := aabb()
+	for o in candidates:
+		var r: float = o.max_dimension() * 0.87 + radius + 0.01
+		if not box.grow(r).has_point(o.global_position):
+			continue
+		near.append(o)
+		centres.append(o.global_position - origin)
+		reach2.append(r * r)
+	if near.is_empty():
+		return
 	for i in pos.size():
 		if inv_mass[i] == 0.0:
 			continue
-		for o in candidates:
+		for k in near.size():
+			if pos[i].distance_squared_to(centres[k]) > reach2[k]:
+				continue
+			var o: SandboxObject = near[k]
 			var hit := _penetration(pos[i], o)
 			if hit.is_empty():
 				continue
@@ -434,9 +488,9 @@ func collide_objects(candidates: Array, h: float, push_bodies: bool) -> void:
 			var ws := wp + wb
 			pos[i] += n * depth * (wp / ws)
 			if wb > 0.0 and push_bodies:
-				_add_body_impulse(o, -n * depth / (ws * h), pos[i])
+				_add_body_impulse(o, -n * depth / (ws * h), world(i))
 			# Coulomb friction against the surface (this is what makes wraps grip).
-			var surf_v: Vector3 = o.linear_velocity + o.angular_velocity.cross(pos[i] - o.global_position)
+			var surf_v: Vector3 = o.linear_velocity + o.angular_velocity.cross(pos[i] - (o.global_position - origin))
 			var rel := (pos[i] - prev[i]) - surf_v * h
 			var tang := rel - n * rel.dot(n)
 			var tl := tang.length()
@@ -445,7 +499,7 @@ func collide_objects(candidates: Array, h: float, push_bodies: bool) -> void:
 				var cut: float = min(tl, mu * depth * 2.0)
 				pos[i] -= tang * (cut / tl)
 				if wb > 0.0 and push_bodies:
-					_add_body_impulse(o, tang * (cut / tl) * particle_mass / h, pos[i])
+					_add_body_impulse(o, tang * (cut / tl) * particle_mass / h, world(i))
 			contact_body[i] = o
 			contact_timer[i] = memory
 
@@ -462,7 +516,7 @@ func collide_segments(candidates: Array) -> void:
 			continue
 		var axis: Vector3 = o.long_axis_global()
 		var half: float = o.size.y * 0.5
-		var c: Vector3 = o.global_position
+		var c: Vector3 = o.global_position - origin
 		var a0 := c - axis * half
 		var a1 := c + axis * half
 		var reach: float = o.size.x * 0.5 + radius
@@ -500,9 +554,11 @@ func collide_segments(candidates: Array) -> void:
 			contact_timer[j] = memory
 
 
-## Analytic shape test: returns [normal, depth] in world space, or [] if not touching.
+## Analytic shape test for a bit at p (relative to origin): returns [normal,
+## depth], or [] if not touching.
 func _penetration(p: Vector3, o: SandboxObject) -> Array:
 	var xf := o.global_transform
+	xf.origin -= origin
 	var q := xf.affine_inverse() * p
 	var r := radius
 	var n_local := Vector3.ZERO
@@ -587,29 +643,29 @@ func collide_static(space: PhysicsDirectSpaceState3D, query: PhysicsShapeQueryPa
 		# Only the centre's own path: a ray stretched past it caught the ground a
 		# bit lying on it was sliding along and made it twitch.
 		if step.length() > radius * 0.5:
-			var rq := PhysicsRayQueryParameters3D.create(from, pos[i], query.collision_mask)
+			var rq := PhysicsRayQueryParameters3D.create(origin + from, world(i), query.collision_mask)
 			var rh := space.intersect_ray(rq)
 			if not rh.is_empty():
-				pos[i] = rh["position"] + rh["normal"] * radius
+				pos[i] = (rh["position"] as Vector3) - origin + rh["normal"] * radius
 		if check_all or i % 4 == _check_cursor:
 			# Look down onto the bit from above. Landing on an upward face that
 			# the bit can't see from below (the terrain is one-sided) means it
 			# is under the ground. Under a branch or a rock the bit sees its
 			# underside, so a rope hanging from a tree stays where it is.
 			var reach := 1.0 if check_all else dig
-			var dq := PhysicsRayQueryParameters3D.create(pos[i] + up * reach, pos[i], query.collision_mask)
+			var dq := PhysicsRayQueryParameters3D.create(world(i) + up * reach, world(i), query.collision_mask)
 			var dh := space.intersect_ray(dq)
 			if not dh.is_empty() and (dh["normal"] as Vector3).dot(up) > 0.3 and _is_one_sided(dh):
-				var uq := PhysicsRayQueryParameters3D.create(pos[i], dh["position"], query.collision_mask)
+				var uq := PhysicsRayQueryParameters3D.create(world(i), dh["position"], query.collision_mask)
 				if space.intersect_ray(uq).is_empty():
-					pos[i] = dh["position"] + dh["normal"] * radius
+					pos[i] = (dh["position"] as Vector3) - origin + dh["normal"] * radius
 					prev[i] = pos[i]
-		query.transform = Transform3D(Basis.IDENTITY, pos[i])
+		query.transform = Transform3D(Basis.IDENTITY, world(i))
 		var info := space.get_rest_info(query)
 		if info.is_empty():
 			continue
 		var n: Vector3 = info["normal"]
-		var cp: Vector3 = info["point"]
+		var cp: Vector3 = (info["point"] as Vector3) - origin
 		var depth := radius - (pos[i] - cp).dot(n)
 		if depth <= 0.0:
 			continue
@@ -622,16 +678,34 @@ func collide_static(space: PhysicsDirectSpaceState3D, query: PhysicsShapeQueryPa
 			pos[i] -= tang * (cut / tl)
 
 
+var _rest_ref := PackedVector3Array()
+
 func end_step(dt: float) -> void:
 	_solve_cords(dt)
+	_rebase()
 	# Sleep check: barely moved for a while -> rest.
+	# "Barely" can't be finer than the position grid: 150 km out a float only
+	# steps every ~3 mm, so a vine lying still buzzes by a step or two and the old
+	# fixed 1 mm test never let it rest (4 FPS with two loose vines). Jitter
+	# stays put, real motion adds up, so also check the drift from where the
+	# still spell began.
+	var tol := maxf(0.001, 2.0 * origin.length() * 1.2e-7)
+	var tol2 := tol * tol
 	var moved := 0.0
 	if _frame_start.size() == pos.size():
 		for i in pos.size():
 			moved = max(moved, pos[i].distance_squared_to(_frame_start[i]))
 	_frame_start = PackedVector3Array()
-	if moved < 0.000001 and cord_tension.is_empty() and not has_moving_pins():
-		_still_frames += 1
+	if moved < tol2 and cord_tension.is_empty() and not has_moving_pins():
+		if _still_frames == 0 or _rest_ref.size() != pos.size():
+			_rest_ref = pos.duplicate()
+		var drift := 0.0
+		for i in pos.size():
+			drift = max(drift, pos[i].distance_squared_to(_rest_ref[i]))
+		if drift > 4.0 * tol2:
+			_still_frames = 0
+		else:
+			_still_frames += 1
 		if _still_frames > 30:
 			resting = true
 			for i in pos.size():
@@ -711,9 +785,9 @@ func _solve_cords(dt: float) -> void:
 			var lam: float = max(0.0, (rate + beta * stretch / dt) / (ia + ib))
 			tension = lam / dt
 			if ia > 0.0:
-				_add_body_impulse(na, da * lam, pos[a])
+				_add_body_impulse(na, da * lam, world(a))
 			if ib > 0.0:
-				_add_body_impulse(nb, db * lam, pos[b])
+				_add_body_impulse(nb, db * lam, world(b))
 		if tension <= 0.0:
 			continue   # not pulling: lets a rooted branch fall asleep
 		cord_tension.append([a, b, tension])
@@ -732,7 +806,7 @@ func _pin_velocity(i: int) -> Vector3:
 	if node == null or not is_instance_valid(node):
 		return Vector3.ZERO
 	if node is RigidBody3D:
-		return node.linear_velocity + node.angular_velocity.cross(pos[i] - node.global_position)
+		return node.linear_velocity + node.angular_velocity.cross(pos[i] - (node.global_position - origin))
 	var v = node.get("linear_velocity")
 	return v if v is Vector3 else Vector3.ZERO
 
@@ -788,6 +862,7 @@ func split_at(i: int) -> void:
 		piece._bend_rest = _bend_rest
 		piece.particle_mass = particle_mass
 		piece.temperature = temperature
+		piece.origin = origin
 		piece.pos = pos.slice(i + 1)
 		piece.prev = prev.slice(i + 1)
 		piece.inv_mass = inv_mass.slice(i + 1)
@@ -914,22 +989,22 @@ func _try_lock(run: Array) -> void:
 		return
 	# Wrap angle around the bundle's long axis.
 	var axis := ref.long_axis_global()
-	var origin := Vector3.ZERO
+	var mid := Vector3.ZERO
 	for m in members:
-		origin += m.global_position
-	origin /= members.size()
+		mid += m.global_position - origin
+	mid /= members.size()
 	var b1 := axis.cross(Vector3.UP if absf(axis.dot(Vector3.UP)) < 0.9 else Vector3.RIGHT).normalized()
 	var b2 := axis.cross(b1)
 	var total := 0.0
 	var last := NAN
 	var rel_speed := 0.0
 	for i in run:
-		var v := pos[i] - origin
+		var v := pos[i] - mid
 		var ang := atan2(v.dot(b2), v.dot(b1))
 		if not is_nan(last):
 			total += wrapf(ang - last, -PI, PI)
 		last = ang
-		var surf_v := ref.linear_velocity + ref.angular_velocity.cross(pos[i] - ref.global_position)
+		var surf_v := ref.linear_velocity + ref.angular_velocity.cross(pos[i] - (ref.global_position - origin))
 		rel_speed += ((pos[i] - prev[i]) / _last_h - surf_v).length()
 	rel_speed /= run.size()
 	var turns := absf(total) / TAU

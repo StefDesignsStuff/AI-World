@@ -503,8 +503,8 @@ func _thing_at_hand(h: Hand, within: float) -> Node3D:
 		if not is_instance_valid(fb) or fb.dormant:
 			continue
 		var k: int = fb.nearest_particle(p)
-		if k >= 0 and fb.pos[k].distance_to(p) - fb.radius < best_d:
-			best_d = fb.pos[k].distance_to(p) - fb.radius
+		if k >= 0 and fb.world(k).distance_to(p) - fb.radius < best_d:
+			best_d = fb.world(k).distance_to(p) - fb.radius
 			best = fb
 	return best
 

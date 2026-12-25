@@ -68,8 +68,10 @@
     "rolling_damping": 2.0,
     "_comment2": "rolling_damping_pushed: used instead while an agent's body is shoving it, so a log you walk into rolls away.",
     "rolling_damping_pushed": 0.3,
-    "_comment3": "rolling_resistance: steady brake on rolling round things (sticks, stones), like squashing soil. A round thing stops on slopes gentler than about this (0.05 = 3 degrees) and rolls down steeper ones.",
-    "rolling_resistance": 0.05
+    "_comment3": "rolling_resistance: steady brake on rolling round things (sticks, stones), like squashing soil. A round thing stops on slopes gentler than about this (0.05 = 3 degrees; a stone holds to about 3.5) and rolls down steeper ones.",
+    "rolling_resistance": 0.05,
+    "_comment4": "brake_sleep_frames: physics steps the rolling brake must hold a thing still before it is put to sleep.",
+    "brake_sleep_frames": 30
   },
 
   "plants": {

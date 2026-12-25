@@ -78,7 +78,7 @@ func grab(point: Vector3 = Vector3.INF) -> bool:
 		var i: int = fb.nearest_particle(p)
 		if i < 0:
 			continue
-		var d2: float = fb.pos[i].distance_to(p) - fb.radius
+		var d2: float = fb.world(i).distance_to(p) - fb.radius
 		if d2 < best_d:
 			best_d = d2
 			best = fb
@@ -124,7 +124,7 @@ func grab_flex(fb: FlexBody, index: int) -> bool:
 		return false
 	held_flex = fb
 	held_index = index
-	fb.pin(index, self, fb.pos[index])
+	fb.pin(index, self, fb.world(index))
 	grabbed.emit(self, fb)
 	return true
 

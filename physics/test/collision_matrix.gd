@@ -445,7 +445,7 @@ func _test_vine() -> void:
 			if not pen.is_empty():
 				deepest = maxf(deepest, pen[1])
 		var under := 0
-		for p in v.pos:
+		for p in Array(v.pos).map(func(q): return q + v.origin):
 			if p.y < _origin.y - 0.02:
 				under += 1
 		if deepest > v.radius + 0.01:
@@ -523,7 +523,7 @@ func _test_slope() -> void:
 	for v in vines:
 		_cases += 1
 		var under := 0
-		for p in v.pos:
+		for p in Array(v.pos).map(func(q): return q + v.origin):
 			if p.y < ground_y.call(p) - 0.01:
 				under += 1
 		if under > 0:

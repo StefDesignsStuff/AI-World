@@ -173,7 +173,10 @@ static func gravity_at(pos: Vector3) -> Vector3:
 func _physics_process(_delta: float) -> void:
 	# Loose objects get the planet's pull from its gravity area; add the sky's.
 	for o in SandboxPhysics.objects:
-		if is_instance_valid(o) and not o.freeze and not o.sleeping:
+		# Only things that are moving. The pull is about a ten-millionth of the
+		# planet's, and pushing on a resting stone every step kept it from ever
+		# falling asleep.
+		if is_instance_valid(o) and not o.freeze and not o.sleeping and o.linear_velocity.length_squared() > 0.0025:
 			o.apply_central_force(pull_at(o.global_position) * o.mass)
 
 
