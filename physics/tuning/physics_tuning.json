@@ -98,7 +98,8 @@
   "air": {
     "_comment": "Air drag on loose things: 0.5 * density * drag * area * speed^2. Hestia air is ~1.5x Earth's, so leaves flutter down slowly and thrown things barely notice.",
     "density": 1.8,
-    "drag": 1.8
+    "drag": 1.8,
+    "wind_on_the_ground": 0.3
   },
 
   "abrasion": {

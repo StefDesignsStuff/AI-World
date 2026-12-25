@@ -1761,6 +1761,7 @@ func _rebuild_prop_chunk(ch: int, idx: PackedInt32Array) -> void:
 			mmi.transform = origin
 			if not own.has(vi[0]):
 				mmi.material_override = _props_material
+			mmi.material_overlay = WeatherView.overlay_for(vi[0])   # fungi and corals glow at night
 			mmi.visibility_range_begin = vi[1]
 			mmi.visibility_range_end = vi[2]
 			if vi[1] > 0.0:
@@ -2295,6 +2296,8 @@ func water_at(pos: Vector3, hint := -1) -> Dictionary:
 		return {"depth": -INF, "fresh": false, "face": fi}
 	if level <= 0.0:
 		level = SkySystem.tide_at(pos)
+	else:
+		level += Weather.river_rise_at(pos, level)   # rain
 	return {"depth": radius + level - pos.length(), "fresh": _face_wkind[fi] == 2, "face": fi}
 
 

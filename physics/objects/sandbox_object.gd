@@ -25,6 +25,7 @@ var size: Vector3 = Vector3.ONE * 0.1
 var temperature: float = 15.0      ## bulk temperature, C
 var hotspot_temp: float = 15.0     ## temperature of the rubbing spot, C
 var wetness: float = 0.0           ## 0..1
+var _wind := Vector3.ZERO          ## wind here, looked up twice a second
 var burning: bool = false
 var integrity: float = 1.0         ## 0 = breaks apart
 var sharpness: float = 0.0         ## 0..1, grows with grinding and brittle breaks
@@ -428,9 +429,15 @@ func _rolling_resistance(state: PhysicsDirectBodyState3D, pairs: Dictionary, dt:
 
 
 ## Air pushes back on big light things (a leaf flutters down, a stone doesn't).
-## Uses the area facing the wind; never more than stops it.
+## Uses the area facing the wind; never more than makes it move with the air.
 func _air_drag(state: PhysicsDirectBodyState3D, dt: float) -> void:
-	var v := state.linear_velocity
+	if SandboxPhysics.wind_provider.is_valid() and (Engine.get_physics_frames() + get_instance_id()) % 30 == 0:
+		_wind = SandboxPhysics.wind_at(state.transform.origin)
+	var moving := state.linear_velocity.length_squared() > 0.09
+	# Right above the ground the air hardly moves: at the height of a lying stone
+	# there is about a third of the wind that a face feels.
+	var wind := _wind if touching.is_empty() else _wind * float(SandboxPhysics.t("air", "wind_on_the_ground", 0.3))
+	var v := state.linear_velocity - wind
 	var sp := v.length()
 	if sp < 0.3:
 		return
@@ -444,8 +451,11 @@ func _air_drag(state: PhysicsDirectBodyState3D, dt: float) -> void:
 		_:
 			area = absf(local.x) * size.y * size.z + absf(local.y) * size.x * size.z + absf(local.z) * size.x * size.y
 	var k: float = 0.5 * float(SandboxPhysics.t("air", "density", 1.8)) * float(SandboxPhysics.t("air", "drag", 1.0)) * area
-	var dv := minf(k * sp * sp / maxf(mass, 1e-4) * dt, sp)
-	state.linear_velocity = v - v / sp * dv
+	var push := k * sp * sp / maxf(mass, 1e-4)
+	# Wind too weak to drag a resting thing along must not touch it, or it never sleeps.
+	if not moving and push < mat.friction * state.total_gravity.length():
+		return
+	state.linear_velocity -= v / sp * minf(push * dt, sp)
 
 
 func _push_velocity(v: Vector3, w: Vector3) -> void:

@@ -67,6 +67,7 @@ Things to try:
 | Ctrl+S | Save the planet to `world/planet.world` |
 | , / . | Sky time slower / faster (paused, 1x, 60x, 600x, 6000x). / = normal speed |
 | O | Moon orbit lines on / off (zoom far out to see them) |
+| J | Try the weather: real, clear, rain, storm, fog |
 | B | Drop a test boulder where you look (checks gravity) |
 | H | Hide / show the text |
 | F4 | PC benchmark (takes ~2 minutes, see below). F4 again closes the results, Esc cancels |
@@ -126,6 +127,36 @@ Press **Tab** for edit mode. Hold left mouse to use the tool (a yellow ring show
 
 The top-left text says if the world is saved, unsaved, or has unsaved edits.
 To start over from the seed, delete `world/planet.world` (or set `use_saved_world=0`).
+
+## The weather
+
+Wind, clouds, rain, wet ground, rivers that rise and fall, fog and thunderstorms
+([`sky/weather.gd`](sky/weather.gd), numbers and switches in `tuning.cfg` `[weather]`).
+Press **J** in game to try it: real weather, clear, rain, storm, fog.
+
+- **One coarse map** of 72 x 36 patches covers the planet at any size, with new weather every
+  15 minutes of sky time. It is not an air simulation, so it costs almost nothing in fast-forward.
+- **Cause and effect:** rainforests make the air damp, the desert dries it, mountains catch the
+  rain. Rain soaks the ground and runs downhill through the rivers, so a river can rise
+  hours after rain somewhere else. Sun and wind dry everything again.
+- **Same day, same weather:** it follows from the seed and the sky clock, nothing needs saving.
+- **On things:** rain soaks loose objects and puts out fires unless something solid is overhead.
+  Wind blows light things around.
+- **Lightning** hits the tallest thing nearby, drops burning branches from trees, and hurts.
+- **Eclipses:** when a moon covers the star it really gets dark, in one part of the planet.
+- **Night glow:** the sea lights up where something moves in it, fungi and corals glow softly.
+- Fog, lightning and floods are off at the start (`fog=0` and so on), so the first brains learn
+  in an easy world. Floods only raise the rivers for now, they don't spill over the banks yet.
+
+Any code can ask `Weather.wind_at(pos)`, `rain_at(pos)`, `rain_on(pos, space)`, `ground_wet_at(pos)`,
+`cloud_at(pos)`, `fog_at(pos)`, `sight_share_at(pos)`, `sun_at(pos)` and `river_rise_at(pos, level)`.
+
+Tests: `godot --headless --script res://tests/weather_test.gd` and
+`godot --headless --fixed-fps 60 --script res://tests/weather_things_test.gd`
+
+![Thunderstorm](docs/storm.jpg)
+![Total eclipse](docs/eclipse.jpg)
+![Fungi glowing at night](docs/glow.jpg)
 
 ## Your own Blender models
 
