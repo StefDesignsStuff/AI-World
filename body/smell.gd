@@ -88,7 +88,7 @@ static func _add(air: PackedFloat32Array, scents: Array, share: float) -> void:
 
 static func _where(thing: Node3D) -> Vector3:
 	if thing is FlexBody:
-		return thing.pos[thing.pos.size() / 2] if thing.pos.size() > 0 else thing.global_position
+		return thing.world(thing.pos.size() / 2) if thing.pos.size() > 0 else thing.origin
 	return thing.global_position
 
 

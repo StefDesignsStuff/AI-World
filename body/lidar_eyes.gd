@@ -283,7 +283,7 @@ func _collect_moving(s: AgentSenses, from: Vector3, sight: float) -> void:
 			continue
 		var box: AABB = fb.aabb()
 		if box.get_center().distance_to(from) < sight + box.size.length() * 0.5:
-			_add_line(fb.pos, fb.radius, SandboxPhysics.material(fb.mat.name).color, fb.total_length())
+			_add_line(Transform3D(Basis.IDENTITY, fb.origin) * fb.pos, fb.radius, SandboxPhysics.material(fb.mat.name).color, fb.total_length())
 
 
 func _add_line(points: PackedVector3Array, thick: float, col: Color, long_m: float, kin := 0.0) -> void:

@@ -312,6 +312,30 @@ func _smell(main: Node3D, b: AgentBody, pl: Planet, senses: AgentSenses) -> void
 				break
 	check(found.size() == 2 and found[true][3] > 0.2 and found[true][3] > found[true][4] and found[false][4] > 0.2 and found[false][4] > found[false][3],
 			"rivers and lakes smell most of damp earth, the sea most of salt")
+	# A loose vine: seen by the dots, by the slices, and smelled.
+	b.pitch = -0.5
+	await physics_frame
+	var eye := b.eye_transform()
+	var vine: FlexBody = main.physics_world.spawn("vine", eye.origin - eye.basis.z * 0.9, null, b.up_dir())
+	await physics_frame
+	Smell._listed_at = -1000000
+	var mid := vine.world(vine.pos.size() / 2)
+	senses.eyes.aim_at(mid, 1.0, 0.0)
+	senses.eyes.look(1000, 15.0)
+	var on_vine := 0
+	for i in 1000:
+		var p := senses.eyes.point(i)
+		if p != Vector3.INF:
+			for k in vine.pos.size() - 1:
+				if Geometry3D.get_closest_point_to_segment(p, vine.world(k), vine.world(k + 1)).distance_to(p) < vine.radius + 0.01:
+					on_vine += 1
+					break
+	var green := nose.sniff(mid + b.up_dir() * 0.2)
+	Smell._things = Smell._things.filter(func(t: Array) -> bool: return t[0] != vine)
+	var plain := nose.sniff(mid + b.up_dir() * 0.2)
+	check(on_vine > 10 and green[1] > plain[1] + 0.02, "a vine up close is seen (%d dots) and smelled (%.2f, %.2f without)" % [on_vine, green[1], plain[1]])
+	vine.queue_free()
+
 	# Fog hides what is far, and near things stay at their real distance.
 	senses.eyes.aim_at(b.global_position + b.heading * 3.0, 0.8, 1.0)
 	Weather.now.try_weather(Weather.TRY.find("clear"))
