@@ -98,6 +98,7 @@ var _vriv := PackedByteArray()            # 1 = a river runs through this vertex
 var _vcarve := PackedFloat32Array()       # how deep the river bed was cut at this vertex (m)
 var _riv_w := 6.0                         # half width of a river channel (m)
 var _riv_bank := 5.0                      # width of its banks (m)
+var _face_oasis := PackedByteArray()      # oasis faces: which corner is the pool's middle + 1 (0 = no oasis)
 var _glow_material: ShaderMaterial
 const SHEET_DIP := 0.6                  # far flood sheets wait this far under the ground
 var _vnorm := PackedVector3Array()      # smooth ground normal per vertex (far ground)
@@ -119,6 +120,7 @@ const SPECIES := {
 	"fern": [["fern", 1]],
 	"bush": [["berry_bush", 1]],   # (its leaf clumps sit under the berry spots, see BerryBushes)
 }
+const OASIS_PALMS := [["palm", 4], ["coconut_palm", 3], ["fat_palm", 2], ["banana", 1]]
 const RIVER_ONLY := ["mangrove"]   # stilt roots: only on river banks
 const PLANTS := [0, 1, 2, 3, 5, 6, 8, 9, 10, 12, 13, 14]   # get the dark Hestia tint + per-island colours
 var _prop_type := PackedByteArray()
@@ -202,6 +204,7 @@ func generate(p_seed: int, radius_override := -1.0, subdiv_override := -1) -> vo
 	river_share = 0.0
 	_rules_cache.clear()
 	await _carve_rivers(p_seed)
+	_place_oases()
 	_clear_props_data()
 	_prop_edits = {}
 	from_file = false
@@ -1403,6 +1406,7 @@ func _apply_river_faces(is_river: PackedByteArray, wlev: PackedFloat32Array) -> 
 
 
 func _reset_river_data() -> void:
+	_face_oasis = PackedByteArray(); _face_oasis.resize(_faces.size() / 3)
 	_face_bank = PackedByteArray(); _face_bank.resize(_faces.size() / 3); _face_bank.fill(255)
 	_vriv = PackedByteArray(); _vriv.resize(_verts.size())
 	_vcarve = PackedFloat32Array(); _vcarve.resize(_verts.size())
@@ -1461,6 +1465,122 @@ func river_near(fi: int, x: Vector3) -> Vector2:
 
 
 # ---------------------------------------------------------------- terrain chunks
+
+# ---------------------------------------------------------------- oases
+
+## Digs a few small fresh-water pools in the dry middle of the desert. Each pool is
+## one lowered vertex; the faces around it hold still water (a lake above the sea),
+## and get palms and green ground near the water (see oasis_green). Picked from the
+## seed, on untouched flat desert only, so a world saved earlier can get them too.
+func _place_oases() -> void:
+	_face_oasis = PackedByteArray(); _face_oasis.resize(_faces.size() / 3)
+	var count := Tuning.integer("oasis", "count", 8)
+	if count <= 0 or _desert_centre == Vector3.ZERO:
+		return
+	var reach := cos(deg_to_rad(Tuning.num("desert", "continent_radius_deg", 21.0)))
+	var spots := PackedInt32Array()
+	for v in _verts.size():
+		if _verts[v].dot(_desert_centre) > reach and _oasis_fits(v):
+			spots.append(v)
+	if spots.is_empty():
+		return
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash(seed_used * 31 + 77)
+	var edge := (_verts[_faces[0]] * radius).distance_to(_verts[_faces[1]] * radius)
+	var drop := Tuning.num("oasis", "basin_m", 6.0) * edge / 103.0
+	var made := PackedInt32Array()
+	for _n in count:
+		# The best of some random spots: the one farthest from the other oases.
+		var best := -1
+		var best_gap := edge * 8.0
+		for _try in 16:
+			var v := spots[rng.randi() % spots.size()]
+			var gap := INF
+			for o in made:
+				gap = minf(gap, _verts[v].distance_to(_verts[o]) * radius)
+			if gap > best_gap:
+				best_gap = gap
+				best = v
+		if best < 0:
+			break
+		made.append(best)
+		_dig_oasis(best, drop, rng)
+
+
+## Is everything within two faces of this vertex dry, flat, untouched desert?
+func _oasis_fits(v: int) -> bool:
+	var lo := INF
+	var hi := -INF
+	for j in range(_v_face_start[v], _v_face_start[v + 1]):
+		for k in 3:
+			var ring := _faces[_v_faces[j] * 3 + k]
+			for q in range(_v_face_start[ring], _v_face_start[ring + 1]):
+				var f := _v_faces[q]
+				if _face_biome[f] != Biome.DESERT or _face_wlevel[f] != NO_WATER or _prop_edits.has(f):
+					return false
+			lo = minf(lo, _vert_elev[ring])
+			hi = maxf(hi, _vert_elev[ring])
+	return lo > 9.0 and hi - lo < 5.0   # (well above any tide)
+
+
+func _dig_oasis(v: int, drop: float, rng: RandomNumberGenerator) -> void:
+	var base := _vert_elev[v]
+	var level := base - drop * rng.randf_range(0.58, 0.75)   # how full = how big the pool is
+	_vert_elev[v] = base - drop
+	for j in range(_v_face_start[v], _v_face_start[v + 1]):
+		var f := _v_faces[j]
+		_face_wlevel[f] = level
+		_face_wkind[f] = 2
+		for k in 3:
+			var c := _faces[f * 3 + k]
+			if c == v:
+				_face_oasis[f] = k + 1
+			else:
+				# The rim always stands clear of the water.
+				_vert_elev[c] = clampf(_vert_elev[c], base - drop * 0.12, base + drop * 0.3)
+
+
+## How much of an oasis point is green: 1 at the water, 0 out in the sand.
+## `h` = ground height there (m above sea).
+func oasis_green(fi: int, h: float) -> float:
+	if _face_oasis[fi] == 0:
+		return 0.0
+	return 1.0 - smoothstep(1.3, 3.0, h - _face_wlevel[fi])
+
+
+## Oasis plants: palms, ferns and berry bushes, thickest at the water.
+func _scatter_oasis(fi: int, rng: RandomNumberGenerator, mult: float, trees_only: bool) -> void:
+	var a := _verts[_faces[fi * 3]]
+	var b := _verts[_faces[fi * 3 + 1]]
+	var c := _verts[_faces[fi * 3 + 2]]
+	var area_m2 := (b - a).cross(c - a).length() * 0.5 * radius * radius
+	var dark := Tuning.num("props", "foliage_darkness", 0.9)
+	for rule in [["jungle", Tuning.num("oasis", "palms", 1.0)], ["fern", Tuning.num("oasis", "ferns", 1.2)],
+			["bush", Tuning.num("oasis", "bushes", 0.5)]]:
+		var pname: String = rule[0]
+		if trees_only and pname != "jungle":
+			continue
+		var t := PROP_TYPES.find(pname)
+		var expected: float = area_m2 * rule[1] * mult / 100.0
+		var n := int(expected)
+		if rng.randf() < expected - n:
+			n += 1
+		for _k in n:
+			var u := rng.randf()
+			var v := rng.randf()
+			if u + v > 1.0:
+				u = 1.0 - u
+				v = 1.0 - v
+			var w := Vector3(1.0 - u - v, u, v)
+			var h := fine_height(fi, w, (a * w.x + b * w.y + c * w.z).normalized())
+			if h < _face_wlevel[fi] + 0.3 or rng.randf() > oasis_green(fi, h):
+				continue   # in the pool, or out in the sand
+			var sc := rng.randf_range(0.7, 1.2) * (1.15 if trees_only else 1.0)
+			_prop_type.append(t)
+			_prop_face.append(fi)
+			_prop_data.append_array(PackedFloat32Array([u, v, rng.randf() * TAU, rng.randf_range(-0.06, 0.06), sc,
+					rng.randf_range(0.9, 1.1) * dark, rng.randf_range(0.92, 1.08) * dark, rng.randf_range(0.85, 1.05) * dark]))
+
 
 func _face_color(fi: int, a: Vector3, b: Vector3, c: Vector3, snow_h: float) -> Color:
 	var fb := int(_face_biome[fi])
@@ -1755,6 +1875,9 @@ func _clear_props_data() -> void:
 
 ## Adds props to one face following its biome's rules (`mult` scales density).
 func _scatter_on_face(fi: int, rng: RandomNumberGenerator, mult: float, trees_only := false) -> void:
+	if _face_oasis[fi] > 0:
+		_scatter_oasis(fi, rng, mult, trees_only)
+		return
 	var b := int(_face_biome[fi])
 	var river := is_river_face(fi)
 	if river:
@@ -2032,6 +2155,8 @@ func prop_species(fi: int, k: int, ti: int) -> String:
 	var list: Array = SPECIES.get(PROP_TYPES[ti], [])
 	if list.is_empty():
 		return ""
+	if _face_oasis[fi] > 0 and PROP_TYPES[ti] == "jungle":
+		list = OASIS_PALMS
 	if list.size() == 1:
 		return list[0][0]
 	var h := hash(fi * 4096 + k + seed_used * 7)
@@ -2119,7 +2244,7 @@ func save_world(path := WORLD_PATH) -> Error:
 		"gravity": surface_gravity,
 		"elev": _vert_elev, "biome": _face_biome, "temp": _face_temp,
 		"wlevel": _face_wlevel, "wkind": _face_wkind,
-		"bank": _face_bank, "vriv": _vriv, "vcarve": _vcarve,
+		"bank": _face_bank, "vriv": _vriv, "vcarve": _vcarve, "oasis": _face_oasis,
 		"prop_edits": _prop_edits,
 		"climate_share": climate_share, "river_share": river_share,
 		"desert_centre": _desert_centre, "mount_centre": _mount_centre,
@@ -2170,6 +2295,10 @@ func load_world(path := WORLD_PATH) -> bool:
 	climate_share = d.get("climate_share", PackedFloat32Array())
 	river_share = d.get("river_share", 0.0)
 	_desert_centre = d.get("desert_centre", Vector3.ZERO)
+	if d.has("oasis"):
+		_face_oasis = d.oasis
+	else:
+		_place_oases()   # saved before there were oases: they fit into the same world
 	_mount_centre = d.get("mount_centre", Vector3.ZERO)
 	_volcano_dir = d.get("volcano_dir", Vector3.ZERO)
 	volcano_radius_m = d.get("volcano_radius", 130.0)
@@ -2456,6 +2585,8 @@ func detail_cell_data(cell: int) -> Dictionary:
 				var wl := river_level(fi, cen.normalized()) if is_river_face(fi) else _face_wlevel[fi]
 				if h > wl + 0.05:
 					wk = 0   # fine ground poking out of the water: the shore
+					if oasis_green(fi, h) > 0.4:
+						bio[bio.size() - 1] = Biome.GRASS
 			if wk == 0 and b == Biome.GRASS and (ft[k * 3]).length() - radius < beach:
 				wk = 2
 			wet.append(wk)
@@ -2785,6 +2916,10 @@ func fine_height(fi: int, w: Vector3, x: Vector3) -> float:
 		var t := smoothstep(_riv_w, _riv_w + bank, near.x)
 		h += t * lift
 		amp = maxf(amp, BIOME_ROUGH[_face_bank[fi]] * Tuning.num("fine", "bump_scale", 1.0)) * t
+	elif _face_oasis[fi] > 0:
+		# A wavy shore instead of a six-sided pool (0 at the rim, so it meets the desert).
+		var mid := w[_face_oasis[fi] - 1]
+		amp = Tuning.num("oasis", "shore_bumps_m", 1.6) * 4.0 * mid * (1.0 - mid)
 	if amp <= 0.0:
 		return h
 	amp *= smoothstep(0.0, 3.0, hl) * 0.85 + 0.15
@@ -2798,6 +2933,13 @@ func fine_height(fi: int, w: Vector3, x: Vector3) -> float:
 ## Ground colour inside a macro face (smooth between biomes), before shading.
 func fine_color(fi: int, w: Vector3, channel := true) -> Color:
 	var col := _vcol[_faces[fi * 3]] * w.x + _vcol[_faces[fi * 3 + 1]] * w.y + _vcol[_faces[fi * 3 + 2]] * w.z
+	if _face_oasis[fi] > 0:
+		var green: Color = GROUND_COLORS[Biome.GRASS]
+		if not channel:
+			return col.lerp(green, w[_face_oasis[fi] - 1])   # far away: only the corners count
+		var h := fine_height(fi, w, (_verts[_faces[fi * 3]] * w.x + _verts[_faces[fi * 3 + 1]] * w.y + _verts[_faces[fi * 3 + 2]] * w.z).normalized())
+		col = col.lerp(green, oasis_green(fi, h))
+		return col.lerp(GROUND_COLORS[Biome.FRESH_WATER], 1.0 - smoothstep(-0.6, 0.15, h - _face_wlevel[fi]))
 	if channel and is_river_face(fi):
 		var x := (_verts[_faces[fi * 3]] * w.x + _verts[_faces[fi * 3 + 1]] * w.y + _verts[_faces[fi * 3 + 2]] * w.z).normalized()
 		col = (GROUND_COLORS[Biome.FRESH_WATER] as Color).lerp(col, river_t(fi, x))
