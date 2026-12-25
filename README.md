@@ -90,6 +90,23 @@ Test: `godot --headless --script res://tests/sky_test.gd`
 
 ![Moonrise at night](docs/moons.jpg)
 
+## Cold, wet and falls
+
+The body has a temperature, wet or dry skin, and six parts that can get hurt
+([`body/body_condition.gd`](body/body_condition.gd), air in [`sky/climate.gd`](sky/climate.gd)).
+The `Health:` line on screen shows it.
+
+- **Air:** colder towards the poles, up high, in winter and at night. Desert nights are cold.
+- **Body heat:** wet skin, wind and water cool you, sun, running and fire warm you. Below 36 C you
+  get stiff and slow, below 35 C or above 40 C organs get damaged (agents can die of it).
+- **Falls:** landings faster than 6.5 m/s (a 1.8 m drop) hurt, kneeling helps a little, and about
+  12 m kills an agent. You, the test player, only get badly hurt.
+- **Hurt parts** (head, torso, arms, legs) keep aching and work worse until they heal
+  (15 days for a broken one). **N** puts you on a new spot, healed.
+
+Each has an on/off switch in `tuning.cfg` `[realism]`; numbers in `[air]` and `[body_condition]`.
+Test: `godot --headless --fixed-fps 60 --script res://tests/condition_test.gd`
+
 ## Editing the world
 
 There is ONE planet. First run generates it from the seed; press **Ctrl+S** to save it to

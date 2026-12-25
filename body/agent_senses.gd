@@ -1,7 +1,8 @@
 class_name AgentSenses
 extends RefCounted
 ## The eyes, ears and skin of one body, in exactly the layout the brain reads
-## (ai/aiworld/interface.py: slices, lidar dots, where the dots point, sounds, touch, smell).
+## (ai/aiworld/interface.py: slices, lidar dots, where the dots point, sounds, touch,
+## smell, wind and rain, hurt limbs).
 ## Raw signals only: the brain never gets names, positions or biomes.
 ##
 ## Eyes, part 1 (this file): the corner of the eye, a hint where to look. Part 2 is the
@@ -55,7 +56,7 @@ func _slow_slices(n_rays: int, sight: float) -> PackedFloat32Array:
 	out.resize(MAX_RAYS * RAY_DIM)
 	for i in MAX_RAYS:
 		out[i * RAY_DIM + 1] = 1.0
-	var seen := see(n_rays, sight)
+	var seen := see(n_rays, sight * eyes.last_clear)
 	for i in seen.size():
 		var h: Dictionary = seen[i]
 		if h.is_empty():
@@ -89,7 +90,23 @@ func block() -> PackedFloat32Array:
 		t += 4
 	nose.berries = berries
 	out.append_array(nose.sniff(body.mouth_position()))
+	out.append_array(_air())
+	for part in BodyCondition.PARTS:
+		out.append(body.injury(part))
 	return out
+
+
+## Wind and rain on the skin: where the wind comes from (to the right, ahead; both fade out
+## when it is calm), how strong it is, rain, and how wet the skin is.
+func _air() -> PackedFloat32Array:
+	var at := body.eye_transform().origin
+	var wind := Climate.wind_at(at)
+	var speed := wind.length()
+	var from := -wind / maxf(speed, 1.0)
+	return PackedFloat32Array([from.dot(body.global_basis.x), from.dot(-body.global_basis.z),
+			clampf(speed / Tuning.num("senses", "strong_wind_m_s", 15.0), 0.0, 1.0),
+			clampf(Weather.rain_on(at, body.get_world_3d().direct_space_state) / Tuning.num("weather", "max_rain_mm_h", 40.0), 0.0, 1.0),
+			body.condition.wetness])
 
 
 ## The slices the slow way, with names, for the debug view and tests (the brain gets the

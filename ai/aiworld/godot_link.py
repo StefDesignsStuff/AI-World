@@ -45,6 +45,10 @@ class GodotLink:
         ev.ate_vitamins = ev.ate_kcal * 0.25
         ev.damage = np.zeros((self.capacity, len(ORGANS)), np.float32)
         ev.damage[self.slot, ORGANS.index("skin_fat")] = 0.02 * e["hurt"]
+        for organ, lost in e["damage"].items():
+            ev.damage[self.slot, ORGANS.index(organ)] += lost
+        ev.body_temp = np.full(self.capacity, np.nan, np.float32)
+        ev.body_temp[self.slot] = e["body_temp"]
         return frame, ev
 
     def close(self):

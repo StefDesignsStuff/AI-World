@@ -279,6 +279,16 @@ def test_sleep_repairs_broken_wiring(pop):
     assert fixed == 2 and np.isfinite(pop.brain.params[0]).all()
 
 
+def test_body_heat_from_the_world_wins(pop):
+    ev = WorldEvents()
+    ev.body_temp = np.full(pop.capacity, np.nan, np.float32)
+    ev.body_temp[0] = 34.0
+    pop.tick(blank(pop), ev, time_of_day=3600.0)
+    assert pop.body.temp[0] == pytest.approx(34.0)
+    assert pop.body.temp[1] > 36.5   # not sent: the AI core works it out itself
+    assert pop.body.health[0, ORGANS.index("heart")] < pop.body.health[1, ORGANS.index("heart")]
+
+
 def test_berry_field_smoke():
     p = Population(seed=5, capacity=24)
     p.seed(16)

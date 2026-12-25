@@ -149,7 +149,7 @@ func _run() -> void:
 func _lidar(b: AgentBody, pl: Planet, senses: AgentSenses) -> void:
 	const N := 1000
 	var block := senses.read(24, 15.0, N)
-	check(block.size() == 264 + N * 4 + 4 + 40 + 8, "sensor block has %d numbers" % block.size())
+	check(block.size() == 264 + N * 4 + 4 + 40 + 8 + 5 + 6, "sensor block has %d numbers" % block.size())
 	var eyes := senses.eyes
 	var space := b.get_world_3d().direct_space_state
 
@@ -259,7 +259,8 @@ func _smell(main: Node3D, b: AgentBody, pl: Planet, senses: AgentSenses) -> void
 	var side := up.cross(Vector3.RIGHT).normalized()
 	var at := b.global_position + up * 1.5
 	var nose := senses.nose
-	Smell.wind_provider = func(_p: Vector3) -> Vector3: return Vector3.ZERO
+	var real_wind := Climate.wind_provider
+	Climate.wind_provider = func(_p: Vector3) -> Vector3: return Vector3.ZERO
 	var smoke := func(away: float) -> float:
 		Smell._listed_at = -1000000
 		return nose.sniff(at + side * away)[2]
@@ -270,15 +271,25 @@ func _smell(main: Node3D, b: AgentBody, pl: Planet, senses: AgentSenses) -> void
 	var near: float = smoke.call(5.0)
 	var far: float = smoke.call(40.0)
 	check(near > far and far > before + 0.05, "a fire smells stronger from close (%.2f at 5 m, %.2f at 40 m, %.2f without)" % [near, far, before])
-	Smell.wind_provider = func(_p: Vector3) -> Vector3: return side * 5.0
+	Climate.wind_provider = func(_p: Vector3) -> Vector3: return side * 5.0
 	var down: float = smoke.call(40.0)
 	var upwind: float = smoke.call(-40.0)
 	check(down > 0.1 and upwind < before + 0.01, "in wind its smoke is smelled 40 m downwind (%.2f) but not upwind (%.2f)" % [down, upwind])
 	fire.burning = false
 	fire.queue_free()
-	Smell.wind_provider = func(_p: Vector3) -> Vector3: return Vector3.ZERO
+	Climate.wind_provider = func(_p: Vector3) -> Vector3: return Vector3.ZERO
 
-	# At a berry bush, and 25 m from it.
+	# The skin feels that wind, and a hurt leg reaches the brain.
+	Climate.wind_provider = func(_p: Vector3) -> Vector3: return b.global_basis.z * 7.5
+	b.condition.injury["left_leg"] = 0.4
+	var end := senses.block()
+	end = end.slice(end.size() - 11)
+	check(absf(end[0]) < 0.01 and end[1] > 0.99 and absf(end[2] - 0.5) < 0.01 and absf(end[9] - 0.4) < 0.01,
+			"the skin feels wind from ahead, and which leg hurts")
+	b.condition.reset()
+	Climate.wind_provider = func(_p: Vector3) -> Vector3: return Vector3.ZERO
+
+	# At a berry bush.
 	for bush in pl.props_near(b.global_position, 300.0, ["bush"]):
 		var spot: Vector3 = bush["xf"].origin
 		b.place_at(pl.surface_point((spot + side * 1.5).normalized(), false), side)
@@ -301,8 +312,31 @@ func _smell(main: Node3D, b: AgentBody, pl: Planet, senses: AgentSenses) -> void
 				break
 	check(found.size() == 2 and found[true][3] > 0.2 and found[true][3] > found[true][4] and found[false][4] > 0.2 and found[false][4] > found[false][3],
 			"rivers and lakes smell most of damp earth, the sea most of salt")
+	# Fog hides what is far, and near things stay at their real distance.
+	senses.eyes.aim_at(b.global_position + b.heading * 3.0, 0.8, 1.0)
+	Weather.now.try_weather(Weather.TRY.find("clear"))
+	await process_frame
+	await process_frame
+	senses.eyes.look(1000, 15.0)
+	var clear := senses.eyes.dots.duplicate()
+	Weather.now.try_weather(Weather.TRY.find("fog"))
+	await process_frame
+	await process_frame
+	senses.eyes.look(1000, 15.0)
+	var share := Weather.sight_share_at(b.eye_transform().origin)
+	var fog := senses.eyes.dots
+	var same := 0
+	var wrong := 0
+	for i in 1000:
+		if clear[i * 4] < share - 0.01:
+			same += int(absf(fog[i * 4] - clear[i * 4]) < 0.01)
+			wrong += int(absf(fog[i * 4] - clear[i * 4]) >= 0.01)
+		elif clear[i * 4] > share + 0.01:
+			wrong += int(fog[i * 4] < 1.0)
+	check(share < 0.9 and same > 50 and wrong < 5, "in fog it sees %.0f %% as far, near things don't move (%d dots same, %d wrong)" % [share * 100.0, same, wrong])
+	Weather.now.try_weather(0)
 	var t0 := Time.get_ticks_usec()
 	for k in 100:
 		nose.sniff(at + side * k * 0.01)
 	print("INFO  one sniff: %.2f ms" % ((Time.get_ticks_usec() - t0) / 100000.0))
-	Smell.wind_provider = Callable()
+	Climate.wind_provider = real_wind

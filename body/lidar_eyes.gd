@@ -33,6 +33,8 @@ var slices := PackedFloat32Array()
 var n_slices := 24
 var last_eye := Transform3D()
 var last_how := PackedFloat32Array()   ## the `how` of LidarCore.look
+var last_sight := 15.0        ## how far it could see on a clear day (m)
+var last_clear := 1.0         ## share of that left by fog and rain
 
 static var _ids := {}             ## plant Mesh -> id
 static var _ground := {}          ## macro face -> [id, what TerrainLOD.sense_face gave]
@@ -121,7 +123,9 @@ func look(n: int, sight: float) -> PackedFloat32Array:
 func gather(n: int, sight: float) -> void:
 	var s := senses
 	last_eye = s.body.eye_transform()
-	last_how = PackedFloat32Array([n, sight, _wide, _wide_up, aim_side, aim_up, borrowed * _most, focus_radius()])
+	last_sight = sight
+	last_clear = Weather.sight_share_at(last_eye.origin)
+	last_how = PackedFloat32Array([n, sight * last_clear, _wide, _wide_up, aim_side, aim_up, borrowed * _most, focus_radius()])
 	if _core_ok == 0:
 		return
 	var from := last_eye.origin
@@ -152,6 +156,14 @@ func shoot() -> void:
 	dots = ClassDB.class_call_static("LidarCore", "look", last_eye, last_how, _meshes, _lines)
 	slices = ClassDB.class_call_static("LidarCore", "glance", last_eye,
 			PackedFloat32Array([n_slices, last_how[1], _wide * 2.0, _wide_up]), _meshes, _lines)
+	# Fog and rain hide what is far. They must not make near things look further away.
+	if last_clear < 1.0:
+		for i in range(0, dots.size(), DOT_DIM):
+			if dots[i] < 1.0:
+				dots[i] *= last_clear
+		for i in range(0, slices.size(), AgentSenses.RAY_DIM):
+			if slices[i] > 0.0:
+				slices[i + 1] *= last_clear
 
 
 ## Where dot i of the last look points, relative to the eye. Same formula as
@@ -185,7 +197,7 @@ func is_lent(i: int) -> bool:
 ## Where dot i landed in the world (INF = nothing within sight).
 func point(i: int) -> Vector3:
 	var d := dots[i * DOT_DIM]
-	return last_eye * (direction(i) * d * last_how[1]) if d < 1.0 else Vector3.INF
+	return last_eye * (direction(i) * d * last_sight) if d < 1.0 else Vector3.INF
 
 
 func color(i: int) -> Color:

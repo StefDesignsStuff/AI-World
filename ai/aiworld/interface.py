@@ -95,9 +95,9 @@ MOOD_SLICE = slice(INJURY_SLICE.stop, INJURY_SLICE.stop + len(MOOD_FEATURES))
 SPARE_SLICE = slice(MOOD_SLICE.stop, MOOD_SLICE.stop + SPARE)
 INTERO_SLICE = slice(SPARE_SLICE.stop, SPARE_SLICE.stop + INTERO_DIM)
 SENSOR_DIM = INTERO_SLICE.stop
-WORLD_DIM = SMELL_SLICE.stop     # what the world sends today: vision, gaze, hearing, touch, smell
+WORLD_DIM = INJURY_SLICE.stop    # what the world sends today: vision, gaze, hearing, touch, smell, air, injuries
 
-NOT_YET = (AIR_SLICE, INJURY_SLICE, MOOD_SLICE, SPARE_SLICE,
+NOT_YET = (MOOD_SLICE, SPARE_SLICE,
            slice(INTERO_SLICE.start + INTERO_FEATURES.index("ill"), INTERO_SLICE.stop))
 
 
@@ -227,6 +227,7 @@ class WorldEvents:
     drank: np.ndarray | None = None           # fresh water, 0..1 of full
     damage: np.ndarray | None = None          # [capacity, n_organs] health lost this tick
     ambient_temp: np.ndarray | None = None    # deg C felt by the body (after wind, wet, fire)
+    body_temp: np.ndarray | None = None       # deg C inside the body, NaN = not known (the AI core works it out)
     light: np.ndarray | None = None           # 0 dark .. 1 bright
     effort: np.ndarray | None = None          # 0 idle .. 1 sprinting/swimming hard
     holding: np.ndarray | None = None         # 0/1

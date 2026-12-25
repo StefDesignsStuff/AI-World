@@ -16,12 +16,6 @@ const WATER_RINGS := [3.0, 8.0, 20.0, 45.0]   ## metres around the nose where it
 const WATER_SIDES := 10
 const REFRESH_FRAMES := 30                     ## loose things are listed again this often
 
-## Callable(pos: Vector3) -> Vector3: wind in m/s, pointing where the air goes. Empty =
-## the weather's wind if there is weather, else calm air.
-static var wind_provider := Callable()
-static var _weather: Script
-static var _looked_for_weather := false
-
 ## Everything loose that smells, shared by all noses: [thing, scents].
 static var _things: Array = []
 static var _listed_at := -1000000
@@ -39,19 +33,10 @@ func _init(p_body: Node3D, p_planet: Planet) -> void:
 	planet = p_planet
 
 
-static func wind_at(pos: Vector3) -> Vector3:
-	if wind_provider.is_valid():
-		return wind_provider.call(pos)
-	if not _looked_for_weather:
-		_looked_for_weather = true
-		if ResourceLoader.exists("res://sky/weather.gd"):
-			_weather = load("res://sky/weather.gd")
-	return _weather.call("wind_at", pos) if _weather else Vector3.ZERO
-
-
 ## The 8 scents at this point, each 0 (nothing) to 1 (overwhelming).
 func sniff(nose: Vector3) -> PackedFloat32Array:
-	var wind := wind_at(nose)
+	var wind := Climate.wind_at(nose)
+	var mixing := Tuning.num("smell", "mixing", 1.0) + Tuning.num("smell", "mixing_per_wind", 0.15) * wind.length()
 	var air := PackedFloat32Array()
 	air.resize(SCENTS.size())
 	_list_things()
@@ -59,19 +44,19 @@ func sniff(nose: Vector3) -> PackedFloat32Array:
 	if berries:
 		var fruit := _scents_of("berry_bunch")
 		for at in berries.bunches_near(nose, Tuning.num("smell", "berries_reach_m", 45.0)):
-			_add(air, fruit, carried(at, nose, wind))
+			_add(air, fruit, carried(at, nose, wind, mixing))
 		for o in berries._live.values():   # hanging ones that are real objects: counted just now
 			hanging[o] = true
 	for t in _things:
 		if not is_instance_valid(t[0]) or hanging.has(t[0]):
 			continue
-		_add(air, t[1], carried(_where(t[0]), nose, wind))
+		_add(air, t[1], carried(_where(t[0]), nose, wind, mixing))
 	for other in body.get_tree().get_nodes_in_group(SandboxPhysics.FOCUS_GROUP):
 		if other is AgentBody and other != body:
-			_add(air, _scents_of("agent"), carried(other.global_position, nose, wind))
+			_add(air, _scents_of("agent"), carried(other.global_position, nose, wind, mixing))
 	_look_for_water(nose)
 	for w in _water:
-		_add(air, w[1], carried(w[0], nose, wind))
+		_add(air, w[1], carried(w[0], nose, wind, mixing))
 	# Noses work in steps of "ten times more", like ears: a faint trail is noticed and a
 	# strong one doesn't drown everything.
 	var faint := Tuning.num("smell", "faintest", 0.01)
@@ -81,12 +66,11 @@ func sniff(nose: Vector3) -> PackedFloat32Array:
 	return air
 
 
-## Share of a scent that gets from `from` to `nose`.
-static func carried(from: Vector3, nose: Vector3, wind: Vector3) -> float:
+## Share of a scent that gets from `from` to `nose`. `mixing` = how fast it spreads into the air.
+static func carried(from: Vector3, nose: Vector3, wind: Vector3, mixing: float) -> float:
 	var way := nose - from
 	var r := maxf(way.length(), 0.3)
 	var speed := wind.length()
-	var mixing := Tuning.num("smell", "mixing", 1.0) + Tuning.num("smell", "mixing_per_wind", 0.15) * speed
 	var share := 1.0 / (4.0 * PI * mixing * r)
 	if speed > 0.01:
 		share *= exp(-(r - way.dot(wind) / speed) * speed / (2.0 * mixing))
@@ -135,7 +119,10 @@ func _look_for_water(nose: Vector3) -> void:
 	var side := up.cross(Vector3.RIGHT if absf(up.x) < 0.9 else Vector3.UP).normalized()
 	for ring: float in WATER_RINGS:
 		for k in WATER_SIDES:
-			var ground := planet.surface_point((nose + side.rotated(up, TAU * k / WATER_SIDES) * ring).normalized(), false)
+			var there := nose + side.rotated(up, TAU * k / WATER_SIDES) * ring
+			if planet.water_at(there)["depth"] == -INF:
+				continue   # no water anywhere near that spot: spares the slow look at the fine ground
+			var ground := planet.surface_point(there.normalized(), false)
 			var w := planet.water_at(ground)
 			if w["depth"] <= 0.0:
 				continue
