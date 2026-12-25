@@ -14,7 +14,7 @@ from .body import Bodies
 from .brain import BrainBatch
 from .drives import COLLAPSE, Drives
 from .genome import SEX_X, SEX_Y, Genome, GenomeSpec, fertility_between, genetic_distance
-from .interface import (ACTION_DIM, MAX_RAYS, RAY_DIM, SENSOR_DIM, VISION_SLICE, ActionFrame,
+from .interface import (ACTION_DIM, MAX_RAYS, SENSOR_DIM, ActionFrame, input_mask, surprise_weight,
                         SensorFrame, WorldEvents, action_index)
 from .replay import ReplayBuffer, Window
 from .species import SEED_SPECIES, starter_instincts
@@ -32,6 +32,7 @@ class Population:
         self.D, self.A = SENSOR_DIM, ACTION_DIM
         self.brain = BrainBatch(cap, self.D, b.max_hidden, b.max_memory, self.A,
                                 min_log_std=b.min_log_std, max_log_std=b.max_log_std)
+        self.brain.surprise[:] = surprise_weight()
         self.spec = GenomeSpec.from_tuning(self.t, self.brain.layout)
         self.ph = Phenotypes(cap, self.spec, self.t)
         self.body = Bodies(cap, self.t)
@@ -78,11 +79,9 @@ class Population:
         self.mate_cooldown[slot] = 0.0
         self.ph.express(slot, genome, self.rng)
         ph = self.ph
-        in_mask = np.ones(self.D, np.float32)
-        in_mask[VISION_SLICE.start + ph.rays[slot] * RAY_DIM: VISION_SLICE.stop] = 0.0
         lr = self.t.brain.base_lr * float(ph.learning_speed[slot])
         self.brain.set_agent(slot, genome.birth_wiring(), hidden=int(ph.hidden_units[slot]),
-                             memory=int(ph.memory_units[slot]), input_mask=in_mask, lr=lr)
+                             memory=int(ph.memory_units[slot]), input_mask=input_mask(int(ph.rays[slot])), lr=lr)
         self.body.born(slot, ph, adult=adult, rng=self.rng)
         self.drives.born(slot, ph.look[slot])
         self.replay.clear(slot)
@@ -188,7 +187,7 @@ class Population:
         holding = np.zeros(self.capacity, np.float32) if ev.holding is None else np.asarray(ev.holding, np.float32)
         baby_cling = babies * (~mother_near)
         self.drives.fill_intero(x, self.body, self.ph, light, sleepy, holding, self.pregnant, baby_cling)
-        m = self.brain.in_mask
+        m = self.brain.in_mask * self.brain.surprise
         self.pred_err = (((self.prev_pred - x) ** 2) * m).sum(axis=1) / np.maximum(m.sum(axis=1), 1.0)
         reward = self.drives.rewards(dt, ev=ev, body=self.body, ph=self.ph, alive=alive, sleepy=sleepy,
                                      pred_err=self.pred_err, close=close, pairs=pairs,

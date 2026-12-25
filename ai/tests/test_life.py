@@ -337,3 +337,58 @@ def test_possessed_agent_sleeps_and_wakes_when_moved(pop):
     walk[action_index("move")] = 1.0
     _possess(pop, walk, 1)
     assert not pop.drives.asleep[0]
+
+
+def test_focus_borrows_dots_from_the_wide_view():
+    """The stand-in world's lidar: a tight focus on a berry puts many dots
+    on it, while the rest keep covering the whole view."""
+    from aiworld.interface import DOTS, DOTS_SLICE, GAZE_SLICE
+    from aiworld.stubworld import BERRY_RGB
+    pop = Population(seed=0, capacity=4)
+    pop.seed(1, 1)
+    w = BerryField(pop, n_berries=1)
+    n = int(np.flatnonzero(pop.alive)[0])
+    w.pos[n], w.heading[n], w.berries[0] = (10, 10), 0.0, (14, 11)
+
+    def berry_dots():
+        x = w.sense()[0].values[n]
+        d = x[DOTS_SLICE].reshape(DOTS, 4)
+        assert d.min() >= 0 and d.max() <= 1
+        return int(np.all(np.isclose(d[:, 1:], BERRY_RGB), axis=1).sum()), x[GAZE_SLICE]
+
+    wide, _ = berry_dots()
+    w.aim[n] = (np.arctan2(1, 4), -np.arctan2(1.42, np.hypot(4, 1)))
+    w.borrowed[n], w.focus_size[n] = 1.0, 0.0
+    tight, gaze = berry_dots()
+    assert tight > 0.1 * DOTS > 5 * wide
+    assert gaze[2] == 1.0 and gaze[3] == 0.0 and gaze[0] > 0 > gaze[1]
+    lent = w.turn_to_go < 0.8
+    assert abs(lent.mean() - 0.8) < 0.01
+    left = w.wide_at[~lent]      # what stays still covers all four corners evenly
+    corners = [((left * s) > 0).all(1).mean() for s in ((1, 1), (1, -1), (-1, 1), (-1, -1))]
+    assert min(corners) > 0.2
+
+
+def test_berries_smell_stronger_from_close():
+    from aiworld.interface import SMELL_SLICE
+    pop = Population(seed=0, capacity=4)
+    pop.seed(1, 1)
+    w = BerryField(pop, n_berries=1)
+    n = int(np.flatnonzero(pop.alive)[0])
+    w.berries[0] = (10, 10)
+    fruit = []
+    for x in (10.5, 13, 20):
+        w.pos[n] = (x, 10)
+        s = w.sense()[0].values[n, SMELL_SLICE]
+        assert 0 <= s.min() and s.max() <= 1
+        fruit.append(s[0])
+    assert fruit[0] > 1.3 * fruit[1] > 1.3 * fruit[2] > 0
+    assert pop.brain.in_mask[n, SMELL_SLICE].all()
+
+
+def test_senses_that_do_not_work_yet_are_ignored():
+    from aiworld.interface import NOT_YET
+    pop = Population(seed=0, capacity=4)
+    pop.seed(2, 1)
+    for part in NOT_YET:
+        assert not pop.brain.in_mask[pop.alive][:, part].any()
