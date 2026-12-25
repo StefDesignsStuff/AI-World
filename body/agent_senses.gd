@@ -30,6 +30,8 @@ static var _tri := {}             ## Mesh -> {"tm": TriangleMesh, "col": PackedC
 var _near_faces := PackedInt32Array()   ## macro faces of ground within sight
 var _near_water_meshes: Array = []
 var _near_props: Array = []   ## [centre, radius, inverse transform, transform, type, tint]
+var place: Place = null       ## where those came from
+var eyes_shut := false        ## asleep: ears, skin and nose go on, the eyes see nothing
 var _near_at := Vector3.INF
 var _near_reach := 0.0
 
@@ -39,11 +41,15 @@ func _init(p_body: AgentBody, p_planet: Planet) -> void:
 	planet = p_planet
 	eyes = LidarEyes.new(self)
 	nose = Smell.new(body, planet)
+	_places.clear()   # maybe a new world
 
 
 ## The whole sensor block for this moment.
 func read(n_rays: int, sight: float, n_dots := 0) -> PackedFloat32Array:
 	eyes.n_slices = mini(n_rays, MAX_RAYS)
+	if eyes_shut:
+		eyes.shut(n_dots)
+		return block()
 	eyes.look(n_dots, sight)
 	if not LidarEyes.works():
 		eyes.slices = _slow_slices(n_rays, sight)
@@ -357,33 +363,73 @@ func _triangles(mesh: Mesh) -> Dictionary:
 
 # ---------------------------------------------------------------- plants and rocks
 
-## Collects the plants and ground close enough to matter. Redone after walking a few metres.
+## What stands still around one patch of land (PATCH wide): ground, water, plants and rocks.
+## Finding it is slow, so everyone who looks from the same patch shares it for a while.
+class Place:
+	var at := Vector3.INF
+	var found_at := 0
+	var faces := PackedInt32Array()
+	var water: Array = []
+	var props: Array = []      ## [centre, radius, inverse transform, transform, type, tint]
+	# The same as LidarCore wants it. Filled in by LidarEyes.
+	var still := PackedFloat32Array()
+	var sea_at := PackedInt32Array()
+	var river_at := {}
+	var emptied := -1
+
+
+const PATCH := 4.0
+const KEEP_FRAMES := 1200      ## then look again: the ground or the plants may have been changed
+const MOST_PLACES := 600
+static var _places := {}
+
+
+## The plants and ground close enough to matter for eyes at this point.
 func _find_near_props(at: Vector3, sight: float) -> void:
-	if _near_reach == sight and at.distance_to(_near_at) < 4.0:
-		return
-	_near_at = at
+	var reach := ceilf(sight / 5.0) * 5.0      # eyes that are almost equally good can share
+	var c := (at / PATCH).floor()
+	var key := Vector4i(int(c.x), int(c.y), int(c.z), int(reach))
+	var now := Engine.get_physics_frames()
+	place = _places.get(key)
+	if place == null or now - place.found_at > KEEP_FRAMES:
+		if _places.size() >= MOST_PLACES:
+			for k in _places.keys():
+				if now - (_places[k] as Place).found_at > KEEP_FRAMES:
+					_places.erase(k)
+			if _places.size() >= MOST_PLACES:
+				_places.clear()
+		place = _find_place((c + Vector3.ONE * 0.5) * PATCH, reach)
+		place.found_at = now
+		_places[key] = place
+	_near_at = place.at
 	_near_reach = sight
-	_near_props.clear()
-	_near_faces = PackedInt32Array()
-	_near_water_meshes.clear()
+	_near_faces = place.faces
+	_near_water_meshes = place.water
+	_near_props = place.props
+
+
+func _find_place(at: Vector3, sight: float) -> Place:
+	var out := Place.new()
+	out.at = at
 	if planet.terrain:
 		for fd in planet.terrain._faces_near(at, sight + 9.0):
-			_near_faces.append(fd[0])
+			out.faces.append(fd[0])
 		var box := AABB(at, Vector3.ZERO).grow(sight + 9.0)
 		for mesh: Mesh in planet.terrain.water_meshes():
 			if mesh.get_aabb().intersects(box):
-				_near_water_meshes.append(mesh)
+				out.water.append(mesh)
 		# Rivers away from the camera have no fine tile: build their water here.
-		for fi in _near_faces:
+		for fi in out.faces:
 			if planet.is_river_face(fi) and not planet.terrain._level.has(fi):
 				var rm: Mesh = planet.terrain.sense_river(fi)
 				if rm != null:
-					_near_water_meshes.append(rm)
+					out.water.append(rm)
 	for e in planet.props_near(at, sight + 20.0):
 		var mesh: Mesh = planet._meshes[e.type]
 		var xf: Transform3D = e.xf
 		var r: float = _triangles(mesh)["r"] * xf.basis.get_scale().x
-		_near_props.append([xf * (_triangles(mesh)["mid"] as Vector3), r, xf.affine_inverse(), xf, e.type, e.tint])
+		out.props.append([xf * (_triangles(mesh)["mid"] as Vector3), r, xf.affine_inverse(), xf, e.type, e.tint])
+	return out
 
 
 func _cast_props(from: Vector3, dir: Vector3, sight: float, among: Array) -> Dictionary:

@@ -67,6 +67,7 @@ func _run() -> void:
 				quit()
 				return
 			link.act(msg["actions"])
+			senses.eyes_shut = msg.get("asleep", false)
 			for f in int(TICK * Engine.physics_ticks_per_second):
 				link.drive(1.0 / Engine.physics_ticks_per_second, TICK)
 				await physics_frame

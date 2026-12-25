@@ -303,6 +303,42 @@ func _smell(main: Node3D, b: AgentBody, pl: Planet, senses: AgentSenses) -> void
 		check(here[0] > 0.2, "berries on a bush can be smelled next to it (%.2f)" % here[0])
 		break
 
+	# The nose in native/ does the same sums as the readable one, with wind and without.
+	var worst := 0.0
+	var strongest := 0.0
+	for wind in [0.0, 1.5, 6.0]:
+		Climate.wind_provider = func(_p: Vector3) -> Vector3: return side * wind
+		for away in [0.1, 2.0, 15.0, 44.0]:
+			var p: Vector3 = b.mouth_position() + side * away
+			var fast := nose.sniff(p)
+			var slow := nose.slow_sniff(p)
+			for i in fast.size():
+				worst = maxf(worst, absf(fast[i] - slow[i]))
+				strongest = maxf(strongest, slow[i])
+	check(LidarEyes.can_smell() and worst < 0.002 and strongest > 0.2, "the fast nose smells the same as the readable one (at most %.4f apart)" % worst)
+	Climate.wind_provider = func(_p: Vector3) -> Vector3: return Vector3.ZERO
+
+	# Asleep: the eyes see nothing, the rest goes on.
+	b.pain["torso"] = 0.6
+	var open_eyes := senses.read(24, 15.0, 1000)
+	senses.eyes_shut = true
+	var shut_eyes := senses.read(24, 15.0, 1000)
+	senses.eyes_shut = false
+	var eyes_len := AgentSenses.MAX_RAYS * AgentSenses.RAY_DIM + 1000 * LidarEyes.DOT_DIM
+	var seen := 0
+	for i in range(0, eyes_len, 1):
+		var one := (i % AgentSenses.RAY_DIM == 1) if i < AgentSenses.MAX_RAYS * AgentSenses.RAY_DIM else ((i - AgentSenses.MAX_RAYS * AgentSenses.RAY_DIM) % LidarEyes.DOT_DIM == 0)
+		seen += int(shut_eyes[i] != (1.0 if one else 0.0))
+	check(seen == 0 and shut_eyes.size() == open_eyes.size() and shut_eyes.slice(eyes_len) == open_eyes.slice(eyes_len),
+			"with the eyes shut nothing is seen, but pain, touch and smell still come through")
+	b.pain["torso"] = 0.0
+
+	# Two that stand together share what stands around them.
+	var neighbour := AgentSenses.new(b, pl)
+	senses.eyes.gather(1000, 15.0)
+	neighbour.eyes.gather(1000, 14.0)
+	check(is_same(senses.place, neighbour.place), "agents on the same patch of land look it up only once")
+
 	# Fresh water against the sea: same nose, different scents.
 	var found := {}
 	for k in 4000:
