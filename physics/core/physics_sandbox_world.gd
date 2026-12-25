@@ -40,7 +40,7 @@ func _physics_process(delta: float) -> void:
 	flex.step(delta, get_world_3d().direct_space_state)
 	_step_bonds(delta)
 	thermal.step(delta)
-	rate.step(delta, flex.last_active, get_tree())
+	rate.step(delta, flex.last_active, get_tree(), flex.last_in_hand)
 
 
 func _step_bonds(delta: float) -> void:

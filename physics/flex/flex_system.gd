@@ -5,6 +5,7 @@ extends RefCounted
 
 var _query: PhysicsShapeQueryParameters3D
 var last_active := 0   ## ropes/plants simulated in the last step (for the benchmark)
+var last_in_hand := 0  ## of those, ropes a hand is holding (tying: step_rate.gd goes to 60)
 
 
 func _init() -> void:
@@ -20,13 +21,43 @@ func step(dt: float, space: PhysicsDirectSpaceState3D) -> void:
 		if is_instance_valid(fb) and fb.is_inside_tree() and not fb.dormant and not fb.is_queued_for_deletion():
 			awake_list.append(fb)
 	last_active = 0
+	last_in_hand = 0
 	if awake_list.is_empty():
 		return
-	var substeps: int = int(SandboxPhysics.t("flex", "substeps", 2))
+	# Substeps are counted per 1/60 s, so a rope moves the same at any world
+	# step rate (physics/core/step_rate.gd keeps the world at 30 most of the time).
+	var base_sub: int = maxi(1, int(SandboxPhysics.t("flex", "substeps", 2)))
+	var per_60 := maxi(1, roundi(dt * 60.0))
+	var substeps: int = base_sub * per_60
 	var iterations: int = int(SandboxPhysics.t("flex", "iterations", 8))
 	var self_coll: bool = SandboxPhysics.t("flex", "self_collision", true)
 	_query.collision_mask = int(SandboxPhysics.t("world", "static_collision_mask", 1))
 	var h := dt / substeps
+	var body_h := dt / float(base_sub)
+
+	# Resting ropes first: one that lies still, with no moving pin and nothing
+	# moving near it, is skipped before any lists are built (hundreds of resting
+	# vines on trees cost ~3 ms a step just looking up their grid cells).
+	var movers: Array = []
+	for o in SandboxPhysics.objects:
+		if is_instance_valid(o) and not o.dormant and not o.sleeping and not o.is_queued_for_deletion() \
+				and o.linear_velocity.length_squared() > 0.0025:
+			movers.append(o)
+	var waking: Array = []
+	for fb in awake_list:
+		if fb.resting and not fb.has_moving_pins():
+			var near := false
+			if not movers.is_empty():
+				var fbox: AABB = fb.aabb()
+				for o in movers:
+					if fbox.grow(o.max_dimension() * 0.87 + 0.05 + o.linear_velocity.length() * dt).has_point(o.global_position):
+						near = true
+						break
+			if not near:
+				continue
+		waking.append(fb)
+	if waking.is_empty():
+		return
 
 	# Broadphase: grid of awake objects, then each rope asks its cells.
 	var cell := 2.0
@@ -40,7 +71,7 @@ func step(dt: float, space: PhysicsDirectSpaceState3D) -> void:
 		grid[c].append(o)
 	var candidates := {}
 	var active: Array = []
-	for fb in awake_list:
+	for fb in waking:
 		var box: AABB = fb.aabb().grow(0.6)
 		var list: Array = []
 		var c0 := Vector3i(floori(box.position.x / cell), floori(box.position.y / cell), floori(box.position.z / cell))
@@ -70,6 +101,9 @@ func step(dt: float, space: PhysicsDirectSpaceState3D) -> void:
 		fb._aabb_frame = -1
 		active.append(fb)
 	last_active = active.size()
+	for fb in active:
+		if fb.held_by_hand():
+			last_in_hand += 1
 	if active.is_empty():
 		return
 	# Only ropes that touch each other (or wrap onto themselves) need rope-rope contacts.
@@ -82,7 +116,8 @@ func step(dt: float, space: PhysicsDirectSpaceState3D) -> void:
 	for s in substeps:
 		var last_sub := s == substeps - 1
 		for fb in active:
-			fb.begin_substep(h)
+			fb.body_h = body_h
+			fb.begin_substep(h, float(s + 1) / substeps)
 		for it in iterations:
 			var last := it == iterations - 1
 			for fb in active:
@@ -91,7 +126,9 @@ func step(dt: float, space: PhysicsDirectSpaceState3D) -> void:
 				fb.collide_segments(candidates[fb])
 			if not flex_contact.is_empty() and (it == iterations / 2 or last):
 				_solve_flex_contacts(flex_contact)
-		if last_sub:
+		# Ground check once per 1/60 s, as at 60 steps a second (only once per
+		# world step let the rope sink through the ground between checks).
+		if last_sub or (s + 1) % base_sub == 0:
 			for fb in active:
 				fb.collide_static(space, _query, h)
 

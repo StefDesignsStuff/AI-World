@@ -3,27 +3,34 @@ extends RefCounted
 ## Physics steps per second that follow what is going on (Stef, 25 Dec: "30 is the
 ## middle ground, more when something needs it, less when nothing does").
 ##
-## The engine steps the whole world at one rate, so the rate is picked each step
-## from what the loose things are doing:
+## The engine steps the whole world at one rate (Jolt can't step one body or
+## one area faster), so the world stays at 30 and only rare, short events lift
+## it. Things that need more all the time do it inside our own code instead:
+## ropes and vines take substeps per 1/60 s (flex_system.gd), and hand grips
+## work in seconds, not steps (hand.gd).
 ##   fast   (90): something flies faster than fast_speed (a hard throw), so it
 ##               can't skip through a thin stick between two steps
-##   high   (60): a rope or plant is moving, a hand holds something that touches
-##               something (rubbing for fire, tying, knapping), or something is
-##               falling, landing or rolling (stacks settle and don't sink in)
-##   normal (30): something is awake but barely moving
+##   high   (60): a hand holds a moving rope (tying: knots by hand were flaky
+##               at 30), a hand presses a held thing onto something (rubbing for fire:
+##               at 30 the stick pivots on its tip instead of sliding), something
+##               just fell onto another loose thing and is settling (settle_s
+##               after it last moved faster than land_speed; at 30 it sinks 2-4
+##               cm in), or a dropped boulder falls
+##   normal (30): anything else awake, or an agent walking
 ##   low    (20): everything near the agents is asleep
 ## A higher rate is kept for hold_s after the last need, so it doesn't flicker.
-##   (also high: something awake lying on another loose thing, still settling)
 ## Numbers in physics_tuning.json "step_rate". Off: the project setting (60) stays.
 
 var current := 0          ## the rate in use now (0 = not set yet)
 var reason := ""          ## why (for the debug overlay and tests)
 var _hold := {}           ## rate -> seconds left at least at that rate
 var _base_ticks := 0
+var _clock := 0.0         ## game seconds
+var _moved_at := {}       ## object id -> _clock when it last moved
 var _need := ""           ## what last asked for more than the low rate
 
 
-func step(delta: float, flex_active: int, tree: SceneTree = null) -> void:
+func step(delta: float, flex_active: int, tree: SceneTree = null, flex_in_hand := 0) -> void:
 	if _base_ticks == 0:
 		_base_ticks = Engine.physics_ticks_per_second
 	if SandboxPhysics.fixed_step_rate > 0:
@@ -38,16 +45,25 @@ func step(delta: float, flex_active: int, tree: SceneTree = null) -> void:
 	var high := int(cfg.get("high", 60))
 	var fast := int(cfg.get("fast", 90))
 	var fast_speed: float = cfg.get("fast_speed", 10.0)
-	var moving_speed: float = cfg.get("moving_speed", 0.3)
+	var moving_speed: float = cfg.get("moving_speed", 0.1)
+	var land_speed: float = cfg.get("land_speed", 0.5)
 	var hold_s: float = cfg.get("hold_s", 1.0)
+	var settle_s: float = cfg.get("settle_s", 2.0)
+	_clock += delta
+	if _moved_at.size() > 4096:
+		_moved_at.clear()
 
 	var want := low
 	var why := "all asleep"
-	if flex_active > 0:
+	if flex_in_hand > 0:
 		want = high
+		why = "hand tying or pulling a rope"
+	elif flex_active > 0:
+		want = normal
 		why = "rope or plant moving"
 	var fast2 := fast_speed * fast_speed
-	var mov2 := moving_speed * moving_speed
+	var land2 := land_speed * land_speed
+	var frame := Engine.get_physics_frames()
 	for o in SandboxPhysics.objects:
 		if not is_instance_valid(o) or o.freeze or o.dormant or o.sleeping:
 			continue
@@ -56,17 +72,14 @@ func step(delta: float, flex_active: int, tree: SceneTree = null) -> void:
 			want = fast
 			why = "%s flying fast" % o.mat.name
 			break
+		if v2 > land2:
+			_moved_at[o.get_instance_id()] = _clock
 		if want >= high:
 			continue
-		if v2 > mov2 or o.angular_velocity.length_squared() > 4.0 * mov2 / maxf(o.max_dimension() * o.max_dimension(), 1e-4):
+		if o.hands_holding > 0 and frame - o.pressed_frame <= 2 and not o.touching.is_empty():
 			want = high
-			why = "%s moving" % o.mat.name
-		elif o.hands_holding > 0 and not o.touching.is_empty():
-			want = high
-			why = "hand working %s" % o.mat.name
-		elif _on_awake_thing(o):
-			# Awake on another loose thing (a stick settling on a log): at 30
-			# it rocks there instead of settling.
+			why = "hand rubbing %s" % o.mat.name
+		elif _clock - float(_moved_at.get(o.get_instance_id(), -99.0)) < settle_s and _on_awake_thing(o):
 			want = high
 			why = "%s settling on something" % o.mat.name
 		elif want < normal:
@@ -78,7 +91,7 @@ func step(delta: float, flex_active: int, tree: SceneTree = null) -> void:
 	# A walking agent gets at least the normal rate, so a body never walks at 20.
 	if want < normal and tree != null:
 		for a in tree.get_nodes_in_group(SandboxPhysics.FOCUS_GROUP):
-			if a is CharacterBody3D and a.velocity.length_squared() > mov2:
+			if a is CharacterBody3D and a.velocity.length_squared() > moving_speed * moving_speed:
 				want = normal
 				why = "%s walking" % a.name
 				break
@@ -90,7 +103,7 @@ func step(delta: float, flex_active: int, tree: SceneTree = null) -> void:
 					want = fast
 					why = "%s flying fast" % b.name
 					break
-				if v2b > mov2:
+				if v2b > land2:
 					want = high
 					why = "%s moving" % b.name
 	# Keep a higher rate for a while after it was last needed.

@@ -49,6 +49,7 @@ var _v_idx := 0
 var _pair_hist: Dictionary = {}          ## other id -> [f0, f1, f2] pressing force (N), last 3 steps
 var touching: Dictionary = {}            ## instance_id -> Node currently in contact
 var last_max_impulse: float = 0.0
+var pressed_frame := -100   ## last physics frame a hand pressed this held thing on something
 var prev_velocity := Vector3.ZERO        ## velocity at the previous physics step
 var _older_velocity := Vector3.ZERO
 var _vel_frame := -1

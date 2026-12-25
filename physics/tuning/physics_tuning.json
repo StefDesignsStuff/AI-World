@@ -293,7 +293,7 @@
     }
   },
   "step_rate": {
-    "_comment": "Physics steps per second follow what is going on (the engine steps the whole world at one rate). low: everything near agents asleep. normal: something awake but barely moving. high: a rope or plant moving, a hand working something that touches something (rubbing, tying, knapping), or something falling, landing or rolling faster than moving_speed (m/s). fast: something flying faster than fast_speed (m/s). A higher rate is kept for hold_s after it was last needed. enabled false = the project setting (60) all the time.",
+    "_comment": "Physics steps per second (the engine steps the whole world at one rate; ropes take their own substeps per 1/60 s). low: everything near agents asleep. normal: the usual rate, anything awake or an agent walking faster than moving_speed (m/s). high: a hand holding a moving rope (tying), a hand pressing a held thing on something (rubbing fire), something settling on another loose thing for settle_s after it last moved faster than land_speed (m/s), or a dropped boulder falling. fast: something flying faster than fast_speed (m/s). A higher rate is kept for hold_s after it was last needed. enabled false = the project setting (60) all the time.",
     "enabled": true,
     "low": 20,
     "normal": 30,
@@ -301,6 +301,8 @@
     "fast": 90,
     "fast_speed": 10.0,
     "moving_speed": 0.1,
-    "hold_s": 1.0
+    "land_speed": 1.0,
+    "hold_s": 1.0,
+    "settle_s": 1.0
   }
 }
