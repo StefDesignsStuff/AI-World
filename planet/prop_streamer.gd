@@ -25,8 +25,9 @@ var _budget_ms := 4
 var _cache := {}          # macro face -> [types: PackedByteArray, data: PackedFloat32Array]
 var _placed := {}         # macro face -> [its _cache entry, tree scale, what props_near tells about each prop]
 var _far_cache := {}      # macro face -> same, the thinned far trees
-var _tiles := {}          # tile -> [state (1 far, 2 near), nodes: Array]
+var _tiles := {}          # tile -> [state (1 far, 2 near), nodes: Array, season look]
 var _want := {}           # tile -> wanted state
+var _look := {}           # tile -> season look its plants should have now
 var _col_faces := {}      # macro face -> true while its props are solid
 var _col_tiles := {}      # tile -> StaticBody3D
 var _timer := 0.0
@@ -81,6 +82,10 @@ func update_now(force := false) -> void:
 					var st := 2 if fd[1] < near_m else 1
 					want[t] = maxi(want.get(t, 0), st)
 			_want = want
+	# Season looks (a new season swaps the plant models of the tiles it reaches).
+	_look.clear()
+	for t in _want:
+		_look[t] = _tile_look(t)
 	update_collision()
 	# drop tiles nobody wants any more
 	for t in _tiles.keys():
@@ -158,7 +163,7 @@ func _work(budget_ms: int) -> void:
 			var st: int = _want[t]
 			if st != pass_state:
 				continue
-			if _tiles.has(t) and _tiles[t][0] == st:
+			if _tiles.has(t) and _tiles[t][0] == st and _tiles[t][2] == _look.get(t, "summer"):
 				continue
 			_build_tile(t, st)
 	_count()
@@ -207,6 +212,11 @@ func refresh_faces(faces: PackedInt32Array) -> void:
 			_build_col_tile(t)
 
 
+func _tile_look(t: int) -> String:
+	var fi := t << TILE_SHIFT
+	return planet.plant_look(planet._vpos(planet._faces[fi * 3]))
+
+
 func _free_tile(t: int) -> void:
 	if _tiles.has(t):
 		for n in _tiles[t][1]:
@@ -220,6 +230,7 @@ func _build_tile(t: int, st: int) -> void:
 	var tree_scale := Tuning.num("props", "tree_scale", 1.0)
 	var by_mesh := {}    # mesh name -> Array of [Transform3D, Color]
 	var f0 := t << TILE_SHIFT
+	var look: String = _look[t] if _look.has(t) else _tile_look(t)
 	for fi in range(f0, f0 + (1 << TILE_SHIFT)):
 		var fp: Array = face_props(fi) if st == 2 else _face_far(fi)
 		var types: PackedByteArray = fp[0]
@@ -227,7 +238,13 @@ func _build_tile(t: int, st: int) -> void:
 		for k in types.size():
 			var ti := int(types[k])
 			var pname: String = Planet.PROP_TYPES[ti]
-			var has_far: bool = planet._meshes.has(pname + "_far")
+			var sp := planet.prop_species(fi, k, ti)
+			if sp != "":
+				var key := planet.plant_mesh_key(sp, look, false)
+				if key != "":
+					pname = key
+					planet.plant_mesh_key(sp, look, true)   # (loads the far model, if there is one)
+			var has_far: bool = planet._meshes.get(pname + "_far") != null
 			if st == 1 and not has_far:
 				continue
 			var xf := planet._face_prop_xf(fi, data, k, ti, tree_scale)
@@ -240,7 +257,7 @@ func _build_tile(t: int, st: int) -> void:
 				by_mesh[mesh_name].append(e)
 	var nodes := []
 	if by_mesh.is_empty():
-		_tiles[t] = [st, nodes]
+		_tiles[t] = [st, nodes, look]
 		return
 	var centre := Vector3.ZERO
 	var cnt := 0
@@ -274,7 +291,7 @@ func _build_tile(t: int, st: int) -> void:
 		elif m.ends_with("_far"):
 			mmi.visibility_range_begin = detail_m
 			mmi.visibility_range_begin_margin = 20.0
-		elif planet._meshes.has(m + "_far"):
+		elif planet._meshes.get(m + "_far") != null:
 			mmi.visibility_range_end = detail_m
 			mmi.visibility_range_end_margin = 20.0
 		else:
@@ -282,7 +299,7 @@ func _build_tile(t: int, st: int) -> void:
 			mmi.visibility_range_end_margin = 20.0
 		add_child(mmi)
 		nodes.append(mmi)
-	_tiles[t] = [st, nodes]
+	_tiles[t] = [st, nodes, look]
 
 
 func _build_col_tile(t: int) -> void:
@@ -313,7 +330,7 @@ func _build_col_tile(t: int) -> void:
 			var xf := planet._face_prop_xf(fi, data, k, ti, tree_scale)
 			if centre == Vector3.INF:
 				centre = xf.origin
-			var shp := planet._prop_shape(ti, xf)
+			var shp := planet._prop_shape(ti, xf, planet.prop_species(fi, k, ti))
 			if shp.is_empty():
 				continue
 			var so := body.create_shape_owner(body)
@@ -330,7 +347,8 @@ func _build_col_tile(t: int) -> void:
 	_col_tiles[t] = body
 
 
-## Props standing within r of pos: [{"type", "xf", "index", "tint"}] (index = face * 4096 + k).
+## Props standing within r of pos: [{"type", "xf", "index", "tint", "species", "mesh"}]
+## (index = face * 4096 + k; species = the Blender plant or ""; mesh = its model today).
 ## The answers are shared between everyone who asks: don't change what is in them (the eyes
 ## keep their own notes about a prop in it, "for_eyes").
 func props_near(pos: Vector3, r: float, types: Array = []) -> Array:
@@ -352,7 +370,8 @@ func props_near(pos: Vector3, r: float, types: Array = []) -> Array:
 ## out where a hundred trees stand takes a while and many agents ask about the same ones.
 func _placed_props(fi: int, tree_scale: float) -> Dictionary:
 	var fp := face_props(fi)
-	if _placed.has(fi) and is_same(_placed[fi][0], fp) and _placed[fi][1] == tree_scale:
+	var look := planet.plant_look(planet._vpos(planet._faces[fi * 3]))
+	if _placed.has(fi) and is_same(_placed[fi][0], fp) and _placed[fi][1] == tree_scale and _placed[fi][3] == look:
 		return _placed[fi][2]
 	if _placed.size() >= MOST_PLACED:
 		_placed.clear()
@@ -362,9 +381,16 @@ func _placed_props(fi: int, tree_scale: float) -> Dictionary:
 	for k in tp.size():
 		var pname: String = Planet.PROP_TYPES[tp[k]]
 		var xf := planet._face_prop_xf(fi, data, k, int(tp[k]), tree_scale)
+		var sp := planet.prop_species(fi, k, int(tp[k]))
+		var mesh: Mesh = planet._meshes[pname]
+		if sp != "":
+			var key := planet.plant_mesh_key(sp, look, false)
+			if key != "":
+				mesh = planet._meshes[key]
 		if not by_type.has(pname):
 			by_type[pname] = []
 		by_type[pname].append([xf.origin, {"type": pname, "xf": xf, "index": fi * 4096 + k,
-				"tint": Color(data[k * 8 + 5], data[k * 8 + 6], data[k * 8 + 7])}])
-	_placed[fi] = [fp, tree_scale, by_type]
+				"tint": Color(data[k * 8 + 5], data[k * 8 + 6], data[k * 8 + 7]),
+				"species": sp, "mesh": mesh}])
+	_placed[fi] = [fp, tree_scale, by_type, look]
 	return by_type

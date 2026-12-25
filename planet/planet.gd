@@ -107,6 +107,19 @@ var _riv_water := 1.875                   # water depth over the bed on a river'
 ## Order matters: saved worlds store the index. Trees first (index <= 2), new types at the end.
 const PROP_TYPES := ["tree", "pine", "jungle", "bush", "rock", "cactus", "fungus", "coral", "kelp",
 		"emergent", "fern", "log", "spruce", "birch", "moss", "obsidian"]
+## Which Blender plants (models/plants, PlantModels) stand in for a prop type,
+## with how common each is. Types not listed keep their built-in model.
+const SPECIES := {
+	"tree": [["oak", 3], ["maple", 3], ["poplar", 2], ["ancient", 1], ["blossom", 1], ["willow", 1], ["crooked", 1]],
+	"pine": [["pine", 4], ["fir", 3], ["larch", 2], ["young_pine", 2], ["stone_pine", 1]],
+	"spruce": [["spruce", 1]],
+	"birch": [["birch", 1]],
+	"jungle": [["umbrella", 3], ["cluster", 3], ["palm", 2], ["banana", 2], ["coconut_palm", 1], ["fat_palm", 1], ["mangrove", 1]],
+	"emergent": [["giant", 1]],
+	"fern": [["fern", 1]],
+	"bush": [["berry_bush", 1]],   # (its leaf clumps sit under the berry spots, see BerryBushes)
+}
+const RIVER_ONLY := ["mangrove"]   # stilt roots: only on river banks
 const PLANTS := [0, 1, 2, 3, 5, 6, 8, 9, 10, 12, 13, 14]   # get the dark Hestia tint + per-island colours
 var _prop_type := PackedByteArray()
 var _prop_face := PackedInt32Array()
@@ -124,7 +137,8 @@ var terrain: TerrainLOD      # the ground, built in pieces near the camera
 var props: PropStreamer      # trees and rocks, grown near the camera and agents
 var _prop_edits := {}        # macro face -> {"removed": PackedInt32Array, "add_t", "add_d"}
 var _meshes := {}
-var _collider_info := {}     # prop type -> {"kind": "cyl"/"box", ...} measured from its mesh
+var _collider_info := {}     # prop type (or plant name) -> {"kind": "cyl"/"box", ...} measured from its mesh
+var _use_plants := -1        # Blender plants on (1) / off (0); -1 = not read yet
 var _collider_shapes := {}   # "type:scale" -> Shape3D (shared between props)
 var _water_material: ShaderMaterial
 var _tide_reach := PackedByteArray()  # 1 = dry face that high tide can flood
@@ -215,6 +229,7 @@ func _build_visuals() -> void:
 	for c in get_children():
 		c.queue_free()
 	_meshes = PlanetProps.build_all(seed_used)
+	_use_plants = -1
 	_collider_info.clear()
 	_collider_shapes.clear()
 	_setup_fine()
@@ -1949,13 +1964,13 @@ func _face_prop_xf(fi: int, data: PackedFloat32Array, k: int, ti: int, tree_scal
 
 ## Collision shape for a prop: [Shape3D, Transform3D in planet space] or [].
 ## Trunks and cacti are cylinders, rocks and logs boxes, bushes and ferns none.
-func _prop_shape(ti: int, xf: Transform3D) -> Array:
-	var info := _collider_for(ti)
+func _prop_shape(ti: int, xf: Transform3D, species := "") -> Array:
+	var info := _collider_for(ti, species)
 	if info.is_empty():
 		return []
 	var b := xf.basis.orthonormalized()
 	var q := snappedf(xf.basis.get_scale().x, 0.05)
-	var key := "%d:%.2f" % [ti, q]
+	var key := "%d:%s:%.2f" % [ti, species, q]
 	var shape: Shape3D = _collider_shapes.get(key)
 	var centre: Vector3
 	if info["kind"] == "cyl":
@@ -1975,12 +1990,13 @@ func _prop_shape(ti: int, xf: Transform3D) -> Array:
 	return [shape, Transform3D(b, centre)]
 
 
-func _collider_for(t: int) -> Dictionary:
-	if _collider_info.has(t):
-		return _collider_info[t]
+func _collider_for(t: int, species := "") -> Dictionary:
+	var ckey: Variant = species if species != "" else t
+	if _collider_info.has(ckey):
+		return _collider_info[ckey]
 	var pname: String = PROP_TYPES[t]
 	var info := {}
-	var mesh: Mesh = _meshes.get(pname)
+	var mesh: Mesh = _meshes.get(pname) if species == "" else PlantModels.mesh(species, "summer")
 	if mesh and not ["bush", "coral", "kelp", "fern", "moss"].has(pname):
 		var verts := PackedVector3Array()
 		for si in mesh.get_surface_count():
@@ -1995,8 +2011,89 @@ func _collider_for(t: int) -> Dictionary:
 				if v.y < 1.0:
 					r = maxf(r, Vector2(v.x, v.z).length())
 			info = {"kind": "cyl", "r": clampf(r, 0.06, 0.6), "h": clampf(aabb.end.y, 1.0, 4.0)}
-	_collider_info[t] = info
+	_collider_info[ckey] = info
 	return info
+
+
+# ------------------------------------------------------------- Blender plants
+
+func _plants_on() -> bool:
+	if _use_plants < 0:
+		_use_plants = 1 if Tuning.integer("props", "blender_plants", 1) == 1 and not PlantModels.info().is_empty() else 0
+	return _use_plants == 1
+
+
+## The Blender plant standing for prop k of face fi (type ti), or "" for the
+## built-in model. The same every time: picked from a hash, and plants of one
+## kind grow in groves (neighbouring faces share a favourite).
+func prop_species(fi: int, k: int, ti: int) -> String:
+	if not _plants_on():
+		return ""
+	var list: Array = SPECIES.get(PROP_TYPES[ti], [])
+	if list.is_empty():
+		return ""
+	if list.size() == 1:
+		return list[0][0]
+	var h := hash(fi * 4096 + k + seed_used * 7)
+	var river := is_river_face(fi)
+	var grove := hash((fi >> 6) * 31 + ti + seed_used)
+	var pick := grove if (h & 1023) < 560 else (h >> 10)   # 55% of a grove is its favourite
+	var total := 0
+	for e in list:
+		if river or not RIVER_ONLY.has(e[0]):
+			total += int(e[1])
+	var r := posmod(pick, total)
+	for e in list:
+		if not river and RIVER_ONLY.has(e[0]):
+			continue
+		r -= int(e[1])
+		if r < 0:
+			return e[0]
+	return list[0][0]
+
+
+## Season look of the plants at a direction: spring / summer / autumn / winter /
+## snow. North and south have opposite seasons; near the equator it is always
+## summer; winter in cold places (poles, mountains) is snowy.
+func plant_look(dir: Vector3) -> String:
+	var sky: SkySystem = Climate._sky
+	if not is_instance_valid(sky) or Tuning.integer("props", "plant_seasons", 1) != 1:
+		return "summer"
+	var up := dir.normalized()
+	var lat := asin(clampf(up.y, -1.0, 1.0)) / (PI * 0.5)
+	if absf(lat) < Tuning.num("props", "seasonless_latitude", 0.15):
+		return "summer"
+	var i := int(fposmod(sky.time_days / sky.year_days, 1.0) * 4.0) % 4
+	if lat < 0.0:
+		i = (i + 2) % 4
+	var look: String = SkySystem.SEASONS[i]
+	if look == "winter":
+		var h := maxf(0.0, dir.length() - radius) if dir.length() > radius * 0.5 else 0.0
+		# (colder going up: about 20 C colder at the snow line)
+		if Climate._sea_level_mean(up) - 20.0 * h / maxf(_snow_line, 1.0) < Tuning.num("props", "snow_below_c", 4.0):
+			look = "snow"
+	return look
+
+
+## Name in _meshes of a plant's model in a look (loaded the first time), or "" if
+## there is none (bushes have no far model).
+func plant_mesh_key(species: String, look: String, far: bool) -> String:
+	var key := "plant:%s:%s%s" % [species, look, "_far" if far else ""]
+	if _meshes.has(key):
+		return key if _meshes[key] != null else ""
+	var m := PlantModels.mesh(species, look, far)
+	_meshes[key] = m
+	return key if m != null else ""
+
+
+## The near model of a prop as props_near describes it, in today's look.
+func prop_mesh(e: Dictionary) -> Mesh:
+	var sp: String = e.get("species", "")
+	if sp != "":
+		var key := plant_mesh_key(sp, plant_look((e.xf as Transform3D).origin), false)
+		if key != "":
+			return _meshes[key]
+	return _meshes[e.type]
 
 
 func _measure_shares() -> void:
