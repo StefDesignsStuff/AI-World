@@ -7,7 +7,7 @@ stands in for the world so everything can be tested.
 ```
 pip install numpy pytest
 cd ai
-python -m pytest            # 49 tests, ~12 s
+python -m pytest            # 52 tests, ~12 s
 python scripts/berry_demo.py --ticks 6000   # blank brains in the stub world
 ```
 
@@ -33,6 +33,7 @@ python scripts/berry_demo.py --ticks 6000   # blank brains in the stub world
 * **Kids get genetic wiring, never learned weights.** `Genome.birth_wiring()` is what a newborn's brain starts as; lifetime learning only touches `BrainBatch.params`, which is never read when making a child. Test: `test_babies_inherit_birth_wiring_not_learning`.
 * **Starter instincts** (`species.starter_instincts`): hungry -> grab + put in mouth, thirsty -> drink, pain -> back off, see kin -> turn toward them, tired -> lie down, baby -> cling. They live in the inherited reflex wiring `R`, which evolution can tune or lose but learning never edits.
 * **Curiosity fades with predictability**: pays for learning progress of the agent's own world-prediction (plus a small, capped surprise), so pure noise and already-known stuff stop paying.
+* **Better or worse than usual**: lessons use reward minus the agent's own usual level (`UsualReward` in `replay.py`, speed `usual_reward_rate`). Without it, agents with a mostly nice life could not learn to use their memory at all.
 * **Sleep is chosen**: the `sleep` action lies down; you only fall asleep if sleepy (pressure + darkness, gene-shifted body clock). Wakes on its own inside a gene-set 100 sim-minute window, or from pain/a startle. While asleep the brain replays stored windows (importance-clipped) and tidies/repairs its wiring.
 * **Possession**: `tick(..., forced_actions={slot: actions})`. The agent records those actions as its own choice and learns from them. It still gets tired: it falls asleep when it lies down tired, and wakes when you move it. Moves the brain would almost never pick itself teach at a limited speed, so long possessions do not wreck it.
 * **Anti reward hacking**: rest fades if you just lie there, social reward is capped, empathy only reacts to real suffering, boredom grows if nothing new happens, mating has a cool-down (the very first demo run found the "mate forever" loop, now patched).
