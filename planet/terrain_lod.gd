@@ -326,6 +326,14 @@ func _build_root(r: int) -> void:
 		var c := planet._vpos(ic)
 		var col := planet._face_color(fi, a, b, c, snow_h)
 		Planet._put_tri(verts, norms, cols, o, a, b, c, col)
+		# Colours blend smoothly between biomes across the coarse triangles,
+		# the same way the fine ground does, so far land isn't a patchwork.
+		var up := (a + b + c).normalized()
+		var steep := 1.0 - absf((b - a).cross(c - a).normalized().dot(up))
+		for q in 3:
+			var vp := verts[o + q]
+			var w := Vector3(1, 0, 0) if vp == a else (Vector3(0, 1, 0) if vp == b else Vector3(0, 0, 1))
+			cols[o + q] = _corner_color(fi, w, vp, steep, snow_h)
 		o += 3
 		if any_ref:
 			var ids := [ia, ib, ic]
@@ -343,6 +351,15 @@ func _build_root(r: int) -> void:
 	mi.material_override = material
 	add_child(mi)
 	_roots[r] = mi
+
+
+func _corner_color(fi: int, w: Vector3, p: Vector3, steep: float, snow_h: float) -> Color:
+	var col := planet.fine_color(fi, w)
+	if p.length() - Planet.radius > snow_h and planet.fine_rock(fi, w) > 0.45:
+		col = Planet.SNOW_COLOR
+	col = col.darkened(clampf(steep * 0.7, 0.0, 0.4))
+	col.a = 1.0
+	return col
 
 
 ## A strip hanging down from edge p-q, facing away from `inside`.

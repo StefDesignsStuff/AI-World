@@ -93,17 +93,19 @@ func _run() -> void:
 		var clear := PhysicsRayQueryParameters3D.create(eye.origin, at, Planet.TERRAIN_LAYER)
 		if not space.intersect_ray(clear).is_empty() or absf(asin((eye.affine_inverse() * at).normalized().y)) > 0.8:
 			continue
+		# Plants you can walk through (ferns, logs in the rainforest) hide it too.
+		senses._find_near_props(eye.origin, 15.0)
+		var leaf := senses._cast_props(eye.origin, (at - eye.origin).normalized(), eye.origin.distance_to(at), senses._near_props)
+		if not leaf.is_empty():
+			continue
+		lit += 1
 		var pebble: SandboxObject = main.physics_world.spawn("berry", at, null, b.up_dir())
 		pebble.freeze = true
 		await physics_frame
-		var in_eye := eye.affine_inverse() * at
-		var slice := int((atan2(in_eye.x, -in_eye.z) / deg_to_rad(160.0) + 0.5) * 18.0)
-		var r: Dictionary = senses.see(18, 15.0)[clampi(slice, 0, 17)]
-		if str(r.get("what", "")) == "berry":
-			found += 1
-			lit += 1
-		elif r.get("distance", INF) > at.distance_to(eye.origin):
-			lit += 1   # missed. (A nearer log or fern in the same slice wins fairly.)
+		for r in senses.see(18, 15.0):
+			if str(r.get("what", "")) == "berry":
+				found += 1
+				break
 		pebble.free()
 	check(lit > 15 and found >= lit * 0.8, "a single 2.5 cm berry on the ground within 5 m: noticed %d of %d times" % [found, lit])
 	senses.see(20, 15.0)

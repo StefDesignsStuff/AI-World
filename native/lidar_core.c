@@ -436,7 +436,7 @@ static void glance(const float *eye, const float *how, const float *inst, int n_
 	float sight = how[1], fov = how[2], tall = how[3];
 	V3 from = {eye[9], eye[10], eye[11]};
 	Scene s = collect(eye, sight, inst, n_inst, lines, n_lines);
-	float standout[SLICES];   // how near the thing that stands out is, per slice
+	float nearest[SLICES], leaf[SLICES];   // per slice: the nearest loose thing, the nearest plant
 	memset(out, 0, sizeof(float) * SLICES * SLICE_LEN);
 	for (int i = 0; i < SLICES; i++)
 		out[i * SLICE_LEN + 1] = 1.0f;
@@ -465,7 +465,8 @@ static void glance(const float *eye, const float *how, const float *inst, int n_
 			if (p)
 				put(o, plant = t, sight, col, p->look[4], 0.0f, high);
 		}
-		standout[i] = plant;
+		nearest[i] = 1e30f;
+		leaf[i] = plant;
 	}
 	// Loose things, berries, ropes and bodies: whatever has its middle (or nearest bit) in
 	// a slice, so small things can't slip through between the rays.
@@ -493,12 +494,18 @@ static void glance(const float *eye, const float *how, const float *inst, int n_
 		if (fabsf(side) >= fov * 0.5f || fabsf(high) > tall)
 			continue;
 		int i = (int)((side + fov * 0.5f) / fov * n);
-		if (i < 0 || i >= n || dist >= standout[i])
+		if (i < 0 || i >= n || dist >= nearest[i])
 			continue;
 		float t = hi2(dist - 0.12f, 0.0f), col[3];
-		if (shoot(&s, from, mul(at, 1.0f / dist), 1 << GROUND | 1 << PLANT, 0, &t, col))
+		V3 to = mul(at, 1.0f / dist);
+		if (shoot(&s, from, to, 1 << GROUND | 1 << PLANT, 0, &t, col))
 			continue;   // hidden
-		standout[i] = dist;
+		// A plant is nearer somewhere in this slice: the thing still shows if nothing at all
+		// grows right in the line to it.
+		t = hi2(dist - 0.05f, 0.0f);
+		if (dist >= leaf[i] && shoot(&s, from, to, 1 << PLANT | 1 << BUSH, 0, &t, col))
+			continue;
+		nearest[i] = dist;
 		put(out + i * SLICE_LEN, dist, sight, q->look, q->mesh ? q->look[4] : q->look[3], q->mesh ? 0.0f : q->look[4], high / tall);
 	}
 	drop(&s);
