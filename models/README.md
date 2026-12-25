@@ -44,3 +44,23 @@ Leaves made of single flat planes: in the material, leave *Backface Culling* unt
 
 `.blend` files also work directly if Godot knows where Blender is
 (Editor → Editor Settings → FileSystem → Import → Blender path), but `.glb` is simpler.
+
+## The big plant set: `plants/`
+
+23 trees (leafy, pine, jungle) and 8 bushes, each in spring, summer, autumn, winter and snow.
+Leafy trees and the larch lose their leaves in winter; it never snows on the jungle ones.
+Scripts in `tools/blender/` make them, so you change a tree by changing a few numbers:
+
+```
+pip install bpy pillow
+python tools/blender/build_plants.py            # everything
+python tools/blender/build_plants.py oak palm   # only these
+python tools/blender/build_plants.py --sheet=sheet.jpg --blend=plants.blend   # pictures + one Blender file
+```
+
+- `tools/blender/plant_species.py`: the shape and the season colours of every plant.
+- `tools/blender/plant_kit.py`: the building blocks (branch, leaf clump, pine tier, palm leaf).
+- Triangle limits: tree 400, bush 100, far version 30. The build fails above them.
+- In the game: `PlantModels.mesh("oak", "autumn")`, or `PlantModels.mesh("oak", "autumn", true)` for the far one.
+- `plants/plants.json` lists the type, height and triangles of every plant.
+- These `.glb` files get overwritten by the script. To model one by hand, use another name.
