@@ -80,7 +80,10 @@ func setup(material_name: String, kind: Shape, obj_size: Vector3) -> void:
 	pm.bounce = 0.05 if mat.hardness > 3.0 else 0.0
 	physics_material_override = pm
 	contact_monitor = true
-	max_contacts_reported = 6
+	# A flat board on the bumpy triangle ground touches it at many points;
+	# with 6 slots those used them all up, so the board never felt a stick
+	# rubbing on it (no heat on its side: fire failed at some spots).
+	max_contacts_reported = 16 if shape_kind == Shape.BOX else 6
 	# Jolt only sweeps when something moves more than a part of its size in one
 	# step, so this costs nothing for things lying still. Without it a stone
 	# thrown hard went through tree trunks and the ground.
