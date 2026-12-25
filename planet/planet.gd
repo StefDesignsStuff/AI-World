@@ -19,27 +19,27 @@ const BIOME_HEAT := [-1, -1, 2, 1, 1, 3, 4, 0, 3, 4, 2, 1, 2]
 const STEP_DOWN := [0, 1, 2, 3, 4, 2, 5, 7, 2, 5, 10, 11, 3]
 
 const GROUND_COLORS := [
-	Color(0.70, 0.66, 0.48),  # ocean floor
-	Color(0.58, 0.62, 0.46),  # lake floor
-	Color(0.40, 0.64, 0.28),  # temperate forest
-	Color(0.36, 0.48, 0.30),  # cold forest (taiga: moss + needles)
-	Color(0.66, 0.63, 0.61),  # rock
-	Color(0.54, 0.72, 0.30),  # coast grass
-	Color(0.95, 0.83, 0.55),  # desert
-	Color(0.58, 0.66, 0.40),  # tundra (Iceland-style moss grassland)
-	Color(0.32, 0.62, 0.24),  # rainforest (lush and bright, like Hestia in the video)
-	Color(0.68, 0.68, 0.40),  # cactus forest (dry scrub)
-	Color(0.60, 0.46, 0.60),  # fungi plateau (mossy purple)
-	Color(0.58, 0.72, 0.34),  # alpine meadow
-	Color(0.32, 0.29, 0.29),  # volcano (basalt + ash)
+	Color(0.62, 0.59, 0.44),  # ocean floor
+	Color(0.52, 0.56, 0.42),  # lake floor
+	Color(0.24, 0.54, 0.26),  # temperate forest
+	Color(0.28, 0.40, 0.26),  # cold forest (taiga: moss + needles)
+	Color(0.58, 0.56, 0.56),  # rock
+	Color(0.40, 0.62, 0.26),  # coast grass
+	Color(0.90, 0.68, 0.40),  # desert
+	Color(0.48, 0.56, 0.33),  # tundra (Iceland-style moss grassland)
+	Color(0.14, 0.46, 0.22),  # rainforest (deep rich emerald)
+	Color(0.62, 0.54, 0.30),  # cactus forest (dry orange scrub)
+	Color(0.40, 0.26, 0.64),  # fungi plateau (rich purple, never mountain grey)
+	Color(0.46, 0.62, 0.30),  # alpine meadow
+	Color(0.30, 0.20, 0.18),  # volcano (basalt + red ash)
 ]
 ## Rich volcanic soil around the volcano: ground darkens towards this.
-const RICH_SOIL := Color(0.28, 0.36, 0.15)
-const SNOW_COLOR := Color(0.95, 0.97, 1.00)
-const SAND_COLOR := Color(0.95, 0.88, 0.64)
-const OCEAN_COLOR := Color(0.05, 0.40, 0.70, 0.93)     # deep sea (red < 0.13 = salty, see water.gdshader)
-const SHALLOW_COLOR := Color(0.12, 0.66, 0.76, 0.9)    # shallow sea: Hestia's bright turquoise
-const FRESH_COLOR := Color(0.28, 0.70, 0.78, 0.9)
+const RICH_SOIL := Color(0.22, 0.28, 0.12)
+const SNOW_COLOR := Color(0.94, 0.96, 1.00)
+const SAND_COLOR := Color(0.90, 0.84, 0.60)
+const OCEAN_COLOR := Color(0.04, 0.30, 0.56, 0.93)     # deep sea (red < 0.13 = salty, see water.gdshader)
+const SHALLOW_COLOR := Color(0.06, 0.52, 0.56, 0.9)    # shallow sea: deep teal to emerald
+const FRESH_COLOR := Color(0.22, 0.60, 0.66, 0.9)
 
 ## Physics layer bit of the ground. Loose objects (boulders...) use layer 2.
 const TERRAIN_LAYER := 1
@@ -98,6 +98,7 @@ var _vriv := PackedByteArray()            # 1 = a river runs through this vertex
 var _vcarve := PackedFloat32Array()       # how deep the river bed was cut at this vertex (m)
 var _riv_w := 6.0                         # half width of a river channel (m)
 var _riv_bank := 5.0                      # width of its banks (m)
+var _glow_material: ShaderMaterial
 const SHEET_DIP := 0.6                  # far flood sheets wait this far under the ground
 var _vnorm := PackedVector3Array()      # smooth ground normal per vertex (far ground)
 var _riv_water := 1.875                   # water depth over the bed on a river's centre line (m)
@@ -231,9 +232,33 @@ func _build_visuals() -> void:
 	props.name = "Props"
 	props.setup(self)
 	add_child(props)
+	_add_glow()
 	_measure_shares()
 	progress_text = ""
 	building = false
+
+
+## Soft blue glow around the planet, seen from space.
+func _add_glow() -> void:
+	if not Tuning.num("look", "space_glow", 1):
+		return
+	var sm := SphereMesh.new()
+	var r := radius * Tuning.num("look", "space_glow_size", 1.04)
+	sm.radius = r
+	sm.height = r * 2.0
+	sm.radial_segments = 96
+	sm.rings = 48
+	_glow_material = ShaderMaterial.new()
+	_glow_material.shader = load("res://planet/glow.gdshader")
+	_glow_material.set_shader_parameter("planet_radius", radius)
+	_glow_material.set_shader_parameter("shell_radius", r)
+	_glow_material.set_shader_parameter("strength", Tuning.num("look", "space_glow_strength", 0.7))
+	var mi := MeshInstance3D.new()
+	mi.name = "Glow"
+	mi.mesh = sm
+	mi.material_override = _glow_material
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(mi)
 
 
 ## Called inside long loops. Every ~40 ms it lets one frame draw, so the game
@@ -1575,6 +1600,9 @@ func _sea_color(depth: float) -> Color:
 func set_tide(tides: Array[Vector4]) -> void:
 	if _water_material:
 		_water_material.set_shader_parameter("tide", tides)
+	if _glow_material and not tides.is_empty():
+		var st := tides[tides.size() - 1]   # the last one is the star
+		_glow_material.set_shader_parameter("star_dir", Vector3(st.x, st.y, st.z))
 
 
 ## Finds the beaches: dry faces low enough for the highest tide AND connected to
@@ -1732,7 +1760,7 @@ func _scatter_on_face(fi: int, rng: RandomNumberGenerator, mult: float, trees_on
 	var area_m2 := cross.length() * 0.5
 	var flatness := absf(cross.normalized().dot(((pa + pb + pc) / 3.0).normalized()))
 	var boreal_temp := Tuning.num("climate", "pine_forest_below_temperature", 0.3)
-	var dark := Tuning.num("props", "foliage_darkness", 1.0)
+	var dark := Tuning.num("props", "foliage_darkness", 0.9)
 	var isl := _island_look(fi)
 	for rule in rules[b]:
 		if rule[2] and flatness < 0.8:
@@ -1793,8 +1821,8 @@ func _scatter_on_face(fi: int, rng: RandomNumberGenerator, mult: float, trees_on
 
 const CORAL_COLORS := [Color(0.95, 0.45, 0.55), Color(1.0, 0.62, 0.30), Color(0.70, 0.45, 0.85),
 		Color(0.95, 0.85, 0.40), Color(0.40, 0.80, 0.75)]
-const FUNGUS_COLORS := [Color(0.85, 0.45, 0.30), Color(0.55, 0.40, 0.75), Color(0.35, 0.70, 0.65),
-		Color(0.90, 0.75, 0.45)]
+const FUNGUS_COLORS := [Color(0.66, 0.34, 0.90), Color(0.80, 0.40, 0.82), Color(0.50, 0.30, 0.86),
+		Color(0.92, 0.42, 0.38)]   # purples, and now and then an orange-red one
 
 
 ## Every island gets its own look (Hestia: each island its own strange trees):
