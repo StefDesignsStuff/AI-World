@@ -46,7 +46,7 @@ def test_interoception_is_filled_by_the_core(pop):
     pop.body.stomach[0] = 0.1
     pop.tick(blank(pop), WorldEvents(), time_of_day=3600.0)
     x = pop.window.X[pop.window.k - 1]
-    assert x[0, intero_index("hunger")] == pytest.approx(0.9, abs=0.01)
+    assert x[0, pop.nerve.index(intero_index("hunger"))] == pytest.approx(0.9, abs=0.01)
 
 
 def test_bigger_brain_costs_more_food(pop):
@@ -383,7 +383,7 @@ def test_berries_smell_stronger_from_close():
         assert 0 <= s.min() and s.max() <= 1
         fruit.append(s[0])
     assert fruit[0] > 1.3 * fruit[1] > 1.3 * fruit[2] > 0
-    assert pop.brain.in_mask[n, SMELL_SLICE].all()
+    assert pop.brain.in_mask[n, pop.nerve.part(SMELL_SLICE)].all()
 
 
 def test_senses_that_do_not_work_yet_are_ignored():
@@ -391,4 +391,32 @@ def test_senses_that_do_not_work_yet_are_ignored():
     pop = Population(seed=0, capacity=4)
     pop.seed(2, 1)
     for part in NOT_YET:
-        assert not pop.brain.in_mask[pop.alive][:, part].any()
+        assert not pop.brain.in_mask[pop.alive][:, pop.nerve.part(part)].any()
+
+
+def test_life_speed_shortens_lives_but_not_days():
+    pops = []
+    for speed in (1.0, 10.0):
+        p = Population(T.override(time={"life_speed": speed}), seed=3, capacity=8)
+        p.seed(2)
+        p.conceive(0, 1)
+        p.body.age[0] = 0.0
+        p.body.lactating[1] = 1e6
+        pops.append(p)
+    for _ in range(100):
+        for p in pops:
+            p.tick(blank(p), WorldEvents())
+    slow, fast = pops
+    assert fast.body.age[0] == pytest.approx(10 * slow.body.age[0])
+    grown = lambda p: p.preg_left[0] - T.time.pregnancy_days * p.sec_per_day
+    assert grown(fast) == pytest.approx(10 * grown(slow))
+    assert 1e6 - fast.body.lactating[1] == pytest.approx(10 * (1e6 - slow.body.lactating[1]))
+    assert fast.sim_time == slow.sim_time and fast.sec_per_day == slow.sec_per_day
+    assert fast.body.stomach[1] == pytest.approx(slow.body.stomach[1], abs=0.01)
+
+
+def test_days_are_as_long_as_on_the_planet():
+    from pathlib import Path
+    cfg = (Path(__file__).resolve().parents[2] / "tuning.cfg").read_text()
+    planet = next(float(x.split("=")[1]) for x in cfg.splitlines() if x.startswith("day_hours="))
+    assert T.time.day_hours == planet

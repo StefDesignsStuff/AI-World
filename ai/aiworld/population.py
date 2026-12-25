@@ -13,8 +13,9 @@ from . import tuning as tuning_mod
 from .body import Bodies
 from .brain import BrainBatch
 from .drives import COLLAPSE, Drives
+from .eyenerve import from_tuning as eye_nerve
 from .genome import SEX_X, SEX_Y, Genome, GenomeSpec, fertility_between, genetic_distance
-from .interface import (ACTION_DIM, MAX_RAYS, SENSOR_DIM, ActionFrame, input_mask, surprise_weight,
+from .interface import (ACTION_DIM, MAX_RAYS, ActionFrame, input_mask,
                         SensorFrame, WorldEvents, action_index)
 from .replay import ReplayBuffer, UsualReward, Window
 from .species import SEED_SPECIES, starter_instincts
@@ -29,10 +30,11 @@ class Population:
         self.rng = np.random.default_rng(seed)
         b = self.t.brain
         self.capacity = cap = capacity or self.t.population.capacity
-        self.D, self.A = SENSOR_DIM, ACTION_DIM
+        self.nerve = eye_nerve(self.t)
+        self.D, self.A = self.nerve.dim, ACTION_DIM     # what the brain sees: the senses after the eye nerve
         self.brain = BrainBatch(cap, self.D, b.max_hidden, b.max_memory, self.A,
                                 min_log_std=b.min_log_std, max_log_std=b.max_log_std)
-        self.brain.surprise[:] = surprise_weight()
+        self.brain.surprise[:] = self.nerve.surprise_weight()
         self.spec = GenomeSpec.from_tuning(self.t, self.brain.layout)
         self.ph = Phenotypes(cap, self.spec, self.t)
         self.body = Bodies(cap, self.t)
@@ -82,7 +84,7 @@ class Population:
         ph = self.ph
         lr = self.t.brain.base_lr * float(ph.learning_speed[slot])
         self.brain.set_agent(slot, genome.birth_wiring(), hidden=int(ph.hidden_units[slot]),
-                             memory=int(ph.memory_units[slot]), input_mask=input_mask(int(ph.rays[slot])), lr=lr)
+                             memory=int(ph.memory_units[slot]), input_mask=self.nerve.around(input_mask(int(ph.rays[slot])), 1.0), lr=lr)
         self.body.born(slot, ph, adult=adult, rng=self.rng)
         self.drives.born(slot, ph.look[slot])
         self.replay.clear(slot)
@@ -107,7 +109,7 @@ class Population:
                                base_wiring=self.species_base[s])
             # instincts depend on how many rays this body has
             rays = self._rays_for(g)
-            g.wiring[:, a:b_] = starter_instincts(rays).ravel()[None, :]
+            g.wiring[:, a:b_] = self.nerve.around(starter_instincts(rays), 0.0).ravel()[None, :]
             slot = self.free_slot()
             self._place(slot, g, species=s, adult=True)
             self._log("founder", slot)
@@ -189,6 +191,7 @@ class Population:
         holding = np.zeros(self.capacity, np.float32) if ev.holding is None else np.asarray(ev.holding, np.float32)
         baby_cling = babies * (~mother_near)
         self.drives.fill_intero(x, self.body, self.ph, light, sleepy, holding, self.pregnant, baby_cling)
+        x = self.nerve.squeeze(x, self.alive)       # from here on: what the brain sees
         m = self.brain.in_mask * self.brain.surprise
         self.pred_err = (((self.prev_pred - x) ** 2) * m).sum(axis=1) / np.maximum(m.sum(axis=1), 1.0)
         reward = self.drives.rewards(dt, ev=ev, body=self.body, ph=self.ph, alive=alive, sleepy=sleepy,
@@ -326,7 +329,7 @@ class Population:
 
     def _pregnancies(self, dt):
         for mum in np.flatnonzero(self.pregnant & self.alive):
-            self.preg_left[mum] -= dt
+            self.preg_left[mum] -= dt * self.t.time.life_speed
             if self.preg_left[mum] > 0:
                 continue
             child, dad_id, gen = self.preg_child[mum]

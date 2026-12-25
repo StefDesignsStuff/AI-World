@@ -29,11 +29,12 @@ class Bodies:
         self.temp = np.full(n, 37.0, np.float32)
         self.health = np.ones((n, len(ORGANS)), np.float32)
         self.wear = np.zeros((n, len(ORGANS)), np.float64)   # aging: lowers max health, can't heal
-        self.age = np.zeros(n, np.float64)         # sim seconds
+        self.age = np.zeros(n, np.float64)         # seconds of life: run life_speed times faster than the clock
+        self.life_speed = float(tuning.time.life_speed)
         self.injury = np.zeros(n, np.float32)      # lasting scars, read by looks (symmetry)
         self.pain = np.zeros(n, np.float32)        # felt this tick
         self.milk = np.zeros(n, np.float32)        # mothers after birth
-        self.lactating = np.zeros(n, np.float64)   # sim seconds of milk left
+        self.lactating = np.zeros(n, np.float64)   # seconds of milk left (life seconds, as age)
         self.skills = np.zeros((n, len(SKILLS)), np.float64)  # float64: slow fading needs precision
         self.skill_ceiling = np.ones((n, len(SKILLS)), np.float32)
         self.cause = [""] * n
@@ -147,7 +148,7 @@ class Bodies:
         dmg[:, ORGANS.index("heart")] += (cold + hot) * b.temp_damage_per_sec * dt
         # ---- aging: wear grows with age past the start, strong organs wear slower
         over = np.maximum(0.0, self.age - self.aging_start)
-        wear = self.aging_k * over * dt
+        wear = self.aging_k * over * dt * self.life_speed
         for organ in ORGANS:
             s = ph[ORGAN_TRAIT[organ]] if organ in ORGAN_TRAIT else 1.0
             self.wear[:, ORGANS.index(organ)] += wear / s
@@ -165,12 +166,12 @@ class Bodies:
         self.pain = np.clip(hit * 50.0 * ph.pain_sensitivity, 0.0, 1.0).astype(np.float32)
         self.injury = np.clip(self.injury + 0.2 * np.maximum(0.0, hit - 0.05), 0.0, 1.0)
         # ---- milk
-        self.lactating = np.maximum(0.0, self.lactating - dt)
+        self.lactating = np.maximum(0.0, self.lactating - dt * self.life_speed)
         self.milk = np.where(self.lactating > 0, np.minimum(1.0, self.milk + 1e-4 * dt * (self.fat > 0.1)), 0.0)
         # ---- skills fade slowly when unused
         floor = 0.2 * self.skill_ceiling
         self.skills -= t.skills.decay_per_sec * dt * np.maximum(0.0, self.skills - floor)
-        self.age += dt
+        self.age += dt * self.life_speed
         # ---- death
         vital = [ORGANS.index(o) for o in VITAL]
         dead = alive & ((self.health[:, vital] <= 0.0).any(axis=1)
