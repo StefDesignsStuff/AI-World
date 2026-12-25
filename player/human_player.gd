@@ -323,7 +323,7 @@ func _update_aim() -> void:
 		if fb.center().distance_to(from) > 30.0:
 			continue
 		for k in fb.count():
-			var p: Vector3 = fb.pos[k]
+			var p: Vector3 = fb.world(k)
 			var along := (p - from).dot(aim_dir)
 			if along < 0.0 or along > limit:
 				continue

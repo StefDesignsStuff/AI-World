@@ -56,7 +56,11 @@ func step(dt: float, space: PhysicsDirectSpaceState3D) -> void:
 					for o in grid[k]:
 						if box.grow(o.max_dimension() * 0.6).has_point(o.global_position):
 							list.append(o)
-							if not o.sleeping and o.linear_velocity.length_squared() > 0.0025:
+							# Only something moving that could actually reach the rope
+							# wakes it (a grass bundle rolling half a metre away kept
+							# a 20 ms vine awake).
+							if not o.sleeping and o.linear_velocity.length_squared() > 0.0025 \
+									and fb.aabb().grow(o.max_dimension() * 0.87 + 0.05 + o.linear_velocity.length() * dt).has_point(o.global_position):
 								moving_near = true
 		candidates[fb] = list
 		# Ropes lying still sleep until something moves near them or a hand pulls.
@@ -85,7 +89,7 @@ func step(dt: float, space: PhysicsDirectSpaceState3D) -> void:
 				fb.solve_constraints(h)
 				fb.collide_objects(candidates[fb], h, last and last_sub)
 				fb.collide_segments(candidates[fb])
-			if not flex_contact.is_empty() and (it % 3 == 0 or last):
+			if not flex_contact.is_empty() and (it == iterations / 2 or last):
 				_solve_flex_contacts(flex_contact)
 		if last_sub:
 			for fb in active:
@@ -104,7 +108,7 @@ func _solve_flex_contacts(active: Array) -> void:
 		cell_size = max(cell_size, fb.radius * 2.5)
 	for fb in active:
 		for i in fb.pos.size():
-			var p: Vector3 = fb.pos[i]
+			var p: Vector3 = fb.world(i)
 			var c := Vector3i(floori(p.x / cell_size), floori(p.y / cell_size), floori(p.z / cell_size))
 			if not grid.has(c):
 				grid[c] = []
@@ -135,7 +139,7 @@ func _contact(ea: Array, eb: Array, memory: float) -> void:
 	var j: int = eb[1]
 	if fa == fbb and absi(i - j) <= 2:
 		return
-	var d: Vector3 = fbb.pos[j] - fa.pos[i]
+	var d: Vector3 = (fbb.origin - fa.origin) + (fbb.pos[j] - fa.pos[i])
 	var min_d := fa.radius + fbb.radius
 	var l2 := d.length_squared()
 	if l2 >= min_d * min_d or l2 < 1e-12:

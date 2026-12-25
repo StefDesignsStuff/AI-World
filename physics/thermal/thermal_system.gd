@@ -49,6 +49,7 @@ func step(delta: float) -> void:
 # Heat flowing between hotspots of touching objects (embers lighting tinder).
 func _conduct_contacts(active: Array) -> void:
 	var rate: float = SandboxPhysics.t("heat", "contact_conduction_rate", 0.8)
+	var in_flame: float = SandboxPhysics.t("heat", "in_flame_power", 2000.0)
 	var done := {}
 	for pair in active:
 		var a: SandboxObject = pair[0]
@@ -70,6 +71,13 @@ func _conduct_contacts(active: Array) -> void:
 				a.hotspot_temp -= flow * 0.5
 			if not b.burning:
 				b.hotspot_temp += flow * 0.5
+			# Sitting in the flames heats right through (meat cooks, a pot bakes),
+			# far more than the glow felt from a step away.
+			if b.burning != a.burning:
+				var cold: SandboxObject = b if a.burning else a
+				var hot: SandboxObject = a if a.burning else b
+				var flame := clampf(pow(hot.mass, 1.0 / 3.0), 0.05, 2.0) * hot.mat.flammability
+				cold.temperature += in_flame * flame * dt / cold.heat_capacity()
 
 
 # Flames warm everything nearby (falls off with distance).
@@ -77,6 +85,7 @@ func _radiate_flames(active: Array) -> void:
 	var radius: float = SandboxPhysics.t("heat", "flame_radiation_radius", 1.2)
 	var power: float = SandboxPhysics.t("heat", "flame_radiation_power", 900.0)
 	var surface_frac: float = SandboxPhysics.t("heat", "flame_surface_fraction", 0.1)
+	var in_flame: float = SandboxPhysics.t("heat", "in_flame_power", 2000.0)
 	var cap_h: float = SandboxPhysics.t("heat", "hotspot_heat_capacity", 0.4)
 	var burners: Array = []
 	for pair in active:
@@ -110,6 +119,11 @@ func _radiate_flames(active: Array) -> void:
 							continue
 						var falloff := pow(1.0 - d / reach, 2.0)
 						var energy: float = power * flame_size * falloff * op[1]
+						# Right in the flames (within a hand's breadth of the burning
+						# thing) it heats through, touching or not: a pot nestled
+						# among burning sticks, meat on the embers.
+						if d < b.max_dimension() * 0.5 + o.max_dimension() * 0.5 + 0.05:
+							energy += in_flame * flame_size * op[1] * 0.5
 						o.temperature += energy / o.heat_capacity()
 						# A little goes into the surface so small tinder lights first.
 						o.hotspot_temp += energy * surface_frac / cap_h
@@ -134,7 +148,11 @@ func _tick_object(o: SandboxObject, dt: float) -> void:
 	o.hotspot_temp -= f
 	o.temperature += f * cap_h / o.heat_capacity()
 	o.hotspot_temp += (amb - o.hotspot_temp) * clampf(h_to_air * dt, 0.0, 1.0)
-	o.temperature += (amb - o.temperature) * clampf(b_to_air * dt, 0.0, 1.0)
+	# Heat leaves through the surface: a chunky lump or a pot near a fire keeps
+	# its heat for many minutes, a thin twig cools in seconds.
+	var h_air: float = SandboxPhysics.t("heat", "bulk_to_air_w_per_m2k", 25.0)
+	var rate := minf(b_to_air, h_air * o.surface_area() / o.heat_capacity())
+	o.temperature += (amb - o.temperature) * clampf(rate * dt, 0.0, 1.0)
 
 	# Water: soak up from the world, dry out with heat. Wet things stay near 100 C.
 	var env_wet := SandboxPhysics.wetness_at(pos)
@@ -142,7 +160,7 @@ func _tick_object(o: SandboxObject, dt: float) -> void:
 		o.wetness = min(env_wet, o.wetness + (env_wet - o.wetness) * o.mat.absorbency * dt * 2.0)
 	elif o.wetness > 0.0:
 		var heat_excess: float = max(0.0, o.touch_temperature() - amb) + 5.0
-		o.wetness = max(0.0, o.wetness - dry_rate * heat_excess * dt * (0.5 + o.mat.absorbency))
+		o.wetness = max(0.0, o.wetness - dry_rate * heat_excess * dt * (0.5 + o.mat.absorbency) * o.mat.drying_speed)
 		if o.wetness > 0.05:
 			o.temperature = min(o.temperature, 100.0)
 			o.hotspot_temp = min(o.hotspot_temp, 100.0)
@@ -167,6 +185,10 @@ func _tick_object(o: SandboxObject, dt: float) -> void:
 				return
 	elif o.mat.can_burn() and o.touch_temperature() >= o.mat.ignition_temp and o.wetness <= wet_block:
 		o.ignite()
+
+	# Clay softening, drying and firing; meat cooking and charring.
+	MaterialChanges.tick(o, dt)
+	ClayForm.tick(o, dt)
 
 	if not o.dormant:
 		o.update_visual_state()

@@ -74,14 +74,39 @@ the branch until they come off (shaken, plucked, or the branch breaks), so a tre
 full of them costs nothing. Loose leaves float down (air drag on every object,
 Hestia's air is 1.5x Earth's).
 
+### Clay and cooking
+
+Spawn `"clay"` (a fist of wet clay) and `"meat"`. Nothing is labelled for the
+agents; they only notice what happens:
+
+- **Clay** is soft while wet and dries hard (`clay_wet` <-> `clay`). Press into a
+  wet lump with something narrow (a thumb via `Hand.push`, a stick's end, a
+  pebble) and it dents; keep pressing from one side and it becomes a bowl that
+  opens towards you (a fist of clay = 16 cm bowl, 0.7 l). Broad things (the
+  ground, a board) don't shape it. A bowl in water fills; carry it and it keeps
+  its water; tip it and it spills. An unbaked bowl soaks its water up and slumps
+  back into a lump in about a minute. Put a dry bowl *in* a fire (bulk above
+  400 C) and after a few minutes it is pottery (`clay_fired`) for good. Pottery
+  shatters into sharp shards. API: `ClayForm.pour(bowl, kg)`, `bowl.water_kg`.
+- **Meat** is food with germs. Its own water keeps it at 100 C or less while it
+  cooks; cooked through (`MaterialChanges.cooked(o) == 1`) the germs are gone and
+  it gives 30 % more energy. Leave it on once it has dried out and it chars into
+  `charcoal` (not food; burns hot). Bodies read `o.food_kcal_per_kg()` and
+  `o.food_germs()`; `AgentBody.ate_germs` fires for a sick stomach later.
+- The rules live in each material's `"changes"` entry in the tuning file
+  (`when_wet`, `when_dry`, `bake`, `cook`, `char`, `shape`), so any material can
+  get them.
+
 ## How it works
 
 | Part | File | Idea |
 |---|---|---|
 | Materials | `tuning/physics_tuning.json` | Density, hardness, friction, flexibility, bend limit, tensile strength, toughness, brittleness, flammability, ignition temp, burn temp/rate, specific heat, absorbency, stickiness. Every number lives in this file. |
 | Objects | `objects/sandbox_object.gd` | Rigid pieces. Mass comes from material x size. Contact friction becomes heat; hits damage and split them (brittle stuff gets sharp edges); grinding on harder stuff makes them sharper. |
-| Heat & fire | `thermal/thermal_system.gd` | Each object has a bulk temperature and a small "hotspot" where rubbing happens. Heat moves between touching things and into the air. Past the ignition temperature it burns, uses up mass, and flames heat things nearby. Wet things stay at 100 C until they dry. |
+| Heat & fire | `thermal/thermal_system.gd` | Each object has a bulk temperature and a small "hotspot" where rubbing happens. Heat moves between touching things and out through the surface into the air (chunky things stay hot for minutes). Things sitting in flames heat right through. Past the ignition temperature it burns, uses up mass, and flames heat things nearby. Wet things stay at 100 C until they dry. |
 | Ropes & bendy wood | `flex/flex_body.gd`, `flex/flex_system.gd` | Particle chains (Verlet). Stiffness 0 = vine, high = green sapling. They collide with objects, the ground and each other, pull on what they're tied to, tear when overloaded and snap when the wood's outside stretches past `max_strain`. Rooted plants remember their grown shape (`set_rest_shape`) and spring back to it. Rope ends hanging from a branch don't stretch. |
+| Changing materials | `materials/material_changes.gd` | Heat and water turn one material into another (clay soft/hard/pottery, meat raw/cooked/charcoal). Heat collected above a temperature is a "dose"; enough dose and it changes. |
+| Clay shapes | `objects/clay_form.gd` | Pressing wet clay into a bowl, bowls holding and spilling water, unbaked bowls slumping. |
 | Leaves | `flex/flex_leaves.gd` | Pictures on a branch until shaken off, plucked or broken off; then a real leaf item. |
 | Plants near agents | `plants/plant_spawner.gd` | Puts branches, vines and saplings on the planet's trees near agents only. |
 | Knots | `flex/friction_lock.gd` | When a settled wrap goes around things enough turns, it locks. Hold force follows the capstan rule (more turns and rougher materials = much stronger, capped by rope strength); tucked crossings add more. Hit or pull harder than that and it slips. |

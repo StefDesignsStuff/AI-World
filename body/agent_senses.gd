@@ -198,7 +198,7 @@ func _things_per_slice(eye: Transform3D, sight: float, n: int, fov: float, tall:
 			continue
 		if fb == body.left.held_flex or fb == body.right.held_flex:
 			continue
-		add.call(fb.pos[fb.nearest_particle(eye.origin)], SandboxPhysics.material(fb.mat.name).color,
+		add.call(fb.world(fb.nearest_particle(eye.origin)), SandboxPhysics.material(fb.mat.name).color,
 				size_of(fb.total_length()), 0.0, str(fb.mat.name) + " rope")
 	for a in body.get_tree().get_nodes_in_group("detail_watchers"):
 		if a is AgentBody and a != body:

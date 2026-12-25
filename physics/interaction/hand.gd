@@ -78,7 +78,7 @@ func grab(point: Vector3 = Vector3.INF) -> bool:
 		var i: int = fb.nearest_particle(p)
 		if i < 0:
 			continue
-		var d2: float = fb.pos[i].distance_to(p) - fb.radius
+		var d2: float = fb.world(i).distance_to(p) - fb.radius
 		if d2 < best_d:
 			best_d = d2
 			best = fb
@@ -124,7 +124,7 @@ func grab_flex(fb: FlexBody, index: int) -> bool:
 		return false
 	held_flex = fb
 	held_index = index
-	fb.pin(index, self, fb.pos[index])
+	fb.pin(index, self, fb.world(index))
 	grabbed.emit(self, fb)
 	return true
 
@@ -182,6 +182,10 @@ func push(target: Node3D, at_point: Vector3, direction: Vector3, effort: float =
 	if target is RigidBody3D and not target.freeze:
 		target.apply_force(f, at_point - target.global_position)
 		target.sleeping = false
+		if target is SandboxObject:
+			# A thumb pressing into wet clay dents it.
+			var thumb: float = SandboxPhysics.t("hands", "thumb_width", 0.022)
+			ClayForm.press(target, at_point, direction, f.length(), thumb, get_physics_process_delta_time())
 		return true
 	if target is FlexBody:
 		var i: int = target.nearest_particle(at_point)
