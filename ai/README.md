@@ -7,7 +7,7 @@ stands in for the world so everything can be tested.
 ```
 pip install numpy pytest
 cd ai
-python -m pytest            # 52 tests, ~12 s
+python -m pytest            # 49 tests, ~12 s
 python scripts/berry_demo.py --ticks 6000   # blank brains in the stub world
 ```
 
