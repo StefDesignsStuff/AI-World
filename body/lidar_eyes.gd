@@ -407,9 +407,8 @@ func _collect_moving(s: AgentSenses, from: Vector3, sight: float) -> void:
 			var box: AABB = fb.aabb()
 			if box.get_center().distance_to(from) >= sight + box.size.length() * 0.5:
 				continue
-			var now := [fb.origin, fb.pos]
-			if e[2] == null or e[3] != now:
-				e[3] = now
+			if e[2] == null or e[3] != [fb.origin, fb.pos]:
+				e[3] = [fb.origin, fb.pos.duplicate()]   # a copy: ropes move their points in place
 				e[2] = _line(Transform3D(Basis.IDENTITY, fb.origin) * fb.pos, fb.radius, SandboxPhysics.material(fb.mat.name).color, fb.total_length())
 			_lines.append_array(e[2])
 
