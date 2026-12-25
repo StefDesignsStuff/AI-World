@@ -10,8 +10,9 @@ extends Node
 ##
 ## Part 1, physics: drops more and more boulders at once. They are kept awake
 ##   (no sleeping), so this is the worst case: everything moving at once.
-## Part 2, planet size: builds bigger planets (4x and 16x more triangles) and
-##   measures build time and FPS from orbit and from the ground.
+## Part 2, your planet: FPS from orbit, on open land and in the rainforest, in clear
+##   weather and in a storm. Nothing is rebuilt for this.
+## Part 3 (off): builds other planet sizes ([benchmark] planet_sizes in tuning.cfg).
 
 signal finished(report: String)
 
@@ -59,6 +60,13 @@ func run(main: Node) -> void:
 	var max_steps := Engine.max_physics_steps_per_frame
 	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 	# Avoid the "physics spiral": never run more than 2 physics steps per frame.
+	# Always 60 steps a second, also if the physics is set to pick its own rate,
+	# so today's numbers can be compared with older ones.
+	var step_rate: Dictionary = SandboxPhysics.tuning().get("step_rate", {})
+	var own_rate: bool = step_rate.get("enabled", false)
+	step_rate["enabled"] = false
+	await get_tree().physics_frame
+	await get_tree().physics_frame
 	Engine.max_physics_steps_per_frame = 2
 
 	_add("AI World benchmark  (Godot %s)" % Engine.get_version_info().string)
@@ -72,11 +80,6 @@ func run(main: Node) -> void:
 	_add("  boulders | awake | FPS | physics steps/s | step ms avg | step ms worst")
 
 	var planet: Planet = _main.planet
-	# Keep the current world (including unsaved edits) to put it back afterwards.
-	const BACKUP := "user://benchmark_backup.world"
-	var was_dirty := planet.dirty
-	var was_file := planet.from_file
-	planet.save_world(BACKUP)
 	# The body, its starter items and the bendy plants near it go away, so the
 	# physics rows measure boulders only. A fresh set is made when the planet is
 	# put back.
@@ -118,10 +121,20 @@ func run(main: Node) -> void:
 	_clear_bodies()
 
 	if not _cancel:
+		await _measure_views(planet, spot)
+
+	var sizes: Array = Tuning.get_list("benchmark", "planet_sizes", [])
+	# Keep the current world (including unsaved edits) to put it back afterwards.
+	const BACKUP := "user://benchmark_backup.world"
+	var was_dirty := planet.dirty
+	var was_file := planet.from_file
+	var rebuilt := false
+	if not _cancel and not sizes.is_empty():
+		planet.save_world(BACKUP)
+		rebuilt = true
 		_add("")
-		_add("PLANET SIZE (build time and FPS, orbit view / ground view)")
+		_add("OTHER PLANET SIZES (build time and FPS, orbit view / ground view)")
 		_add("  radius  | km around | triangles | props   | build s | FPS orbit | FPS ground")
-	var sizes: Array = Tuning.get_list("benchmark", "planet_sizes", [[1200, 7], [2400, 8], [4800, 9]])
 	for cfg in sizes:
 		if _cancel:
 			break
@@ -146,13 +159,15 @@ func run(main: Node) -> void:
 	if _cancel:
 		_add("")
 		_add("(cancelled)")
-	# Put the normal planet back.
-	_set_status("putting your planet back")
-	if not await planet.load_world(BACKUP):
-		await planet.generate(planet.seed_used)
-	planet.dirty = was_dirty
-	planet.from_file = was_file
+	if rebuilt:
+		# Put the normal planet back.
+		_set_status("putting your planet back")
+		if not await planet.load_world(BACKUP):
+			await planet.generate(planet.seed_used)
+		planet.dirty = was_dirty
+		planet.from_file = was_file
 	_main._after_planet_built()
+	step_rate["enabled"] = own_rate
 	DisplayServer.window_set_vsync_mode(vsync)
 	Engine.max_physics_steps_per_frame = max_steps
 
@@ -168,6 +183,34 @@ func run(main: Node) -> void:
 	_set_status("")
 	running = false
 	finished.emit(report)
+
+
+## FPS of the planet you play on, with the weather held still for each row.
+func _measure_views(planet: Planet, open_land: Vector3) -> void:
+	_add("")
+	_add("YOUR PLANET (%.0f km around, %d triangles from afar, built in %.1f s)" % [
+			TAU * Planet.radius / 1000.0, planet._faces.size() / 3, planet.generation_ms / 1000.0])
+	_add("  weather | FPS orbit | FPS open land | FPS rainforest")
+	var forest := _find_rainforest(planet)
+	var views := [[Vector3(0.3, 0.5, 0.8), Planet.radius * 2.2, "from orbit"],
+			[open_land, 25.0, "on open land"], [forest, 25.0, "in the rainforest"]]
+	var weather: Weather = _main.weather
+	var was: int = weather._tried
+	for sort: String in ["clear", "storm"]:
+		var row := "  %7s" % sort
+		var gaps := [9, 13, 14]
+		for i in views.size():
+			if _cancel:
+				break
+			weather.try_weather(Weather.TRY.find(sort))
+			_set_status("measuring FPS %s, %s" % [views[i][2], sort])
+			_main.camera.look_at_dir(views[i][0], views[i][1])
+			await _wait(4.0)   # the ground and plants there still have to load
+			var m := await _measure(3.0)
+			row += " | %*d" % [gaps[i], roundi(m.fps)]
+		if not _cancel:
+			_add(row)
+	weather.try_weather(was)
 
 
 ## Adds a result line: on screen and in the Output panel right away.
@@ -290,3 +333,18 @@ func _find_flat_land(planet: Planet) -> Vector3:
 		if h > 2.0 and h < 12.0:
 			return d
 	return Vector3.UP
+
+
+## A direction from the centre that points at the middle of some rainforest.
+func _find_rainforest(planet: Planet) -> Vector3:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 7
+	for i in 5000:
+		var d := Vector3(rng.randf_range(-1, 1), rng.randf_range(-1, 1), rng.randf_range(-1, 1)).normalized()
+		var side := d.cross(Vector3.UP).normalized() * (200.0 / Planet.radius)
+		var all := true
+		for at: Vector3 in [d, d + side, d - side]:
+			all = all and planet._face_biome[planet.macro_face_at(at)] == Planet.Biome.JUNGLE
+		if all:
+			return d
+	return _find_flat_land(planet)
