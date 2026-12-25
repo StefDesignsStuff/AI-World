@@ -351,10 +351,21 @@ func _hold_object(delta: float) -> void:
 	inertia = Basis(inertia.x + Vector3(extra_i, 0, 0), inertia.y + Vector3(0, extra_i, 0), inertia.z + Vector3(0, 0, extra_i))
 	var turn_steps: float = SandboxPhysics.t("hands", "turn_response_steps", 4.0)
 	var dw: Vector3 = err / maxf(turn_steps * delta, 1e-3) - o.angular_velocity
-	var l := inertia * dw
 	var lmax: float = strength * max(o.max_dimension(), 0.1) * 0.5 * delta
+	# Twist about a stick's own long axis is held by the fingers on their own.
+	# Sharing one torque limit with tilting let a fire stick pressed on a board
+	# get spun up by the rub to ~30 turns a second in the hand (it rolled on its
+	# rim instead of sliding, and the fire never lit at some spots).
+	var axis := o.long_axis_global() if o.shape_kind == SandboxObject.Shape.CYLINDER else Vector3.ZERO
+	var dw_twist := axis * dw.dot(axis)
+	var dw_tilt := dw - dw_twist
+	var l := inertia * dw_tilt
 	if l.length() > lmax:
-		dw *= lmax / l.length()
+		dw_tilt *= lmax / l.length()
+	var lt := inertia * dw_twist
+	if lt.length() > lmax:
+		dw_twist *= lmax / lt.length()
+	dw = dw_tilt + dw_twist
 	if bundle.size() == 1:
 		o.apply_torque_impulse(inertia * dw)
 		return

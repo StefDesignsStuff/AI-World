@@ -32,6 +32,39 @@ class Window:
         self.k = 0
 
 
+class UsualReward:
+    """What each agent is used to. Lessons are about better or worse *than usual*.
+
+    Without this, an agent whose life is mostly nice thinks everything it just did was a good
+    idea, and drifts into fixed habits. Easy lessons survive that, but subtle ones (like using
+    its memory) drown. Taking off the usual level doesn't change which behaviour is best.
+    """
+
+    def __init__(self, capacity: int, rate: float):
+        self.rate = rate                              # per learning window; 0 = off
+        self.level = np.zeros(capacity, np.float32)
+        self.seen = np.zeros(capacity, np.int64)
+
+    def born(self, slot: int):
+        self.level[slot] = 0.0
+        self.seen[slot] = 0
+
+    def subtract(self, R: np.ndarray, active: np.ndarray, reset: np.ndarray, agents: np.ndarray):
+        """Update the usual level from one window, then return R [T, N] relative to it."""
+        if self.rate <= 0.0:
+            return R
+        # only awake ticks of the current life: a newborn doesn't inherit the slot's last owner
+        later_reset = np.cumsum(reset[:0:-1], axis=0)[::-1]     # resets after tick t
+        w = active * (later_reset == 0)
+        n = w.sum(axis=0)
+        ok = np.asarray(agents, bool) & (n > 0)
+        self.seen[ok] += 1
+        rate = np.maximum(self.rate, 1.0 / np.maximum(self.seen, 1))    # quick at first
+        mean = (R * w).sum(axis=0) / np.maximum(n, 1.0)
+        self.level[ok] += (rate * (mean - self.level))[ok]
+        return (R - self.level).astype(np.float32)
+
+
 class ReplayBuffer:
     """Per-agent ring of stored windows ("the day"), replayed while asleep."""
 
