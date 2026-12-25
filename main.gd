@@ -290,6 +290,7 @@ func enter_body() -> void:
 ## nobody sees. What the AIs see, smell and bump into doesn't come from these.
 func no_screen() -> void:
 	AgentBody.draw_bodies = false
+	berries.draw = false
 	for n: Node in [detail, player_hud, weather_view, dot_view, player, planet.props]:
 		n.set_process(false)
 	for n: Node in [player, dot_view]:
