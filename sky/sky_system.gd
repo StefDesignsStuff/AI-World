@@ -47,6 +47,11 @@ class Moon:
 # --- shared with physics and water ---
 ## Now: xyz = direction to the body (planet frame), w = its high tide (m).
 static var tides: Array[Vector4] = []
+## Now: direction to the star, and its half width in the sky (radians).
+static var star_now := Vector3.RIGHT
+static var star_half_width := 0.014
+## Now: xyz = where each moon is (planet frame), w = its radius (m). For eclipses.
+static var moon_balls: Array[Vector4] = []
 
 ## Sky clock in planet days since the start.
 var time_days := 0.0
@@ -71,6 +76,7 @@ var _sky_mat: ShaderMaterial
 var _moon_mat: ShaderMaterial
 var _orbits: Node3D
 var _show_orbits := true
+static var _eclipses_on := true
 
 
 func _init() -> void:
@@ -84,6 +90,8 @@ func _init() -> void:
 	time_days = _t("start_day", 0.0)
 	speed = _t("speed", 1.0)
 	_star_size = deg_to_rad(_t("star_size_deg", 1.6)) * 0.5
+	star_half_width = _star_size
+	_eclipses_on = Tuning.integer("sky", "eclipses", 1) == 1
 
 
 func _ready() -> void:
@@ -170,6 +178,40 @@ static func gravity_at(pos: Vector3) -> Vector3:
 	return Planet.gravity_at(pos) + pull_at(pos)
 
 
+# ---------------------------------------------------------------- eclipses
+
+## Share of the star's disc that the moons cover, seen from a position (0..1). The
+## moons are close, so an eclipse is a spot of shadow that crosses only part of the planet.
+static func eclipse_at(pos: Vector3) -> float:
+	if not _eclipses_on:
+		return 0.0
+	var covered := 0.0
+	for m in moon_balls:
+		var to := Vector3(m.x, m.y, m.z) - pos
+		if to.dot(star_now) > 0.0:
+			covered += _overlap(star_half_width, asin(clampf(m.w / to.length(), 0.0, 1.0)), to.angle_to(star_now))
+	return minf(covered, 1.0)
+
+
+## How much of a disc with radius a is behind a disc with radius b, d apart.
+static func _overlap(a: float, b: float, d: float) -> float:
+	if d >= a + b:
+		return 0.0
+	if d <= absf(a - b):
+		return 1.0 if b >= a else b * b / (a * a)
+	var x := acos(clampf((d * d + a * a - b * b) / (2.0 * d * a), -1.0, 1.0))
+	var y := acos(clampf((d * d + b * b - a * a) / (2.0 * d * b), -1.0, 1.0))
+	return (a * a * (x - sin(x) * cos(x)) + b * b * (y - sin(y) * cos(y))) / (PI * a * a)
+
+
+## How deep a moon is in the planet's shadow (0..1): a lunar eclipse.
+func _moon_in_shadow(m: Moon) -> float:
+	if not _eclipses_on or m.pos.dot(star_dir) > 0.0:
+		return 0.0
+	var off := (m.pos - star_dir * m.pos.dot(star_dir)).length()
+	return 1.0 - smoothstep(Planet.radius - m.size, Planet.radius + m.size, off)
+
+
 func _physics_process(_delta: float) -> void:
 	# Loose objects get the planet's pull from its gravity area; add the sky's.
 	for o in SandboxPhysics.objects:
@@ -187,22 +229,35 @@ func _process(delta: float) -> void:
 ## Puts everything where it belongs at time_days.
 func update_sky() -> void:
 	var before := _spin
-	# One extra turn per year, so noon to noon is exactly one day.
-	_spin = TAU * fposmod(time_days * (1.0 + 1.0 / year_days), 1.0)
+	_spin = _spin_at(time_days)
 	spin_step = wrapf(_spin - before, -PI, PI)
 	var to_planet := Basis(Vector3.UP, -_spin) * Basis(Vector3.RIGHT, axis_tilt)
-	var season := TAU * fposmod(time_days / year_days, 1.0)
-	star_dir = to_planet * Vector3(cos(season), 0.0, -sin(season))
+	star_dir = star_dir_at(time_days)
+	star_now = star_dir
+	moon_balls.clear()
 	var h := _tide_heights(moons)
 	tides.clear()
 	for i in moons.size():
 		var m := moons[i]
 		m.pos = to_planet * m.at_time(time_days)
 		var d := m.pos.normalized()
+		moon_balls.append(Vector4(m.pos.x, m.pos.y, m.pos.z, m.size))
 		tides.append(Vector4(d.x, d.y, d.z, h[i] * pow(m.distance / m.pos.length(), 3.0)))
 	tides.append(Vector4(star_dir.x, star_dir.y, star_dir.z, h[2]))
 	if is_inside_tree() and _star:
 		_draw_sky(to_planet)
+
+
+## How far the planet has turned. One extra turn per year, so noon to noon is
+## exactly one day.
+func _spin_at(days: float) -> float:
+	return TAU * fposmod(days * (1.0 + 1.0 / year_days), 1.0)
+
+
+## Direction to the star (planet frame) at any moment.
+func star_dir_at(days: float) -> Vector3:
+	var season := TAU * fposmod(days / year_days, 1.0)
+	return Basis(Vector3.UP, -_spin_at(days)) * Basis(Vector3.RIGHT, axis_tilt) * Vector3(cos(season), 0.0, -sin(season))
 
 
 ## Time of day at a position: 0 = midnight, 0.5 = noon.
@@ -403,6 +458,7 @@ func _draw_sky(to_planet: Basis) -> void:
 		# smaller. Looks identical, and works for any planet size.
 		var d := eye.distance_to(m.pos)
 		var shown := minf(d, far * (0.85 + 0.08 * d / (d + Planet.radius * 20.0)))
+		m.node.set_instance_shader_parameter("in_shadow", _moon_in_shadow(m))
 		m.node.global_transform = Transform3D(b.scaled(Vector3.ONE * (shown / d)), eye + (m.pos - eye) * (shown / d))
 	_orbits.basis = to_planet
 	_orbits.visible = _show_orbits and alt > Planet.radius
@@ -411,21 +467,28 @@ func _draw_sky(to_planet: Basis) -> void:
 	# 400 m, so without this the star would shine straight through the planet.
 	var day := smoothstep(-0.08, 0.1, sun_el)
 	_sun_light.basis = _facing(-star_dir)
-	_sun_light.light_energy = 1.15 * lerpf(1.0, day, air)
+	# Clouds and eclipses dim the light where the camera is, not the view from space.
+	var eclipse := eclipse_at(eye) * air
+	var cloud := Weather.cloud_at(eye) * air
+	_sun_light.light_energy = 1.15 * lerpf(1.0, day, air) * (1.0 - 0.75 * cloud) * (1.0 - 0.985 * eclipse)
 	_sun_light.visible = _sun_light.light_energy > 0.001
 	var bright: Moon = moons[0]
 	var moon_dir := bright.pos.normalized()
 	var full := 0.5 - 0.5 * moon_dir.dot(star_dir)  # 1 = full moon
 	_moon_light.basis = _facing(-moon_dir)
-	_moon_light.light_energy = 0.16 * full * smoothstep(-0.05, 0.15, moon_dir.dot(up)) * air * (1.0 - day)
+	_moon_light.light_energy = 0.16 * full * smoothstep(-0.05, 0.15, moon_dir.dot(up)) * air * (1.0 - day) \
+			* (1.0 - 0.7 * cloud) * (1.0 - 0.95 * _moon_in_shadow(bright))
 	_moon_light.visible = _moon_light.light_energy > 0.001
-	_env.ambient_light_color = Color(0.30, 0.38, 0.62).lerp(Color(0.55, 0.62, 0.75), day * air)
-	_env.ambient_light_energy = lerpf(0.12, lerpf(0.13, 0.4, day), air)
+	var lit := day * (1.0 - 0.85 * eclipse)   # an eclipse is a short dusk
+	_env.ambient_light_color = Color(0.30, 0.38, 0.62).lerp(Color(0.55, 0.62, 0.75), lit * air)
+	_env.ambient_light_energy = lerpf(0.12, lerpf(0.13, 0.4, lit), air) * (1.0 - 0.25 * cloud)
 
 	for mat in [_sky_mat, _moon_mat]:
 		mat.set_shader_parameter("sun_dir", star_dir)
 		mat.set_shader_parameter("up_dir", up)
 		mat.set_shader_parameter("air", air)
+		mat.set_shader_parameter("eclipse", eclipse)
+		mat.set_shader_parameter("overcast", cloud)
 	_sky_mat.set_shader_parameter("to_space", to_planet.inverse())
 	if planet:
 		planet.set_tide(tides)
@@ -441,5 +504,9 @@ func _status(eye: Vector3) -> String:
 	var minutes := int(day_fraction_at(eye) * day_seconds / 60.0)
 	var season: String = SEASONS[int(fposmod(time_days / year_days, 1.0) * 4.0) % 4]
 	var pace := "paused" if speed == 0.0 else "x%d" % int(speed)
+	var dark := eclipse_at(eye) if star_dir.dot(Planet.up_at(eye)) > 0.0 else 0.0
+	var extra := "\nECLIPSE: %d%% of the star is covered" % int(dark * 100.0) if dark > 0.01 else ""
+	if Weather.now and Weather.now.on:
+		extra += "\n" + Weather.now.describe(eye)
 	return "Day %d, %s in the north\nLocal time %d:%02d of %d:00\nTide here %+.2f m\nSky speed %s   ( , slower  . faster  / normal )" % [
-			int(time_days) + 1, season, minutes / 60, minutes % 60, int(day_seconds / 3600.0), tide_at(eye), pace]
+			int(time_days) + 1, season, minutes / 60, minutes % 60, int(day_seconds / 3600.0), tide_at(eye), pace] + extra

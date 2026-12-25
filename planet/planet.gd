@@ -92,6 +92,11 @@ var _material: StandardMaterial3D
 const NO_WATER := -1.0e9
 var _face_wlevel := PackedFloat32Array()  # water surface height (m) or NO_WATER
 var _face_wkind := PackedByteArray()      # 0 none, 1 salty, 2 fresh
+var _face_bank := PackedByteArray()       # river faces: the land biome around them (255 = not a river face)
+var _vriv := PackedByteArray()            # 1 = a river runs through this vertex (its centre line)
+var _vcarve := PackedFloat32Array()       # how deep the river bed was cut at this vertex (m)
+var _riv_w := 6.0                         # half width of a river channel (m)
+var _riv_bank := 5.0                      # width of its banks (m)
 # Props: one entry per object. type index into PROP_TYPES, face, and
 # 8 floats each: u, v, yaw, lean, scale, tint r, g, b.
 ## Order matters: saved worlds store the index. Trees first (index <= 2), new types at the end.
@@ -1183,13 +1188,14 @@ func _build_adjacency() -> void:
 ## river bed drops steeply the flat water steps look like small waterfalls.
 func _carve_rivers(p_seed: int) -> void:
 	var count := Tuning.integer("rivers", "count", 40)
-	var depth := Tuning.num("rivers", "depth_m", 2.5) * _height_k()
+	var depth := Tuning.num("rivers", "depth_m", 2.5)   # real rivers stay a few m deep, whatever the planet size
 	var min_src := Tuning.num("rivers", "source_min_height_m", 18.0) * _height_k()
 	var rng := RandomNumberGenerator.new()
 	rng.seed = p_seed + 7
 	var nv := _verts.size()
 	var is_river := PackedByteArray(); is_river.resize(nv)
 	var wlev := PackedFloat32Array(); wlev.resize(nv)
+	_reset_river_data()
 	# First the great range's rivers: from just below the snowy peaks, down to
 	# the sea. Later ones join earlier ones, so they grow into river systems.
 	var peak_count := Tuning.integer("mountain_continent", "rivers", 16)
@@ -1274,6 +1280,8 @@ func _carve_one_river(src: int, depth: float, is_river: PackedByteArray,
 		var v := path[k]
 		var b := minf(_vert_elev[v] - depth, prev_bed - 0.05)
 		prev_bed = b
+		if _vcarve.size() == _verts.size():
+			_vcarve[v] = maxf(_vcarve[v], _vert_elev[v] - b)
 		_vert_elev[v] = b
 		wlev[v] = b + depth * 0.75
 		is_river[v] = 1
@@ -1316,25 +1324,76 @@ static func _heap_pop(he: PackedFloat32Array, hv: PackedInt32Array) -> int:
 func _apply_river_faces(is_river: PackedByteArray, wlev: PackedFloat32Array) -> void:
 	var nf := _faces.size() / 3
 	var n_river := 0
+	if _face_bank.size() != nf or _vriv.size() != _verts.size():
+		_reset_river_data()
+	for v in is_river.size():
+		if is_river[v] == 1:
+			_vriv[v] = 1
 	for fi in nf:
-		var sum := 0.0
-		var n := 0
+		# The lowest river spot of the face: a flat water plane any higher would
+		# spill over the banks on steep stretches.
+		var lvl := INF
 		for k in 3:
 			var v := _faces[fi * 3 + k]
 			if is_river[v] == 1:
-				sum += wlev[v]
-				n += 1
-		if n == 0:
+				lvl = minf(lvl, wlev[v])
+		if lvl == INF:
 			continue
-		var lvl := maxf(sum / n, 0.0)
+		lvl = maxf(lvl, 0.0)
 		if _face_wlevel[fi] == NO_WATER or _face_wlevel[fi] < lvl:
 			if _face_wlevel[fi] == NO_WATER:
 				n_river += 1
 			_face_wlevel[fi] = lvl
 			_face_wkind[fi] = 2
-			if _face_biome[fi] != Biome.OCEAN:
+			if _face_biome[fi] != Biome.OCEAN and _face_biome[fi] != Biome.FRESH_WATER:
+				_face_bank[fi] = _face_biome[fi]   # the river cuts a channel through this land
 				_face_biome[fi] = Biome.FRESH_WATER
 	river_share += float(n_river) / nf
+
+
+func _reset_river_data() -> void:
+	_face_bank = PackedByteArray(); _face_bank.resize(_faces.size() / 3); _face_bank.fill(255)
+	_vriv = PackedByteArray(); _vriv.resize(_verts.size())
+	_vcarve = PackedFloat32Array(); _vcarve.resize(_verts.size())
+
+
+## A face a river runs through: water only in a narrow channel, land around it.
+func is_river_face(fi: int) -> bool:
+	return fi < _face_bank.size() and _face_bank[fi] != 255 and _face_biome[fi] == Biome.FRESH_WATER
+
+
+## 0 inside a river channel, 1 on dry land beside it (smooth over the banks).
+## x = unit direction of a point in face fi.
+func river_t(fi: int, x: Vector3, bank := -1.0) -> float:
+	return smoothstep(_riv_w, _riv_w + (_riv_bank if bank < 0.0 else bank), river_near(fi, x).x)
+
+
+## Distance (m) from a point of face fi to the nearest river centre line, and the
+## river bed height (m) at that nearest spot.
+func river_near(fi: int, x: Vector3) -> Vector2:
+	var p := x * radius
+	var best := INF
+	var bed := 0.0
+	for k in 3:
+		var v := _faces[fi * 3 + k]
+		if _vriv[v] == 0:
+			continue
+		var a := _verts[v] * radius
+		var dv := p.distance_to(a)
+		if dv < best:
+			best = dv
+			bed = _vert_elev[v]
+		for j in range(_v_face_start[v] * 2, _v_face_start[v + 1] * 2):
+			var nb := _v_adj[j]
+			if _vriv[nb] == 1:
+				var bb := _verts[nb] * radius
+				var ab := bb - a
+				var q := clampf((p - a).dot(ab) / maxf(ab.length_squared(), 0.0001), 0.0, 1.0)
+				var d := p.distance_to(a + ab * q)
+				if d < best:
+					best = d
+					bed = lerpf(_vert_elev[v], _vert_elev[nb], q)
+	return Vector2(best, bed)
 
 
 # ---------------------------------------------------------------- terrain chunks
@@ -1358,6 +1417,8 @@ func _face_color(fi: int, a: Vector3, b: Vector3, c: Vector3, snow_h: float) -> 
 ## Ground colour of a face from its biome, climate and height (no shading).
 func _face_base_color(fi: int) -> Color:
 	var fb := int(_face_biome[fi])
+	if is_river_face(fi):
+		fb = _face_bank[fi]   # land colour; the channel itself is darkened in fine_color
 	var col: Color = GROUND_COLORS[fb]
 	var h := (_vert_elev[_faces[fi * 3]] + _vert_elev[_faces[fi * 3 + 1]] + _vert_elev[_faces[fi * 3 + 2]]) / 3.0
 	if fb == Biome.GRASS and h < 0.8 * _height_k():
@@ -1507,7 +1568,10 @@ func _clear_props_data() -> void:
 ## Adds props to one face following its biome's rules (`mult` scales density).
 func _scatter_on_face(fi: int, rng: RandomNumberGenerator, mult: float, trees_only := false) -> void:
 	var b := int(_face_biome[fi])
-	var under_water := _face_wlevel[fi] != NO_WATER
+	var river := is_river_face(fi)
+	if river:
+		b = _face_bank[fi]   # plants grow on the banks, not in the channel
+	var under_water := _face_wlevel[fi] != NO_WATER and not river
 	if under_water and b != Biome.OCEAN:
 		return
 	var rules := _rules()
@@ -1559,6 +1623,10 @@ func _scatter_on_face(fi: int, rng: RandomNumberGenerator, mult: float, trees_on
 				v = 1.0 - v
 			var sc := rng.randf_range(0.7, 1.3)
 			var col := Color(rng.randf_range(0.85, 1.1), rng.randf_range(0.88, 1.08), rng.randf_range(0.85, 1.05))
+			if river:
+				var x := (pa * (1.0 - u - v) + pb * u + pc * v).normalized()
+				if river_t(fi, x) < 0.95:
+					continue
 			if pname == "kelp":
 				sc = clampf(depth * rng.randf_range(0.55, 0.9) / 4.0, 0.4, 3.0)  # stays under the surface
 			elif pname == "coral":
@@ -1781,6 +1849,7 @@ func save_world(path := WORLD_PATH) -> Error:
 		"gravity": surface_gravity,
 		"elev": _vert_elev, "biome": _face_biome, "temp": _face_temp,
 		"wlevel": _face_wlevel, "wkind": _face_wkind,
+		"bank": _face_bank, "vriv": _vriv, "vcarve": _vcarve,
 		"prop_edits": _prop_edits,
 		"climate_share": climate_share, "river_share": river_share,
 		"desert_centre": _desert_centre, "mount_centre": _mount_centre,
@@ -1822,6 +1891,11 @@ func load_world(path := WORLD_PATH) -> bool:
 	_face_temp = d.temp
 	_face_wlevel = d.wlevel
 	_face_wkind = d.wkind
+	_reset_river_data()
+	if d.has("bank"):
+		_face_bank = d.bank
+		_vriv = d.vriv
+		_vcarve = d.vcarve
 	_clear_props_data()
 	_prop_edits = d.get("prop_edits", {})
 	climate_share = d.get("climate_share", PackedFloat32Array())
@@ -1994,7 +2068,7 @@ func add_river(center: Vector3) -> bool:
 	is_river[best] = 0
 	var wlev := PackedFloat32Array(); wlev.resize(nv)
 	var before := is_river.duplicate()
-	if not _carve_one_river(best, Tuning.num("rivers", "depth_m", 2.5) * _height_k(), is_river, wlev, 2):
+	if not _carve_one_river(best, Tuning.num("rivers", "depth_m", 2.5), is_river, wlev, 2):
 		return false
 	var only_new := PackedByteArray(); only_new.resize(nv)
 	var changed := PackedInt32Array()
@@ -2210,6 +2284,8 @@ func water_at(pos: Vector3, hint := -1) -> Dictionary:
 		return {"depth": -INF, "fresh": false, "face": fi}
 	if level <= 0.0:
 		level = SkySystem.tide_at(pos)
+	else:
+		level += Weather.river_rise_at(pos, level)   # rain
 	return {"depth": radius + level - pos.length(), "fresh": _face_wkind[fi] == 2, "face": fi}
 
 
@@ -2276,6 +2352,11 @@ func _setup_fine() -> void:
 	_dr.fractal_type = FastNoiseLite.FRACTAL_RIDGED
 	_dr.fractal_octaves = 3
 	_phong = Tuning.num("fine", "curve", 0.55)
+	if _vriv.size() != nv:
+		_reset_river_data()
+	_macro_edge = (_verts[_faces[0]] * radius).distance_to(_verts[_faces[1]] * radius)
+	_riv_w = minf(Tuning.num("rivers", "half_width_m", 6.0), _macro_edge * 0.15)
+	_riv_bank = minf(Tuning.num("rivers", "bank_m", 5.0), _macro_edge * 0.15)
 	_snow_line = Tuning.num("terrain", "snow_line_m", 92.0) * _height_k()
 	_macro_edge = (_verts[_faces[0]] * radius).distance_to(_verts[_faces[1]] * radius)
 	# Colour and rockiness of every vertex up front (cheap, one pass over the
@@ -2321,25 +2402,27 @@ func _fine_vertex(v: int) -> void:
 	for j in range(_v_face_start[v], _v_face_start[v + 1]):
 		var f := _v_faces[j]
 		var b := int(_face_biome[f])
-		if _face_wlevel[f] != NO_WATER and _face_wlevel[f] > 0.05:
-			wet = true   # lakes and rivers keep a clean bed and banks
+		if _face_wlevel[f] != NO_WATER and _face_wlevel[f] > 0.05 and not is_river_face(f):
+			wet = true   # lakes keep a clean bed and shore (rivers: see river_t)
 		rough += BIOME_ROUGH[b]
 		if b == Biome.ROCK or b == Biome.VOLCANO:
 			rock += 1.0
 		col += _face_base_color(f)
 		n += 1.0
 	# Slope from the neighbours (least squares on a roughly even ring).
+	# (river beds are left out: the slope is the valley's, the channel is cut later)
 	var g := Vector3.ZERO
 	var m := 0
+	var ev_nat := ev + _vcarve[v] * _vriv[v]
 	for j in range(_v_face_start[v] * 2, _v_face_start[v + 1] * 2, 2):
 		var nb := _v_adj[j]
 		var d := _verts[nb] * radius - xv
-		g += d * ((_vert_elev[nb] - ev) / maxf(d.length_squared(), 0.0001))
+		g += d * ((_vert_elev[nb] + _vcarve[nb] * _vriv[nb] - ev_nat) / maxf(d.length_squared(), 0.0001))
 		m += 1
 	g *= 2.0 / maxf(m, 1)
 	var up := _verts[v]
 	g -= up * g.dot(up)
-	_vgrad[v] = Vector3.ZERO if wet else g
+	_vgrad[v] = Vector3.ZERO if wet or _vriv[v] == 1 else g
 	_vrough[v] = 0.0 if wet else rough / n * Tuning.num("fine", "bump_scale", 1.0)
 	_vrock[v] = rock / n
 	_vcol[v] = col / n
@@ -2365,6 +2448,15 @@ func fine_height(fi: int, w: Vector3, x: Vector3) -> float:
 			+ w.z * (ec + _vgrad[ic].dot(xp - _verts[ic] * radius))
 	var h := lerpf(hl, hp, _phong)
 	var amp := w.x * _vrough[ia] + w.y * _vrough[ib] + w.z * _vrough[ic]
+	if _face_bank[fi] != 255 and is_river_face(fi):
+		# Narrow channel: the banks get back the height the river cut away.
+		var lift := w.x * _vcarve[ia] * _vriv[ia] + w.y * _vcarve[ib] * _vriv[ib] + w.z * _vcarve[ic] * _vriv[ic]
+		# deep cuts get wider banks, so you can always climb out (about 30 degrees)
+		var bank := clampf(lift * 1.7, _riv_bank, _macro_edge * 0.3)
+		var near := river_near(fi, x)
+		var t := smoothstep(_riv_w, _riv_w + bank, near.x)
+		h += t * lift
+		amp = maxf(amp, BIOME_ROUGH[_face_bank[fi]] * Tuning.num("fine", "bump_scale", 1.0)) * t
 	if amp <= 0.0:
 		return h
 	amp *= smoothstep(0.0, 3.0, hl) * 0.85 + 0.15
@@ -2377,7 +2469,11 @@ func fine_height(fi: int, w: Vector3, x: Vector3) -> float:
 
 ## Ground colour inside a macro face (smooth between biomes), before shading.
 func fine_color(fi: int, w: Vector3) -> Color:
-	return _vcol[_faces[fi * 3]] * w.x + _vcol[_faces[fi * 3 + 1]] * w.y + _vcol[_faces[fi * 3 + 2]] * w.z
+	var col := _vcol[_faces[fi * 3]] * w.x + _vcol[_faces[fi * 3 + 1]] * w.y + _vcol[_faces[fi * 3 + 2]] * w.z
+	if is_river_face(fi):
+		var x := (_verts[_faces[fi * 3]] * w.x + _verts[_faces[fi * 3 + 1]] * w.y + _verts[_faces[fi * 3 + 2]] * w.z).normalized()
+		col = (GROUND_COLORS[Biome.FRESH_WATER] as Color).lerp(col, river_t(fi, x))
+	return col
 
 
 func fine_rock(fi: int, w: Vector3) -> float:
