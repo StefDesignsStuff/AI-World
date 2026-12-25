@@ -474,27 +474,10 @@ func water_meshes() -> Array:
 		if is_instance_valid(_tiles[t]):
 			for c in _tiles[t].get_children():
 				if c is MeshInstance3D:
-					out.append(_river_water_global(c))
+					out.append(c.mesh)   # already in planet space
 	return out
 
 
-var _rw_global := {}   # tile river water mesh -> same mesh in planet space (for eyes)
-
-
-func _river_water_global(mi: MeshInstance3D) -> Mesh:
-	if not _rw_global.has(mi.mesh):
-		if _rw_global.size() > 200:
-			_rw_global.clear()
-		var arr := mi.mesh.surface_get_arrays(0)
-		var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
-		var off: Vector3 = (mi.get_parent() as Node3D).position
-		for i in v.size():
-			v[i] += off
-		arr[Mesh.ARRAY_VERTEX] = v
-		var m := ArrayMesh.new()
-		m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
-		_rw_global[mi.mesh] = m
-	return _rw_global[mi.mesh]
 
 
 func _fine_color(fi: int, w: Vector3, a: Vector3, b: Vector3, c: Vector3, k: int) -> Color:
@@ -577,13 +560,16 @@ func _build_tile(t: int) -> void:
 				var wl := planet.river_level(fi, d)
 				if p.length() < Planet.radius + wl:
 					under = true
-				lifted.append(d * (Planet.radius + wl) - centre)
+				lifted.append(d * (Planet.radius + wl))
 			if under:
 				var o := wv.size()
 				wv.resize(o + 3); wn.resize(o + 3); wc.resize(o + 3)
 				Planet._put_tri(wv, wn, wc, o, lifted[0], lifted[1], lifted[2], Planet.FRESH_COLOR)
 	if not wv.is_empty():
+		# Kept in planet space: the water shader reads the height above the sea
+		# from the vertex (rain makes rivers rise).
 		var wmi := MeshInstance3D.new()
+		wmi.top_level = true
 		wmi.name = "River"
 		wmi.mesh = Planet._arrays_mesh(wv, wn, wc)
 		wmi.material_override = water_material

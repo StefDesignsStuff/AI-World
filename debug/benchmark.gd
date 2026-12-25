@@ -25,8 +25,12 @@ var _stage_start := 0
 var _bodies: Array[RigidBody3D] = []
 var _lines := PackedStringArray()
 
-# physics sampling (filled in _physics_process)
+# Physics sampling: a stopwatch from the start of a frame's first physics step to
+# the end of its last one. Not Performance.TIME_PHYSICS_PROCESS: that is the
+# WORST step of the last second, so one hiccup looked like the average.
 var _sampling := false
+var _frame_start := 0
+var _frame_steps := 0
 var _phys_samples := 0
 var _phys_sum := 0.0
 var _phys_max := 0.0
@@ -73,6 +77,10 @@ func run(main: Node) -> void:
 	var was_dirty := planet.dirty
 	var was_file := planet.from_file
 	planet.save_world(BACKUP)
+	# The body, its starter items and the bendy plants near it go away, so the
+	# physics rows measure boulders only. A fresh set is made when the planet is
+	# put back.
+	_main._clear_boulders()
 	var spot := _find_flat_land(planet)
 	var counts: Array = Tuning.get_list("benchmark", "boulder_counts", [100, 250, 500, 1000, 2000, 4000])
 	for n in counts:
@@ -108,9 +116,6 @@ func run(main: Node) -> void:
 			_add("  (stopped: below 20 FPS)")
 			break
 	_clear_bodies()
-	# The old body, its starter items and plants go too: a fresh set is made when
-	# the planet is put back (there used to be two bodies in one spot afterwards).
-	_main._clear_boulders()
 
 	if not _cancel:
 		_add("")
@@ -204,13 +209,24 @@ func _wait(seconds: float) -> void:
 			end = Time.get_ticks_msec() + int(seconds * 1000.0)
 
 
-func _physics_process(_delta: float) -> void:
-	if _sampling:
-		# At this point the monitor holds the time of the previous physics step.
-		var ph := Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0
-		_phys_samples += 1
-		_phys_sum += ph
-		_phys_max = maxf(_phys_max, ph)
+func _ready() -> void:
+	get_tree().physics_frame.connect(_on_physics_step_start)
+	get_tree().process_frame.connect(_on_physics_steps_done)
+
+
+func _on_physics_step_start() -> void:
+	if _frame_steps == 0:
+		_frame_start = Time.get_ticks_usec()
+	_frame_steps += 1
+
+
+func _on_physics_steps_done() -> void:
+	if _frame_steps > 0 and _sampling:
+		var ms := (Time.get_ticks_usec() - _frame_start) / 1000.0
+		_phys_samples += _frame_steps
+		_phys_sum += ms
+		_phys_max = maxf(_phys_max, ms / _frame_steps)
+	_frame_steps = 0
 
 
 ## True while the Godot editor's Suspend button (F9) holds the game still.
