@@ -36,7 +36,7 @@ func _run_all() -> void:
 		"test_materials", "test_friction_fire", "test_friction_fire_far", "test_gentle_rub_no_fire", "test_gentle_rub_no_fire_far",
 		"test_fire_spreads_wet_resists", "test_rope_hangs_stone", "test_weak_rope_tears",
 		"test_wrap_lock_holds_bundle", "test_lod_dormant", "test_hand_strength",
-		"test_throw", "test_knapping", "test_dry_stick_snaps", "test_sapling_springs_back",
+		"test_throw", "test_fast_stone_hits_thin_stick", "test_knapping", "test_dry_stick_snaps", "test_sapling_springs_back",
 		"test_sticky_attach", "test_sapling_stands", "test_branch_springs_back", "test_thick_branch_snaps_first",
 		"test_leaves_shake_off", "test_pluck_leaf", "test_vine_pulled_down", "test_plant_spawner", "test_vine_rests_on_planet",
 		"test_loose_vine_rests_far", "test_stone_holds_on_gentle_slope",
@@ -329,6 +329,20 @@ func test_throw() -> void:
 	await frames(3)
 	check(stone.linear_velocity.length() > 4.0, "a thrown stone flies (%.1f m/s)" % stone.linear_velocity.length())
 	check(not h.is_holding(), "throwing lets go")
+
+
+## A stone thrown hard at a thin stick hits it at any step rate, though at 30
+## steps a second it moves 1.3 m a step (the world no longer goes to 90 for fast
+## things; they get the engine's swept collision instead, step_rate.gd).
+func test_fast_stone_hits_thin_stick() -> void:
+	var stick := obj("wood_dry", SandboxObject.Shape.CYLINDER, Vector3(0.01, 1.0, 0.01), Vector3(1.5, 0.5, 0))
+	stick.freeze = true
+	var stone := obj("stone", SandboxObject.Shape.SPHERE, Vector3.ONE * 0.04, Vector3(0, 0.5, 0))
+	stone.gravity_scale = 0.0
+	await frames(2)
+	stone.linear_velocity = Vector3(40, 0, 0)
+	await seconds(0.4)
+	check(is_instance_valid(stone) and stone.global_position.x < 1.5, "a stone thrown at 40 m/s hits a 1 cm stick at %d steps/s (x %.2f m)" % [int(HZ), stone.global_position.x if is_instance_valid(stone) else -1.0])
 
 
 ## Smash flint with a big stone: it should split, and the pieces get sharp.
