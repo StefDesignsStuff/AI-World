@@ -253,8 +253,9 @@ makes a new planet and tells you. Press Ctrl+S to save the new one.
 ## PC benchmark (F4)
 
 Press F4 in game and wait ~2 minutes (live progress shows on screen, Esc cancels). It drops 100 → 4000 lumpy boulders at once and
-measures FPS and physics time, then builds 2x and 4x bigger planets and measures build time
-and FPS. The results show on screen, are copied to your clipboard and saved to
+measures FPS and physics time, then FPS on your planet from orbit, on open land and in the
+rainforest, in clear weather and in a storm. (`planet_sizes` in `tuning.cfg` lets it build
+bigger planets too, which takes minutes.) The results show on screen, are copied to your clipboard and saved to
 `~/.local/share/godot/app_userdata/AI World/benchmark.txt`, and printed line by line in
 Godot's Output panel. Paste them in the chat. Close other games first for honest numbers.
 

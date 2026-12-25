@@ -167,16 +167,16 @@ func generate(p_seed: int, radius_override := -1.0, subdiv_override := -1) -> vo
 
 	radius = Tuning.num("world", "radius_m", 1200.0)
 	surface_gravity = Tuning.num("world", "surface_gravity", 9.81)
-	_subdiv = clampi(Tuning.integer("world", "subdivisions", 7), 2, 9)
+	var levels := clampi(Tuning.integer("world", "subdivisions", 7), 2, 9)
 	if radius_override > 0.0:
 		radius = radius_override
 	if subdiv_override > 0:
-		_subdiv = subdiv_override
+		levels = subdiv_override
 
 	_setup_materials()
 
 	_phase = "Making the sphere"
-	await _build_icosphere(_subdiv)
+	await _build_icosphere(levels)
 	_phase = "Linking neighbours"
 	await _build_adjacency()
 	_phase = "Shaping land, water and climate"
@@ -276,8 +276,11 @@ func _build_icosphere(levels: int) -> void:
 			nf[o + 6] = c; nf[o + 7] = mids[2]; nf[o + 8] = mids[1]
 			nf[o + 9] = mids[0]; nf[o + 10] = mids[1]; nf[o + 11] = mids[2]
 		f = nf
+	# All three change together: building takes many frames, and code that looks up a
+	# face in between must never see the new depth with the old faces.
 	_verts = v
 	_faces = f
+	_subdiv = levels
 
 
 ## Unit icosphere: [PackedVector3Array verts, PackedInt32Array faces].
@@ -1950,10 +1953,9 @@ func load_world(path := WORLD_PATH) -> bool:
 	seed_used = d.seed
 	radius = d.radius
 	surface_gravity = d.get("gravity", 9.81)
-	_subdiv = d.subdiv
 	_setup_materials()
 	_phase = "Loading the saved world"
-	await _build_icosphere(_subdiv)
+	await _build_icosphere(d.subdiv)
 	await _build_adjacency()
 	_vert_elev = d.elev
 	_face_biome = d.biome
@@ -2347,6 +2349,8 @@ static func _same_side(p: Vector3, q: Vector3, corner: Vector3, dir: Vector3) ->
 ## "fresh": can you drink it, "face": pass back as `hint`}. Sea (with tide), lakes,
 ## rivers and the land they flood alike. No water there = depth -INF.
 func water_at(pos: Vector3, hint := -1) -> Dictionary:
+	if building:
+		return {"depth": -INF, "fresh": false, "face": -1}
 	var fi := face_at(pos.normalized(), hint)
 	if fi < 0:
 		return {"depth": -INF, "fresh": false, "face": -1}
@@ -2667,7 +2671,8 @@ static func _inside_score(d: Vector3, a: Vector3, b: Vector3, c: Vector3) -> flo
 
 ## Height of the ground (m above sea level) under a direction.
 func ground_height(dir: Vector3) -> float:
-	if _faces.is_empty() or _vfine_ok.size() != _verts.size():
+	# (half built: the arrays don't belong together yet, so it is just a smooth ball)
+	if building or _faces.is_empty() or _vfine_ok.size() != _verts.size():
 		return 0.0
 	var d := dir.normalized()
 	var fi := macro_face_at(d)

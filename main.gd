@@ -364,7 +364,8 @@ func _unhandled_input(event: InputEvent) -> void:
 					await regenerate(randi())
 					show_note("New random planet. Press Ctrl+S to keep it (replaces the saved one).", 6.0)
 			KEY_S:
-				if event.ctrl_pressed and not planet.building:
+				# (not during the benchmark: it may be trying out another planet)
+				if event.ctrl_pressed and not planet.building and not _benchmark_busy():
 					var err := planet.save_world()
 					show_note("Saved to %s" % Planet.WORLD_PATH if err == OK else "Could not save (error %d)" % err, 4.0)
 			KEY_N:
@@ -372,6 +373,8 @@ func _unhandled_input(event: InputEvent) -> void:
 					move_body_to_new_spot()
 					player_hud.log_event("Moved to a new spot")
 			KEY_B:
+				if planet.building or _benchmark_busy():
+					return
 				if in_body and player.aim_point != Vector3.INF:
 					drop_boulder(player.aim_point.normalized(), 12.0)
 				else:
