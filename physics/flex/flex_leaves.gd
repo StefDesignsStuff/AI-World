@@ -18,7 +18,7 @@ static func grow(on: FlexBody, count: int, rng_seed: int = 0) -> FlexLeaves:
 	var l := FlexLeaves.new()
 	l.fb = on
 	# Same branch in the same place grows the same leaves (and tests repeat).
-	l._rng.seed = rng_seed if rng_seed != 0 else hash(Vector3i((on.pos[0] * 100.0).round()))
+	l._rng.seed = rng_seed if rng_seed != 0 else hash(Vector3i((on.world(0) * 100.0).round()))
 	var n := on.pos.size()
 	for k in count:
 		# From a third of the way out to the tip, where real leaves sit.
@@ -55,11 +55,18 @@ func update_render() -> void:
 	if mm.instance_count != items.size():
 		mm.instance_count = items.size()
 	for k in items.size():
-		mm.set_instance_transform(k, world_transform(k))
+		mm.set_instance_transform(k, local_transform(k))
 
 
 ## Where leaf k is now: it turns with its bit of branch.
 func world_transform(k: int) -> Transform3D:
+	var xf := local_transform(k)
+	xf.origin += fb.origin
+	return xf
+
+
+## The same, relative to the branch's own origin (how it is drawn).
+func local_transform(k: int) -> Transform3D:
 	var it: Array = items[k]
 	var idx: int = it[0]
 	var d := (fb.pos[idx] - fb.pos[idx - 1]).normalized()

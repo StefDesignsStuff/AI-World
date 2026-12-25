@@ -15,6 +15,9 @@ extends CharacterBody3D
 
 signal event(text: String)                    ## things worth showing in a log
 signal ate(kcal: float, material_name: String)
+## Germs swallowed with a bite (raw meat has them, cooking kills them). For the
+## body's sickness later; nothing uses it yet.
+signal ate_germs(amount: float)
 signal hurt(part: String, pain: float)
 
 const BODY_LAYER := 4        ## physics layer 3 (bit value 4): bodies
@@ -46,6 +49,7 @@ var planet: Planet                 ## knows where the water is (sea, lakes and r
 var _water_face := -1
 var crouching := false
 var kcal_eaten := 0.0
+var germs_eaten := 0.0
 var walk_phase := 0.0
 var pain := {"head": 0.0, "torso": 0.0, "left_hand": 0.0, "right_hand": 0.0, "feet": 0.0}
 
@@ -466,14 +470,17 @@ func _bite(i: int, o: SandboxObject) -> void:
 	if h_dist_to_mouth(i) > 0.25:
 		event.emit("Can't get it to the mouth")
 		return
-	if o.mat.food_kcal_per_kg <= 0.0 or o.burning:
+	if o.food_kcal_per_kg() <= 0.0 or o.burning:
 		event.emit("Bit the %s. Not food." % o.mat.name)
 		return
 	var bite_kg := Tuning.num("body", "bite_kg", 0.03)
 	var eaten := minf(bite_kg, o.mass)
-	var kcal := eaten * o.mat.food_kcal_per_kg
+	var kcal := eaten * o.food_kcal_per_kg()
 	kcal_eaten += kcal
 	ate.emit(kcal, o.mat.name)
+	if o.food_germs() > 0.0:
+		germs_eaten += eaten * o.food_germs()
+		ate_germs.emit(eaten * o.food_germs())
 	event.emit("Ate %s (%.0f kcal)" % [o.mat.name, kcal])
 	if o.mass - eaten < 0.002:
 		hands[i].release()
@@ -504,8 +511,8 @@ func _thing_at_hand(h: Hand, within: float) -> Node3D:
 		if not is_instance_valid(fb) or fb.dormant:
 			continue
 		var k: int = fb.nearest_particle(p)
-		if k >= 0 and fb.pos[k].distance_to(p) - fb.radius < best_d:
-			best_d = fb.pos[k].distance_to(p) - fb.radius
+		if k >= 0 and fb.world(k).distance_to(p) - fb.radius < best_d:
+			best_d = fb.world(k).distance_to(p) - fb.radius
 			best = fb
 	return best
 

@@ -24,6 +24,10 @@
     "hotspot_to_bulk_rate": 0.012,
     "hotspot_to_air_rate": 0.006,
     "bulk_to_air_rate": 0.02,
+    "_comment_bulk": "bulk_to_air_w_per_m2k: heat lost through the surface per m2 per degree (still air ~10, plus glowing). The cooling rate is the smaller of this x area / heat capacity and bulk_to_air_rate, so chunky things near a fire really heat up.",
+    "bulk_to_air_w_per_m2k": 25.0,
+    "_comment_flame": "in_flame_power: watts (times flame size) going into the bulk of something touching a burning thing. Cooks meat and bakes pots placed in the fire.",
+    "in_flame_power": 2000.0,
     "contact_conduction_rate": 0.8,
     "friction_heat_fraction": 0.9,
     "min_slip_speed": 0.05,
@@ -54,13 +58,20 @@
     "min_piece_size": 0.03
   },
 
+  "clay": {
+    "_comment": "soak_rate: how fast an unbaked bowl drinks the water in it (times its absorbency, per second).",
+    "soak_rate": 0.02
+  },
+
   "contact": {
     "_comment": "rolling_damping: how fast spin dies (per second) while touching something. Stands in for the squashing that brakes rolling and rocking in real life.",
     "rolling_damping": 2.0,
     "_comment2": "rolling_damping_pushed: used instead while an agent's body is shoving it, so a log you walk into rolls away.",
     "rolling_damping_pushed": 0.3,
-    "_comment3": "rolling_resistance: steady brake on rolling round things (sticks, stones), like squashing soil. A round thing stops on slopes gentler than about this (0.05 = 3 degrees) and rolls down steeper ones.",
-    "rolling_resistance": 0.05
+    "_comment3": "rolling_resistance: steady brake on rolling round things (sticks, stones), like squashing soil. A round thing stops on slopes gentler than about this (0.05 = 3 degrees; a stone holds to about 3.5) and rolls down steeper ones.",
+    "rolling_resistance": 0.05,
+    "_comment4": "brake_sleep_frames: physics steps the rolling brake must hold a thing still before it is put to sleep.",
+    "brake_sleep_frames": 30
   },
 
   "plants": {
@@ -225,6 +236,59 @@
       "flammability": 0.0, "ignition_temp": 99999.0, "burn_temp": 0.0, "burn_rate": 0.0,
       "specific_heat": 3600.0, "absorbency": 0.0, "stickiness": 0.0,
       "food_kcal_per_kg": 550.0
+    },
+    "clay_wet": {
+      "_comment": "Soft wet clay. Narrow things pressed into it hard enough (above yield_kpa) dent it; keep pressing from one side and it becomes a bowl. Dries into clay. A bowl of it holding water soaks it up and slumps back into a lump.",
+      "color": [0.55, 0.38, 0.27], "density": 1900.0, "hardness": 0.3, "friction": 0.9,
+      "flexibility": 0.0, "max_bend_deg": 0.0, "tensile_strength": 0.0,
+      "toughness": 3.0, "brittleness": 0.0,
+      "flammability": 0.0, "ignition_temp": 99999.0, "burn_temp": 0.0, "burn_rate": 0.0,
+      "specific_heat": 1700.0, "absorbency": 0.6, "stickiness": 0.25, "drying_speed": 0.5,
+      "changes": {
+        "when_dry": {"to": "clay", "below": 0.12},
+        "shape": {"yield_kpa": 15.0, "rate": 0.08, "slumps_above_wetness": 0.8}
+      }
+    },
+    "clay": {
+      "_comment": "Dried clay: hard-ish and brittle, keeps its shape. Wet it and it goes soft again. Fire it in the flames (bulk above 400 C; about a minute at 500 C) and it becomes pottery for good.",
+      "color": [0.70, 0.56, 0.42], "density": 1800.0, "hardness": 2.0, "friction": 0.7,
+      "flexibility": 0.0, "max_bend_deg": 0.0, "tensile_strength": 0.0,
+      "toughness": 1.5, "brittleness": 0.3,
+      "flammability": 0.0, "ignition_temp": 99999.0, "burn_temp": 0.0, "burn_rate": 0.0,
+      "specific_heat": 900.0, "absorbency": 0.5, "stickiness": 0.0,
+      "changes": {
+        "when_wet": {"to": "clay_wet", "above": 0.25},
+        "bake": {"to": "clay_fired", "above": 400.0, "per": 100.0, "dose": 60.0}
+      }
+    },
+    "clay_fired": {
+      "_comment": "Pottery. Hard, holds water, doesn't soften again, shatters into sharp shards.",
+      "color": [0.72, 0.36, 0.22], "density": 1900.0, "hardness": 5.0, "friction": 0.6,
+      "flexibility": 0.0, "max_bend_deg": 0.0, "tensile_strength": 0.0,
+      "toughness": 2.0, "brittleness": 0.6,
+      "flammability": 0.0, "ignition_temp": 99999.0, "burn_temp": 0.0, "burn_rate": 0.0,
+      "specific_heat": 850.0, "absorbency": 0.02, "stickiness": 0.0
+    },
+    "meat": {
+      "_comment": "Raw meat. Its water keeps it at 100 C or less while it cooks; cooked through (cook dose) the germs are gone and it gives 30 % more energy. Once dried out it heats past 150 C, chars and turns to charcoal.",
+      "color": [0.62, 0.22, 0.22], "density": 1050.0, "hardness": 0.3, "friction": 0.7,
+      "flexibility": 0.0, "max_bend_deg": 0.0, "tensile_strength": 0.0,
+      "toughness": 2.0, "brittleness": 0.0,
+      "flammability": 0.0, "ignition_temp": 99999.0, "burn_temp": 0.0, "burn_rate": 0.0,
+      "specific_heat": 3500.0, "absorbency": 0.0, "stickiness": 0.1, "drying_speed": 0.3,
+      "food_kcal_per_kg": 1500.0, "germs": 1.0,
+      "changes": {
+        "cook": {"above": 55.0, "per": 45.0, "dose": 30.0, "kcal_bonus": 0.3},
+        "char": {"to": "charcoal", "above": 150.0, "per": 50.0, "dose": 40.0}
+      }
+    },
+    "charcoal": {
+      "_comment": "Burnt food (or wood). Light, crumbly, black; lights easily and burns hot and slow.",
+      "color": [0.08, 0.07, 0.07], "density": 300.0, "hardness": 0.8, "friction": 0.6,
+      "flexibility": 0.0, "max_bend_deg": 0.0, "tensile_strength": 0.0,
+      "toughness": 0.4, "brittleness": 0.2,
+      "flammability": 0.6, "ignition_temp": 350.0, "burn_temp": 900.0, "burn_rate": 0.004,
+      "specific_heat": 1000.0, "absorbency": 0.3, "stickiness": 0.0
     }
   }
 }
