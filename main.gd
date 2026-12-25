@@ -206,11 +206,11 @@ func move_body_to_new_spot() -> void:
 			var q := planet.surface_point((p + off * 3.0).normalized(), false)
 			bump = maxf(bump, absf(q.length() - p.length()))
 		var score := -bump - absf(h - 8.0 * Planet._height_k()) * 0.05 / Planet._height_k()
-		if score > best_score:
+		if score > best_score and _spot_is_clear(p):
 			best_score = score
 			best = p
-		# flat enough that a dropped stick does not roll away (~3 degrees)
-		if bump < 0.15 and attempt > 40:
+		# flat enough that a dropped stick or a fire board stays put (~1.5 degrees)
+		if bump < 0.08 and attempt > 40:
 			break
 	if best == Vector3.ZERO:
 		best = planet.surface_point(Vector3(0.3, 0.5, 0.8), true)
@@ -218,6 +218,22 @@ func move_body_to_new_spot() -> void:
 	body.place_at(best, up2.cross(Vector3.UP if absf(up2.y) < 0.9 else Vector3.RIGHT))
 	if Tuning.integer("player", "starter_items", 1) == 1:
 		_lay_out_starter_items()
+
+
+## No trunk or rock right around a spawn spot, nor in the way straight ahead
+## (the way the body will face), so you can always walk off.
+func _spot_is_clear(p: Vector3) -> bool:
+	var up := Planet.up_at(p)
+	var fwd := up.cross(Vector3.UP if absf(up.y) < 0.9 else Vector3.RIGHT).normalized()   # as place_at below
+	for e in planet.props_near(p + fwd * 3.0, 5.0):
+		if planet._collider_for(Planet.PROP_TYPES.find(e.type)).is_empty():
+			continue   # ferns, bushes... you walk through them
+		var rel: Vector3 = e.xf.origin - p
+		var ahead := rel.dot(fwd)
+		var aside := (rel - fwd * ahead - up * rel.dot(up)).length()
+		if rel.length() < 2.5 or (ahead > 0.0 and ahead < 7.0 and aside < 1.2):
+			return false
+	return true
 
 
 ## A little pile of stuff in front of you: fire-plough board, sticks, dry grass,
