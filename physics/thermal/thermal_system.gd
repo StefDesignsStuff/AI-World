@@ -9,6 +9,9 @@ extends RefCounted
 
 var _near_accum := 0.0
 var _far_accum := 0.0
+const CALM_BELOW_C := 45.0   ## nothing cooks, dries out fast or burns skin below this
+var _waited := {}            ## calm thing -> [seconds since its last tick, how wet it was]
+var _fires: Array = []       ## [place, size] of everything hot, this tick
 
 
 func step(delta: float) -> void:
@@ -27,6 +30,7 @@ func step(delta: float) -> void:
 	if do_far:
 		_far_accum = 0.0
 
+	_find_fires()
 	var active: Array = []
 	for o in SandboxPhysics.objects:
 		if not is_instance_valid(o) or o.is_queued_for_deletion():
@@ -35,15 +39,54 @@ func step(delta: float) -> void:
 			if do_far:
 				active.append([o, far_dt])
 		elif do_near:
-			active.append([o, near_dt])
-	if active.is_empty():
-		return
+			var before: Array = _waited.get(o, [0.0, o.wetness])
+			var due: float = near_dt + before[0]
+			# (Its wetness changed meanwhile = somebody dipped it in water.)
+			if due < _patience(o, far_tick) and o.wetness == before[1] and _is_calm(o):
+				_waited[o] = [due, o.wetness]
+				continue
+			_waited.erase(o)
+			active.append([o, due])
+	if _waited.size() > 2 * (SandboxPhysics.objects.size() + SandboxPhysics.flex_bodies.size()) + 50:
+		_waited.clear()   # full of things that are gone
 
 	_conduct_contacts(active)
 	_radiate_flames(active)
 	for pair in active:
 		_tick_object(pair[0], pair[1])
-	_tick_flex(near_dt if do_near else 0.0, far_dt if do_far else 0.0)
+	_tick_flex(near_dt if do_near else 0.0, far_dt if do_far else 0.0, far_tick)
+
+
+## Nothing is happening to its heat: it is as warm as its surroundings, nobody holds or rubs
+## it, and there is no fire near. Such things are looked at as rarely as far away ones, with
+## all the time that went by, so they still dry, get rained on and follow the weather.
+func _is_calm(o: SandboxObject) -> bool:
+	return not o.burning and o.hands_holding == 0 and o.shape_kind != SandboxObject.Shape.BOWL and o.pending_friction_heat == 0.0 \
+			and o.temperature < CALM_BELOW_C and absf(o.hotspot_temp - o.temperature) < 1.0 \
+			and not _fire_near(o.global_position, o.max_dimension())
+
+
+## Not everything on the same tick: that would make one slow step every two seconds.
+func _patience(thing: Object, longest: float) -> float:
+	return longest * (0.6 + 0.4 * fposmod(thing.get_instance_id() * 0.618034, 1.0))
+
+
+func _find_fires() -> void:
+	_fires.clear()
+	for o in SandboxPhysics.objects:
+		if is_instance_valid(o) and (o.burning or o.touch_temperature() > CALM_BELOW_C):
+			_fires.append([o.global_position, o.max_dimension()])
+
+
+## Is anything hot near enough to matter soon? (Twice as far as flames warm things.)
+func _fire_near(at: Vector3, size: float) -> bool:
+	if _fires.is_empty():
+		return false
+	var reach: float = 2.0 * SandboxPhysics.t("heat", "flame_radiation_radius", 1.2) + size
+	for f in _fires:
+		if at.distance_to(f[0]) < reach + f[1]:
+			return true
+	return false
 
 
 # Heat flowing between hotspots of touching objects (embers lighting tinder).
@@ -194,7 +237,7 @@ func _tick_object(o: SandboxObject, dt: float) -> void:
 		o.update_visual_state()
 
 
-func _tick_flex(near_dt: float, far_dt: float) -> void:
+func _tick_flex(near_dt: float, far_dt: float, far_tick: float) -> void:
 	var radius: float = SandboxPhysics.t("heat", "flame_radiation_radius", 1.2)
 	var burners: Array = []
 	for o in SandboxPhysics.objects:
@@ -206,6 +249,13 @@ func _tick_flex(near_dt: float, far_dt: float) -> void:
 		var dt := far_dt if fb.dormant else near_dt
 		if dt <= 0.0:
 			continue
+		if not fb.dormant:
+			dt += _waited.get(fb, [0.0])[0]
+			if dt < _patience(fb, far_tick) and not fb.burning and fb.temperature < CALM_BELOW_C \
+					and (_fires.is_empty() or not _fire_near(fb.center(), fb.aabb().size.length() * 0.5)):
+				_waited[fb] = [dt]
+				continue
+			_waited.erase(fb)
 		var amb := SandboxPhysics.ambient_temp_at(fb.center())
 		var heat := 0.0
 		for b in burners:

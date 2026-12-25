@@ -12,6 +12,10 @@
 //   glance(eye, how, meshes, lines) -> 11 numbers for each of 24 slices of the view: the thing
 //     that stands out most there (what AgentSenses.see() does, but fast)
 //     how    = [slices, sight, fov, tall]
+//   smell(how, everywhere, nearby) -> 8 numbers, how strong each kind of scent is (0..1)
+//     how    = [nose x, y, z, wind x, y, z, mixing, faintest, log scale, row to skip (-1 = none)]
+//     everywhere, nearby = 12 numbers for each thing that smells: x, y, z, how far it reaches
+//              (0 = any distance), 8 scents. Same sums as Smell.carried() in body/smell.gd.
 // look() only reads, so many agents can look at once from different threads, as long as
 // nobody adds or frees meshes meanwhile.
 //
@@ -511,6 +515,26 @@ static void glance(const float *eye, const float *how, const float *inst, int n_
 	drop(&s);
 }
 
+// ------------------------------------------------------------------ the nose
+enum { SCENTS = 8, SMELL_ROW = 4 + SCENTS };
+
+static void add_smells(const float *how, const float *rows, int n, int skip, float *air) {
+	const V3 nose = {how[0], how[1], how[2]}, wind = {how[3], how[4], how[5]};
+	const float mixing = how[6], speed = sqrtf(dot(wind, wind));
+	for (int i = 0; i < n; i++, rows += SMELL_ROW) {
+		V3 way = sub(nose, (V3){rows[0], rows[1], rows[2]});
+		float r = sqrtf(dot(way, way));
+		if (i == skip || (rows[3] > 0.0f && r > rows[3]))
+			continue;
+		r = hi2(r, 0.3f);
+		float share = 1.0f / (4.0f * 3.14159265f * mixing * r);
+		if (speed > 0.01f)
+			share *= expf(-(r - dot(way, wind) / speed) * speed / (2.0f * mixing));
+		for (int k = 0; k < SCENTS; k++)
+			air[k] += rows[4 + k] * share;
+	}
+}
+
 // ------------------------------------------------------------------ talking to Godot
 static struct {
 	GDExtensionInterfacePackedFloat32ArrayOperatorIndexConst f32;
@@ -596,6 +620,37 @@ static void c_look(void *u, GDExtensionClassInstancePtr s, const GDExtensionCons
 		gd.f32_free(arr[i]);
 }
 
+static void p_smell(void *u, GDExtensionClassInstancePtr s, const GDExtensionConstTypePtr *a, GDExtensionTypePtr ret) {
+	int64_t n_how = size_of(gd.f32_size, a[0]), want = n_how >= 10 ? SCENTS : 0, done = 0;
+	const void *arg[1] = {&want};
+	gd.f32_resize(ret, arg, &done, 1);
+	if (!want)
+		return;
+	const float *how = gd.f32(a[0], 0);
+	float air[SCENTS] = {0}, *out = gd.f32w(ret, 0);
+	for (int k = 1; k <= 2; k++) {
+		int64_t n = size_of(gd.f32_size, a[k]);
+		if (n >= SMELL_ROW)
+			add_smells(how, gd.f32(a[k], 0), n / SMELL_ROW, k == 1 ? (int)how[9] : -1, air);
+	}
+	for (int k = 0; k < SCENTS; k++)
+		out[k] = lo2(hi2(logf(1.0f + air[k] / how[7]) / how[8], 0.0f), 1.0f);
+}
+
+static void c_smell(void *u, GDExtensionClassInstancePtr s, const GDExtensionConstVariantPtr *v, GDExtensionInt n,
+		GDExtensionVariantPtr ret, GDExtensionCallError *e) {
+	char arr[3][16], out[16];
+	for (int i = 0; i < 3; i++)
+		gd.to_f32(arr[i], (void *)v[i]);
+	gd.f32_new(out, NULL);
+	const void *a[3] = {arr[0], arr[1], arr[2]};
+	p_smell(u, s, a, out);
+	gd.from_f32(ret, out);
+	gd.f32_free(out);
+	for (int i = 0; i < 3; i++)
+		gd.f32_free(arr[i]);
+}
+
 static void *no_instance(void *u, GDExtensionBool notify) { return NULL; }
 static void no_free(void *u, GDExtensionClassInstancePtr p) {}
 
@@ -638,6 +693,7 @@ static void start(void *u, GDExtensionInitializationLevel level) {
 	method(&cls, "free_mesh", NULL, c_free_mesh, p_free_mesh, GDEXTENSION_VARIANT_TYPE_NIL, 1, &I);
 	method(&cls, "look", NULL, c_look, p_look, F, 4, (GDExtensionVariantType[]){GDEXTENSION_VARIANT_TYPE_TRANSFORM3D, F, F, F});
 	method(&cls, "glance", &gd, c_look, p_look, F, 4, (GDExtensionVariantType[]){GDEXTENSION_VARIANT_TYPE_TRANSFORM3D, F, F, F});
+	method(&cls, "smell", NULL, c_smell, p_smell, F, 3, (GDExtensionVariantType[]){F, F, F});
 }
 
 static void stop(void *u, GDExtensionInitializationLevel level) {

@@ -37,6 +37,7 @@ func act(values: Array) -> void:
 	c.move = Vector2.ZERO if asleep else Vector2(_a["strafe"], _a["move"])
 	c.run = _a["run"] > TRIGGER
 	c.crouch = _a["crouch"] > TRIGGER or asleep
+	c.lie_down = asleep
 	c.swim_up = _a["swim"] > TRIGGER
 	c.jump = _a["jump"] > TRIGGER
 	if not asleep:
@@ -58,8 +59,9 @@ func act(values: Array) -> void:
 
 ## Every physics frame: spread turning and looking over the whole tick.
 func drive(delta: float, tick_seconds: float) -> void:
-	body.controls.turn = _a["turn"] * TURN_PER_TICK * delta / tick_seconds
-	body.controls.look = _a["look"] * LOOK_PER_TICK * delta / tick_seconds
+	var still := body.controls.lie_down   # sleepers don't toss and turn
+	body.controls.turn = 0.0 if still else _a["turn"] * TURN_PER_TICK * delta / tick_seconds
+	body.controls.look = 0.0 if still else _a["look"] * LOOK_PER_TICK * delta / tick_seconds
 
 
 ## What the tick did to the body (WorldEvents in the AI core).

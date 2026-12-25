@@ -23,11 +23,12 @@ class GodotLink:
              skip_seconds: float = 0.0, asleep: bool = False) -> tuple[SensorFrame, WorldEvents]:
         """Send one action vector, let the world run one brain tick, return what it feels like."""
         assert len(actions) == ACTION_DIM
-        if asleep:   # the body lies down, whatever anyone wants
+        if asleep:   # the body lies down with its eyes shut, whatever anyone wants
             actions = np.zeros(ACTION_DIM, np.float32)
             actions[action_index("sleep")] = 1.0
         msg = {"actions": [float(a) for a in actions], "rays": int(rays), "dots": DOTS,
-               "sight": float(self.sight * eyesight), "debug": debug, "skip_seconds": skip_seconds}
+               "sight": float(self.sight * eyesight), "debug": debug, "skip_seconds": skip_seconds,
+               "asleep": bool(asleep)}   # eyes shut
         self.sock.sendall((json.dumps(msg) + "\n").encode())
         reply = self.file.readline()
         if not reply:

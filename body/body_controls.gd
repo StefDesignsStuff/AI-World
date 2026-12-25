@@ -14,6 +14,7 @@ const REST := [Vector3(-0.2, -0.42, -0.42), Vector3(0.2, -0.42, -0.42)]
 var move := Vector2.ZERO        ## x = strafe right, y = forward, each -1..1
 var run := false
 var crouch := false             ## kneel down (reach the ground)
+var lie_down := false           ## lying still to sleep: the body may pause (AgentBody.resting)
 var turn := 0.0                 ## radians to turn right this tick (used up)
 var look := 0.0                 ## radians to tilt the eyes up this tick (used up)
 var jump := false               ## trigger
@@ -34,6 +35,16 @@ var attach := false             ## trigger: press held things together (sticky s
 var eat := [false, false]       ## trigger: bring the held thing to the mouth and bite
 
 
+## Is it told to do anything a lying body couldn't do with its eyes shut?
+func wants_to_move() -> bool:
+	if move != Vector2.ZERO or jump or swim_up or attach or turn != 0.0 or look != 0.0:
+		return true
+	for i in 2:
+		if grab[i] or drop[i] or eat[i] or throw[i] > 0.0 or hit[i] > 0.0 or press[i] > 0.0 or push[i] > 0.0:
+			return true
+	return false
+
+
 func clear_triggers() -> void:
 	jump = false
 	attach = false
@@ -52,6 +63,7 @@ func reset() -> void:
 	clear_triggers()
 	move = Vector2.ZERO
 	run = false
+	lie_down = false
 	swim_up = false
 	throw_dir = Vector3.ZERO
 	for i in 2:

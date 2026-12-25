@@ -41,6 +41,7 @@ static var _ground := {}          ## macro face -> [id, what TerrainLOD.sense_fa
 static var _water := {}           ## water Mesh -> ids of its pieces, see _water_ids()
 static var _emptied := 0          ## how often _ground was thrown away
 static var _core_ok := -1
+static var _smell_ok := -1
 
 var _senses: WeakRef
 var _max_side: float
@@ -51,11 +52,6 @@ var _wide_up: float
 var _tight: float
 var _loose: float
 var _most: float
-var _still := PackedFloat32Array()     ## ground, water and plants nearby (LidarCore's mesh list)
-var _sea_at := PackedInt32Array()      ## where in _still the sea pieces are (the tide moves them)
-var _still_for := Vector3.INF
-var _still_emptied := -1
-var _river_at := {}                    ## where in _still river pieces are -> share of the rise they follow
 var _meshes := PackedFloat32Array()
 var _lines := PackedFloat32Array()
 
@@ -74,6 +70,13 @@ func _init(p_senses: AgentSenses) -> void:
 		_core_ok = 1 if ClassDB.class_exists("LidarCore") else 0
 		if _core_ok == 0:
 			push_warning("The fast eyes (native/) are missing for this kind of PC: AIs won't see any lidar dots.")
+
+
+## Does the plug-in know the nose too? (It does since the eyes and the nose share it.)
+static func can_smell() -> bool:
+	if _smell_ok < 0:
+		_smell_ok = 1 if ClassDB.class_exists("LidarCore") and ClassDB.class_has_method("LidarCore", "smell") else 0
+	return _smell_ok == 1
 
 
 ## Is the fast plug-in there? Without it there are no dots.
@@ -120,6 +123,18 @@ func look(n: int, sight: float) -> PackedFloat32Array:
 	return dots
 
 
+## Eyelids down: every dot and slice says "nothing there".
+func shut(n: int) -> void:
+	dots.resize(n * DOT_DIM)
+	dots.fill(0.0)
+	for i in n:
+		dots[i * DOT_DIM] = 1.0
+	slices.resize(SLICES_LEN)
+	slices.fill(0.0)
+	for i in range(1, SLICES_LEN, AgentSenses.RAY_DIM):
+		slices[i] = 1.0
+
+
 ## Step 1 of a look: note where the eye is and what is around it.
 func gather(n: int, sight: float) -> void:
 	var s := senses
@@ -131,23 +146,26 @@ func gather(n: int, sight: float) -> void:
 		return
 	var from := last_eye.origin
 	s._find_near_props(from, sight)
-	if _still_for != s._near_at or _still_emptied != _emptied:
+	if s.place.emptied != _emptied:
 		_collect_still(s)
-	if not _sea_at.is_empty():
+	var still := s.place.still
+	var sea_at := s.place.sea_at
+	var river_at := s.place.river_at
+	if not sea_at.is_empty():
 		var lift := Planet.up_at(from) * SkySystem.tide_at(from)
-		for k in _sea_at:
-			_still[k + 10] = lift.x
-			_still[k + 11] = lift.y
-			_still[k + 12] = lift.z
-	if not _river_at.is_empty():
+		for k in sea_at:
+			still[k + 10] = lift.x
+			still[k + 11] = lift.y
+			still[k + 12] = lift.z
+	if not river_at.is_empty():
 		var up := Planet.up_at(from)
 		var rise := Weather.river_rise_at(from, 100.0)   # the full rise; low water has its own share
-		for k in _river_at:
-			var lift: Vector3 = up * (rise * float(_river_at[k]) if rise > 0.0 else rise)
-			_still[k + 10] = lift.x
-			_still[k + 11] = lift.y
-			_still[k + 12] = lift.z
-	_meshes = _still.duplicate()
+		for k in river_at:
+			var lift: Vector3 = up * (rise * float(river_at[k]) if rise > 0.0 else rise)
+			still[k + 10] = lift.x
+			still[k + 11] = lift.y
+			still[k + 12] = lift.z
+	_meshes = still.duplicate()
 	_lines.clear()
 	_collect_moving(s, from, sight)
 
@@ -228,10 +246,9 @@ static func _add(list: PackedFloat32Array, id: int, xf: Transform3D, tint: Color
 
 ## Ground, water and plants. Redone after walking a few metres.
 func _collect_still(s: AgentSenses) -> void:
-	_still_for = s._near_at
-	_still.clear()
-	_sea_at.clear()
-	_river_at.clear()
+	var still := PackedFloat32Array()
+	var sea_at := PackedInt32Array()
+	var river_at := {}      # where in still -> share of the river's rise
 	if _ground.size() > 4000:   # walked a long way: start afresh
 		for g in _ground.values():
 			ClassDB.class_call_static("LidarCore", "free_mesh", g[0])
@@ -245,7 +262,6 @@ func _collect_still(s: AgentSenses) -> void:
 			AgentSenses._tri.erase(mesh)
 		_water.clear()
 		_emptied += 1
-	_still_emptied = _emptied
 	for fi in s._near_faces:
 		var sf: Dictionary = s.planet.terrain.sense_face(fi)
 		var g: Array = _ground.get(fi, [])
@@ -254,54 +270,92 @@ func _collect_still(s: AgentSenses) -> void:
 				ClassDB.class_call_static("LidarCore", "free_mesh", g[0])
 			g = [ClassDB.class_call_static("LidarCore", "add_mesh", (sf["tm"] as TriangleMesh).get_faces(), sf["col"]), sf["col"]]
 			_ground[fi] = g
-		_add(_still, g[0], Transform3D.IDENTITY, Color.WHITE, GROUND, 1.0)
+		_add(still, g[0], Transform3D.IDENTITY, Color.WHITE, GROUND, 1.0)
 	for mesh: Mesh in s._near_water_meshes:
 		var w := _water_ids(s, mesh)
 		if w[0] >= 0:
-			_sea_at.append(_still.size())
-			_add(_still, w[0], Transform3D.IDENTITY, Color.WHITE, WATER, 1.0)
+			sea_at.append(still.size())
+			_add(still, w[0], Transform3D.IDENTITY, Color.WHITE, WATER, 1.0)
 		for k in range(1, w.size()):
 			if w[k] >= 0:
-				_river_at[_still.size()] = float(k - 1) / RISE_BANDS
-				_add(_still, w[k], Transform3D.IDENTITY, Color.WHITE, WATER, 1.0)
+				river_at[still.size()] = float(k - 1) / RISE_BANDS
+				_add(still, w[k], Transform3D.IDENTITY, Color.WHITE, WATER, 1.0)
 	for p in s._near_props:
 		var mesh: Mesh = s.planet._meshes[p[4]]
-		_add(_still, _plant_id(s, mesh), p[3], p[5], BUSH if p[4] == "bush" else PLANT,
+		_add(still, _plant_id(s, mesh), p[3], p[5], BUSH if p[4] == "bush" else PLANT,
 				AgentSenses.size_of(mesh.get_aabb().get_longest_axis_size() * (p[3] as Transform3D).basis.get_scale().x))
+	s.place.still = still
+	s.place.sea_at = sea_at
+	s.place.river_at = river_at
+	s.place.emptied = _emptied
 
 
-## Loose things, other agents, berries, ropes and vines.
+## Loose things, other agents, ropes and vines. Listed once per physics step for all eyes:
+## [thing, where, how far it sticks out, its numbers for LidarCore (made when first seen)].
+static var _around := [[], [], []]
+static var _around_at := -1
+static var _around_count := -1
+
+
+static func _list_around(tree: SceneTree) -> void:
+	var now := Engine.get_physics_frames()
+	var count := SandboxPhysics.objects.size() + SandboxPhysics.flex_bodies.size()
+	if now == _around_at and count == _around_count:
+		return
+	_around_at = now
+	_around_count = count
+	_around = [[], [], []]
+	for o in SandboxPhysics.objects:
+		if is_instance_valid(o) and o.collision_layer != 0 and o._mesh_instance and o._mesh_instance.mesh:
+			_around[0].append([o, o.global_position, o.max_dimension(), null])
+	for a in tree.get_nodes_in_group("detail_watchers"):
+		if a is AgentBody:
+			_around[1].append([a, a.global_position, 2.0, null])
+	for fb in SandboxPhysics.flex_bodies:
+		if is_instance_valid(fb) and not fb.pos.is_empty():
+			var box: AABB = fb.aabb()
+			_around[2].append([fb, box.get_center(), box.size.length() * 0.5, null])
+
+
+## What of that is within sight, plus the berries.
 func _collect_moving(s: AgentSenses, from: Vector3, sight: float) -> void:
 	var b := s.body
-	for o in SandboxPhysics.objects:
-		if not is_instance_valid(o) or o.collision_layer == 0 or o == b.left.held_object or o == b.right.held_object:
+	_list_around(b.get_tree())
+	for e: Array in _around[0]:
+		if from.distance_to(e[1]) > sight + e[2] or e[0] == b.left.held_object or e[0] == b.right.held_object:
 			continue
-		if from.distance_to(o.global_position) > sight + o.max_dimension():
+		if e[3] == null:
+			var o: SandboxObject = e[0]
+			e[3] = PackedFloat32Array()
+			_add(e[3], _thing_id(o._mesh_instance.mesh), o._mesh_instance.global_transform,
+					Color(1.0, 0.55, 0.1) if o.burning else o._render_mat.albedo_color, LOOSE, AgentSenses.size_of(e[2]))
+		_meshes.append_array(e[3])
+	for e: Array in _around[1]:
+		if from.distance_to(e[1]) >= sight + e[2] or e[0] == b:
 			continue
-		var mi: MeshInstance3D = o._mesh_instance
-		if mi and mi.mesh:
-			_add(_meshes, _thing_id(mi.mesh), mi.global_transform,
-					Color(1.0, 0.55, 0.1) if o.burning else o._render_mat.albedo_color, LOOSE, AgentSenses.size_of(o.max_dimension()))
-	for a in b.get_tree().get_nodes_in_group("detail_watchers"):
-		if a is AgentBody and a != b and from.distance_to(a.global_position) < sight + 2.0:
-			var up: Vector3 = a.up_dir()
-			_add_line(PackedVector3Array([a.global_position + up * 0.25, a.global_position + up * (a.height - 0.2)]),
+		if e[3] == null:
+			var a: AgentBody = e[0]
+			var up := a.up_dir()
+			e[3] = _line(PackedVector3Array([a.global_position + up * 0.25, a.global_position + up * (a.height - 0.2)]),
 					0.24, Color(0.32, 0.42, 0.55), a.height, 1.0)
+		_lines.append_array(e[3])
 	if s.berries:
 		var red := SandboxPhysics.material("berry").color
 		for at in s.berries.bunches_near(from, sight):
-			_add_line(PackedVector3Array([at]), BERRY_RADIUS, red, 0.09)
-	for fb in SandboxPhysics.flex_bodies:
-		if not is_instance_valid(fb) or fb.pos.is_empty() or fb == b.left.held_flex or fb == b.right.held_flex:
+			_lines.append_array(_line(PackedVector3Array([at]), BERRY_RADIUS, red, 0.09))
+	for e: Array in _around[2]:
+		if from.distance_to(e[1]) >= sight + e[2] or e[0] == b.left.held_flex or e[0] == b.right.held_flex:
 			continue
-		var box: AABB = fb.aabb()
-		if box.get_center().distance_to(from) < sight + box.size.length() * 0.5:
-			_add_line(Transform3D(Basis.IDENTITY, fb.origin) * fb.pos, fb.radius, SandboxPhysics.material(fb.mat.name).color, fb.total_length())
+		if e[3] == null:
+			var fb: FlexBody = e[0]
+			e[3] = _line(Transform3D(Basis.IDENTITY, fb.origin) * fb.pos, fb.radius, SandboxPhysics.material(fb.mat.name).color, fb.total_length())
+		_lines.append_array(e[3])
 
 
-func _add_line(points: PackedVector3Array, thick: float, col: Color, long_m: float, kin := 0.0) -> void:
-	_lines.append_array(PackedFloat32Array([points.size(), thick, col.r, col.g, col.b, AgentSenses.size_of(long_m), kin]))
-	_lines.append_array(points.to_byte_array().to_float32_array())
+static func _line(points: PackedVector3Array, thick: float, col: Color, long_m: float, kin := 0.0) -> PackedFloat32Array:
+	var out := PackedFloat32Array([points.size(), thick, col.r, col.g, col.b, AgentSenses.size_of(long_m), kin])
+	out.append_array(points.to_byte_array().to_float32_array())
+	return out
 
 
 static func _plant_id(s: AgentSenses, mesh: Mesh) -> int:

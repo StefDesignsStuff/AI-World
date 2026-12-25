@@ -35,6 +35,7 @@ func _run() -> void:
 	while main.body == null or main.planet.building:
 		await process_frame
 	main.leave_body()   # the keyboard stops writing controls
+	main.no_screen()
 	for i in spot:
 		main._clear_sandbox()
 		await process_frame
@@ -66,6 +67,7 @@ func _run() -> void:
 			if msg.get("quit", false):
 				quit()
 				return
+			senses.eyes_shut = msg.get("asleep", false)
 			link.act(msg["actions"])
 			for f in int(TICK * Engine.physics_ticks_per_second):
 				link.drive(1.0 / Engine.physics_ticks_per_second, TICK)
