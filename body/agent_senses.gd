@@ -373,6 +373,12 @@ func _find_near_props(at: Vector3, sight: float) -> void:
 		for mesh: Mesh in planet.terrain.water_meshes():
 			if mesh.get_aabb().intersects(box):
 				_near_water_meshes.append(mesh)
+		# Rivers away from the camera have no fine tile: build their water here.
+		for fi in _near_faces:
+			if planet.is_river_face(fi) and not planet.terrain._level.has(fi):
+				var rm: Mesh = planet.terrain.sense_river(fi)
+				if rm != null:
+					_near_water_meshes.append(rm)
 	for e in planet.props_near(at, sight + 20.0):
 		var mesh: Mesh = planet._meshes[e.type]
 		var xf: Transform3D = e.xf
