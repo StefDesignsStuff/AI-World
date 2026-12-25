@@ -21,7 +21,8 @@ static var _things: Array = []
 static var _listed_at := -1000000
 
 ## The same for the C code in native/ (12 numbers each: place, reach, 8 scents), with the
-## berries and the agents. Made once per physics step and shared by all noses.
+## berries and the agents. Shared by all noses and made again twice per game second: scents
+## don't change faster than that, and making it is slow with hundreds of things around.
 static var _rows := PackedFloat32Array()
 static var _rows_at := -1
 static var _rows_for: Array = []
@@ -58,7 +59,7 @@ func sniff(nose: Vector3) -> PackedFloat32Array:
 
 func _make_rows(tree: SceneTree) -> void:
 	var now := Engine.get_physics_frames()
-	if now == _rows_at and is_same(_rows_for, _things) and _rows_berries == berries:
+	if _rows_at >= 0 and now >= _rows_at and now - _rows_at < Engine.physics_ticks_per_second / 2 and is_same(_rows_for, _things) and _rows_berries == berries:
 		return
 	_rows_at = now
 	_rows_for = _things

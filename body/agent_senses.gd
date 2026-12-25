@@ -370,7 +370,7 @@ class Place:
 	var found_at := 0
 	var faces := PackedInt32Array()
 	var water: Array = []
-	var props: Array = []      ## [centre, radius, inverse transform, transform, type, tint]
+	var props: Array = []      ## [centre, radius, inverse transform, transform, type, tint, its numbers for LidarCore]
 	# The same as LidarCore wants it. Filled in by LidarEyes.
 	var still := PackedFloat32Array()
 	var sea_at := PackedInt32Array()
@@ -425,10 +425,12 @@ func _find_place(at: Vector3, sight: float) -> Place:
 				if rm != null:
 					out.water.append(rm)
 	for e in planet.props_near(at, sight + 20.0):
-		var mesh: Mesh = planet._meshes[e.type]
-		var xf: Transform3D = e.xf
-		var r: float = _triangles(mesh)["r"] * xf.basis.get_scale().x
-		out.props.append([xf * (_triangles(mesh)["mid"] as Vector3), r, xf.affine_inverse(), xf, e.type, e.tint])
+		if not e.has("for_eyes"):   # kept with the prop: neighbouring patches need it too
+			var mesh: Mesh = planet._meshes[e.type]
+			var xf: Transform3D = e.xf
+			var r: float = _triangles(mesh)["r"] * xf.basis.get_scale().x
+			e["for_eyes"] = [xf * (_triangles(mesh)["mid"] as Vector3), r, xf.affine_inverse(), xf, e.type, e.tint, null]
+		out.props.append(e["for_eyes"])
 	return out
 
 
