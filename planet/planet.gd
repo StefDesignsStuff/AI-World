@@ -97,6 +97,7 @@ var _vriv := PackedByteArray()            # 1 = a river runs through this vertex
 var _vcarve := PackedFloat32Array()       # how deep the river bed was cut at this vertex (m)
 var _riv_w := 6.0                         # half width of a river channel (m)
 var _riv_bank := 5.0                      # width of its banks (m)
+var _vnorm := PackedVector3Array()      # smooth ground normal per vertex (far ground)
 var _riv_water := 1.875                   # water depth over the bed on a river's centre line (m)
 # Props: one entry per object. type index into PROP_TYPES, face, and
 # 8 floats each: u, v, yaw, lean, scale, tint r, g, b.
@@ -2387,6 +2388,30 @@ func _setup_fine() -> void:
 		var c := maxf(cnt[v], 1.0)
 		_vcol[v] = _vcol[v] / c
 		_vrock[v] = _vrock[v] / c
+	# Smooth normals, so the far ground (100 m triangles) doesn't look like blocks.
+	_vnorm = PackedVector3Array(); _vnorm.resize(nv)
+	for fi in _faces.size() / 3:
+		var fn := _face_normal_w(fi)
+		for k in 3:
+			_vnorm[_faces[fi * 3 + k]] += fn
+	for v in nv:
+		_vnorm[v] = _vnorm[v].normalized() if _vnorm[v] != Vector3.ZERO else _verts[v]
+
+
+## Outward normal of face fi, as long as twice its area (for area-weighted sums).
+func _face_normal_w(fi: int) -> Vector3:
+	var a := _vpos(_faces[fi * 3])
+	var b := _vpos(_faces[fi * 3 + 1])
+	var c := _vpos(_faces[fi * 3 + 2])
+	var n := (b - a).cross(c - a)
+	return -n if n.dot(a + b + c) < 0.0 else n
+
+
+func _vertex_normal(v: int) -> void:
+	var n := Vector3.ZERO
+	for j in range(_v_face_start[v], _v_face_start[v + 1]):
+		n += _face_normal_w(_v_faces[j])
+	_vnorm[v] = n.normalized() if n != Vector3.ZERO else _verts[v]
 
 
 ## Forget the fine data of these vertices and their neighbours (after edits).
@@ -2399,8 +2424,10 @@ func _invalidate_fine(vs: PackedInt32Array) -> void:
 			_vfine_ok[_v_adj[j]] = 0
 	for v in vs:
 		_fine_vertex(v)
+		_vertex_normal(v)
 		for j in range(_v_face_start[v] * 2, _v_face_start[v + 1] * 2):
 			_fine_vertex(_v_adj[j])
+			_vertex_normal(_v_adj[j])
 
 
 func _fine_vertex(v: int) -> void:
