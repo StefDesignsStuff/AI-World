@@ -334,7 +334,11 @@ func _build_root(r: int) -> void:
 		for q in 3:
 			var vp := verts[o + q]
 			var w := Vector3(1, 0, 0) if vp == a else (Vector3(0, 1, 0) if vp == b else Vector3(0, 0, 1))
-			cols[o + q] = _corner_color(fi, w, vp, steep, snow_h)
+			# smooth shading far away (the near ground keeps its low-poly facets),
+			# and slope darkening from the same smooth normal
+			var vn: Vector3 = planet._vnorm[ia if w.x > 0.5 else (ib if w.y > 0.5 else ic)]
+			norms[o + q] = vn
+			cols[o + q] = _corner_color(fi, w, vp, 1.0 - absf(vn.dot(vp.normalized())), snow_h)
 		o += 3
 		if any_ref:
 			var ids := [ia, ib, ic]
