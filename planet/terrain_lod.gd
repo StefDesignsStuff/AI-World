@@ -547,6 +547,8 @@ func _build_tile(t: int) -> void:
 	var wv := PackedVector3Array()
 	var wn := PackedVector3Array()
 	var wc := PackedColorArray()
+	var wu := PackedVector2Array()   # x = how little this corner rises with the rain
+	var most := Weather.highest_rise()
 	for fi in range(f0, f1):
 		if not _level.has(fi) or not planet.is_river_face(fi):
 			continue
@@ -555,23 +557,30 @@ func _build_tile(t: int) -> void:
 			var q := [tris[k * 3], tris[k * 3 + 1], tris[k * 3 + 2]]
 			var under := false
 			var lifted := []
+			var shares := []
 			for p: Vector3 in q:
 				var d := p.normalized()
-				var wl := planet.river_level(fi, d)
-				if p.length() < Planet.radius + wl:
+				var near := planet.river_near(fi, d)
+				var wl := maxf(near.y + planet._riv_water, 0.0)
+				var share := planet.flood_share(near.x) if wl > 0.0 else 1.0   # (the mouth moves with the tide)
+				# Also ground that only a flood covers: its water waits below the surface.
+				if p.length() < Planet.radius + wl + most * share:
 					under = true
 				lifted.append(d * (Planet.radius + wl))
+				shares.append(1.0 - share)
 			if under:
 				var o := wv.size()
 				wv.resize(o + 3); wn.resize(o + 3); wc.resize(o + 3)
 				Planet._put_tri(wv, wn, wc, o, lifted[0], lifted[1], lifted[2], Planet.FRESH_COLOR)
+				for j in 3:   # (_put_tri may have swapped corners)
+					wu.append(Vector2(shares[lifted.find(wv[o + j])], 0.0))
 	if not wv.is_empty():
 		# Kept in planet space: the water shader reads the height above the sea
 		# from the vertex (rain makes rivers rise).
 		var wmi := MeshInstance3D.new()
 		wmi.top_level = true
 		wmi.name = "River"
-		wmi.mesh = Planet._arrays_mesh(wv, wn, wc)
+		wmi.mesh = Planet._arrays_mesh(wv, wn, wc, wu)
 		wmi.material_override = water_material
 		wmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		mi.add_child(wmi)

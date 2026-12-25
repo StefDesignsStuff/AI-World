@@ -34,19 +34,30 @@ float puffs(vec3 p) {
 	return noise(p) * 0.55 + noise(p * 2.3 + 5.0) * 0.3 + noise(p * 5.1 + 9.0) * 0.15;
 }
 
+// The puffs grow as you back away, so from space they stay clumps instead of
+// turning into specks smaller than a pixel. l = how many times they doubled.
+float puffs_from(vec3 p, float l) {
+	if (l <= 0.0) {
+		return puffs(p);
+	}
+	float s = exp2(floor(l));
+	return mix(puffs(p / s), puffs(p / (s * 2.0)), fract(l));
+}
+
 void fragment() {
 	vec3 dir = normalize(world_pos);
 	vec4 air_here = weather_air(dir);
 	float dist = distance(world_pos, CAMERA_POSITION_WORLD);
 	vec3 p = world_pos / puff_size + drift;
-	float n = puffs(p);
+	float l = log2(max(dist * 0.03 / puff_size, 1.0));
+	float n = puffs_from(p, l);
 	float need = mix(0.80, 0.22, air_here.r) - 0.25 * smoothstep(1.0, 12.0, air_here.g);
 	float body = smoothstep(need, need + 0.10, n);
 	if (body < 0.004) {
 		discard;
 	}
 	// Lit from the star's side: compare with the puffs a bit towards the star.
-	float toward = puffs(p + sun_dir * 0.35);
+	float toward = puffs_from(p + sun_dir * 0.35 * exp2(l), l);
 	float bright = clamp(0.80 + (n - toward) * 1.8, 0.45, 1.1);
 	float sun_el = dot(sun_dir, dir);
 	float day = smoothstep(-0.12, 0.2, sun_el);

@@ -18,7 +18,7 @@ void vertex() {
 	float r = length(VERTEX);
 	vec3 n = VERTEX / r;
 	float level = r - planet_radius;
-	if (abs(level) < 0.01 + planet_radius * 1.0e-6) {
+	if (abs(level) < 0.01 + planet_radius * 1.0e-6 && UV.x < 0.001) {
 		float h = 0.0;
 		for (int i = 0; i < 3; i++) {
 			float c = dot(n, tide[i].xyz);
@@ -26,7 +26,9 @@ void vertex() {
 		}
 		VERTEX += n * h;
 	} else {
-		VERTEX += n * weather_air(n).a * smoothstep(0.0, 1.5, level);
+		float rise = weather_air(n).a * smoothstep(0.0, 1.5, level);
+		// Floods thin out away from the river (Planet.flood_share()).
+		VERTEX += n * (rise > 0.0 ? rise * (1.0 - UV.x) : rise);
 	}
 	world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 }

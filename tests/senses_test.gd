@@ -128,6 +128,8 @@ func _run() -> void:
 					if pl._vriv[pl._faces[fi * 3 + k]] == 1:
 						p = pl.surface_point(pl._verts[pl._faces[fi * 3 + k]], false)
 			var wl: float = Planet.radius + pl._face_wlevel[fi]
+			if pl.is_river_face(fi):
+				wl = Planet.radius + pl.river_level(fi, p.normalized())   # rivers slope
 			if wl - p.length() < 0.3:
 				continue
 			n += 1

@@ -105,7 +105,11 @@ func _run() -> void:
 	var p: Planet = main.planet
 	for fi in p._face_wlevel.size():
 		if p._face_wkind[fi] == 2 and p._face_wlevel[fi] > 5.0:
-			var c := (p._verts[p._faces[fi * 3]] + p._verts[p._faces[fi * 3 + 1]] + p._verts[p._faces[fi * 3 + 2]]).normalized() * Planet.radius
+			# In the middle of the river (floods thin out towards the far edge of the face).
+			var c := Vector3.ZERO
+			for k in 3:
+				if p._vriv[p._faces[fi * 3 + k]] == 1:
+					c = p._verts[p._faces[fi * 3 + k]] * Planet.radius
 			w.try_weather(1)
 			var dry: float = p.water_at(c)["depth"]
 			w.try_weather(3)
