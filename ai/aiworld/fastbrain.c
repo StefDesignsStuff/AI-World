@@ -734,22 +734,21 @@ int64_t fb_tidy(const Brain *B, int64_t n, const int64_t *who, float decay, int 
 /* As EyeNerve in eyenerve.py. home [dots, 2], place [dots, 2, 2]; x rows are x_st apart. */
 void fb_squeeze(int64_t n, const int64_t *who, int64_t dots, int64_t patches, const int32_t *home, const float *place,
                 const float *turn, const float *x, int64_t x_st, const float *share, float *out, int64_t out_st,
-                float distance_counts, int threads) {
+                float distance_counts, float grey, float louder, float quiet, float clear, int threads) {
 #pragma omp parallel for num_threads(threads) schedule(static)
     for (int64_t q = 0; q < n; q++) {
         const float *d = x + who[q] * x_st;
         float *o = out + who[q] * out_st, best[patches];
         int count[patches];
         memset(o, 0, (size_t)patches * 40);
-        for (int p = 0; p < patches; p++) { count[p] = 0; best[p] = -1.0f; o[p * 10 + 6] = 1.0f; }
+        for (int p = 0; p < patches; p++) { count[p] = 0; best[p] = -1.0f; }
         for (int i = 0; i < dots; i++) {
             float *a = o + 10 * home[2 * i + (turn[i] < share[who[q]])];
             for (int k = 0; k < 4; k++) a[k] += d[4 * i + k];
             count[(a - o) / 10]++;
         }
         for (int p = 0; p < patches; p++) {
-            if (!count[p]) { o[p * 10] = 1.0f; continue; }
-            for (int k = 0; k < 4; k++) o[p * 10 + k] /= count[p];
+            if (count[p]) for (int k = 0; k < 4; k++) o[p * 10 + k] /= count[p];
         }
         for (int i = 0; i < dots; i++) {
             const float *e = d + 4 * i;
@@ -762,6 +761,16 @@ void fb_squeeze(int64_t n, const int64_t *who, int64_t dots, int64_t patches, co
                 a[4] = place[4 * i + 2 * lent]; a[5] = place[4 * i + 2 * lent + 1];
                 memcpy(a + 6, e, 16);
             }
+        }
+        for (int p = 0; p < patches; p++) {
+            float *a = o + 10 * p;
+            if (best[p] < 0) { memset(a, 0, 40); continue; }      /* nothing within sight here */
+            float c = (sqrtf(best[p]) - quiet) / (clear - quiet);
+            c = c < 0 ? 0.0f : c > 1 ? 1.0f : c;
+            a[4] *= c; a[5] *= c;
+            for (int k = 0; k < 4; k++) a[6 + k] = c * louder * (a[6 + k] - a[k]);
+            a[0] = 1.0f - a[0];
+            for (int k = 1; k < 4; k++) a[k] -= grey;
         }
     }
 }

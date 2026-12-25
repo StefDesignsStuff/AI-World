@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 
 from aiworld import fastbrain
-from aiworld.eyenerve import PATCH_DIM, EyeNerve
+from aiworld.eyenerve import LOUDER, PATCH_DIM, EyeNerve
 from aiworld.interface import DOTS, DOTS_SLICE, SENSOR_DIM, dot_places, gaze_index, intero_index, ray_index
 
 NERVE = EyeNerve(32, 32)
@@ -32,7 +32,8 @@ def test_one_dot_on_a_berry_is_not_averaged_away():
         d[0, dot] = (0.3, 0.9, 0.1, 0.2)
         patches = NERVE.squeeze(x)[0, NERVE.dots].reshape(-1, PATCH_DIM)
         p = NERVE.home[dot, 0]
-        assert np.allclose(patches[p, 6:], (0.3, 0.9, 0.1, 0.2))
+        assert np.allclose(patches[p, 6:] / LOUDER, (-0.2, 0.6, -0.4, 0.0), atol=0.12)
+        assert not np.delete(patches, p, axis=0)[:, 4:].any()       # plain grass: nothing stands out
         assert np.allclose(patches[p, 4:6], NERVE.place[dot, 0])
 
 
@@ -41,8 +42,8 @@ def test_borrowed_dots_move_to_the_focus_patches():
     for borrowed in (0.0, 1.0):
         x[:, gaze_index("borrowed")] = borrowed
         patches = NERVE.squeeze(x)[0, NERVE.dots].reshape(-1, PATCH_DIM)
-        assert (patches[32:, 0] < 1.0).all() == (borrowed == 1.0)      # focus patches see something
-        assert (patches[:32, 0] < 1.0).mean() > 0.9                    # the wide view stays
+        assert (patches[32:, 0] > 0.0).all() == (borrowed == 1.0)      # focus patches see something
+        assert (patches[:32, 0] > 0.0).mean() > 0.9                    # the wide view stays
 
 
 def test_every_patch_has_enough_dots():

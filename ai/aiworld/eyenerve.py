@@ -6,9 +6,14 @@ update all of them. Every dot still counts, the nerve only passes on a summary.
 
 The view is cut into small patches of neighbouring dots, one set for the wide view and one for
 the focus. A dot that is borrowed for the focus counts in a focus patch, else in a wide one.
-Each patch tells: how far and what colour on average, and the one dot that stands out most from
-the rest of its patch: where in the patch it is, how far, which colour. Without that last
-part a red berry in a green bush would be averaged away.
+Each patch tells: how near and what colour on average, and the one dot that stands out most from
+the rest of its patch: where in the patch it is, and how it differs from the patch. Without
+that last part a red berry in a green bush would be averaged away.
+
+Like a real eye it passes on differences, not brightness: a patch where nothing stands out says
+0, and a difference is made louder. That matters a lot. In a test where newborn brains had to
+learn which side a berry was on, they learned nothing in 2 hours from the raw dots, nor from
+the plain numbers of the odd dot, and got to about 90% (75% among bushes) with differences.
 
 The nerve is fixed: the same for everyone, not learned, no names for things. It sits between the
 senses the world sends (SENSOR_DIM long) and the brain (NERVE.dim long), so the world doesn't
@@ -22,10 +27,15 @@ from . import fastbrain
 from . import tuning as _tuning
 from .interface import DOT_DIM, DOTS, DOTS_SLICE, SENSOR_DIM, dot_places, gaze_index, surprise_weight
 
-PATCH_FEATURES = ("distance", "r", "g", "b",                       # the patch on average
-                  "odd_side", "odd_up", "odd_distance", "odd_r", "odd_g", "odd_b")   # its odd one out
+PATCH_FEATURES = ("near", "r", "g", "b",      # the patch on average: 0 = nothing within sight .. 1 = touching;
+                                              # colours minus GREY (0 if there is nothing)
+                  "odd_side", "odd_up",       # where its odd one out is, about -1..1
+                  "odd_distance", "odd_r", "odd_g", "odd_b")   # and how it differs from the patch, times LOUDER
 PATCH_DIM = len(PATCH_FEATURES)
 DISTANCE_COUNTS = 0.25      # for "stands out": colour matters most, distance a bit
+GREY = 0.35
+LOUDER = 4.0
+QUIET, CLEAR = 0.2, 0.4     # a difference below QUIET is just texture, above CLEAR it counts fully
 MOST_BORROWED = 0.8         # as most_borrowed in tuning.cfg [senses]
 
 
@@ -76,7 +86,10 @@ class EyeNerve:
     def surprise_weight(self) -> np.ndarray:
         """As interface.surprise_weight: everything from the dots together weighs as much as before."""
         w = surprise_weight()
-        return self.around(w, float(w[DOTS_SLICE].sum()) / self.dots_dim)
+        w = self.around(w, float(w[DOTS_SLICE].sum()) / self.dots_dim)
+        if self.on:      # louder for the brain, but not more surprising
+            w[self.dots].reshape(-1, PATCH_DIM)[:, 6:] /= LOUDER ** 2
+        return w
 
     # ------------------------------------------------------------------ squeezing
     def squeeze(self, x: np.ndarray, who: np.ndarray | None = None, fast: bool | None = None) -> np.ndarray:
@@ -100,18 +113,19 @@ class EyeNerve:
         i = np.arange(DOTS)
         home, place = self.home[i, lent], self.place[i, lent]
         out = np.zeros((self.patches, PATCH_DIM), np.float32)
-        out[:, 0] = out[:, 6] = 1.0                      # no dots here = nothing seen
         for p in range(self.patches):
             mine = np.flatnonzero(home == p)
             if mine.size == 0:
                 continue
             d = dots[mine]
-            out[p, :4] = mean = d.mean(axis=0)
             seen = d[:, 0] < 1.0
             if seen.any():
+                mean = d.mean(axis=0)
+                out[p, 0], out[p, 1:4] = 1.0 - mean[0], mean[1:] - GREY
                 odd = ((d - mean) ** 2 * np.array([DISTANCE_COUNTS, 1, 1, 1], np.float32)).sum(axis=1)
                 k = int(np.where(seen, odd, -1.0).argmax())
-                out[p, 4:6], out[p, 6:] = place[mine[k]], d[k]
+                clear = np.clip((np.sqrt(odd[k]) - QUIET) / (CLEAR - QUIET), 0.0, 1.0)
+                out[p, 4:6], out[p, 6:] = clear * place[mine[k]], clear * LOUDER * (d[k] - mean)
         return out
 
 
