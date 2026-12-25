@@ -216,8 +216,22 @@ Modelled on Hestia, the "superhabitable" planet from Kurzgesagt's video (our own
 - **Every island looks a bit different:** its plants get their own colour, size and lean.
   Plants are darker than on Earth (Hestia's sun is an orange dwarf).
 - **Gravity 1.2x Earth** (11.77 m/s²): jumps are lower, throws shorter.
-- Size: 1560 m radius (9.8 km around) for now. The 150 km planet needs terrain that
-  loads in pieces near you and the agents; that's the next step.
+- **Size: 150 km around** (23.9 km radius). Mountains are up to ~600 m with the
+  highest peak near 930 m, and the one desert continent is ~10 km across.
+- **The ground loads in pieces.** The whole planet is a coarse shape (triangles ~100 m).
+  Near the camera each coarse triangle is split into finer ones (down to ~3 m) with a
+  smooth curved surface and small bumps and ridges, so far away you see the shape and
+  up close you see the detail (`[fine]` in `tuning.cfg`). The ground is only solid
+  around agents and loose things (40 m), and it matches what you see to a few mm.
+- **Plants are grown where someone looks.** Trees, bushes, ferns, rocks... are grown from
+  the seed per coarse triangle only near the camera (all of them within 350 m, the
+  trees out to 1 km) and solid only near agents and loose things (`[props]`). The same
+  spot always grows the same plants, so the rainforest can be really dense (giant
+  emergents, a full canopy, ferns and logs below) without your PC drawing 100 million
+  trees. Your edits (Tab mode) are saved as changes on top of that.
+- To grow the planet later (500–1000 km), raise `[world] radius_m` and `subdivisions`;
+  `size_scale` and `[terrain] height_scale` keep mountains, rivers and the volcano in
+  proportion. Nothing else needs remaking.
 
 Realism pass, before and after (same spots, same seed):
 
@@ -248,6 +262,8 @@ main.gd / main.tscn        sets up the world, camera, HUD
 tuning.cfg                 all the numbers
 core/tuning.gd             reads tuning.cfg
 planet/planet.gd           planet generator + gravity (Planet.gravity_at(pos))
+planet/terrain_lod.gd      ground in pieces: fine near the camera, solid near agents
+planet/prop_streamer.gd    trees and plants grown and drawn near the camera and agents
 planet/props.gd            low-poly trees, fungi, coral, kelp... (built in code, or from models/)
 planet/world_editor.gd     the Tab edit mode
 world/planet.world         the saved planet (after Ctrl+S)

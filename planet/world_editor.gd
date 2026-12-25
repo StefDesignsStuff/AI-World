@@ -117,12 +117,12 @@ func _update_hit() -> void:
 	var cam: Camera3D = get_viewport().get_camera_3d()
 	var mouse := get_viewport().get_mouse_position()
 	var from := cam.project_ray_origin(mouse)
-	var to := from + cam.project_ray_normal(mouse) * 20000.0
-	var q := PhysicsRayQueryParameters3D.create(from, to, Planet.TERRAIN_LAYER)
-	var hit := get_world_3d().direct_space_state.intersect_ray(q)
-	_has_hit = not hit.is_empty()
+	var to := from + cam.project_ray_normal(mouse) * Planet.radius * 4.0
+	# The ground is only solid near agents, so ask the planet's own heights.
+	var hit: Vector3 = _main.planet.ray_ground(from, to)
+	_has_hit = hit != Vector3.INF
 	if _has_hit:
-		_hit = hit.position
+		_hit = hit
 		var up := _hit.normalized()
 		var side := up.cross(Vector3.UP if absf(up.y) < 0.9 else Vector3.RIGHT).normalized()
 		_ring.global_transform = Transform3D(Basis(side, up, side.cross(up)).scaled(Vector3(brush_m, 1.0, brush_m)), _hit)

@@ -1,0 +1,350 @@
+class_name PropStreamer
+extends Node3D
+## Trees, rocks and plants only exist near the camera and the agents. A 150 km
+## planet would hold tens of millions of trees, so nothing is stored: the props
+## of a macro face are grown from a hash of the face and the world seed, the
+## same every time, whenever someone comes near. Hand edits (props removed or
+## added with the editor) are kept per face in Planet._prop_edits and saved.
+##
+## - near (< near_m from the camera): every prop with its detailed model
+## - far (< far_m): only trees, a thinned-out set with the cheap models
+## - solid (< collision_m from agents / loose objects): trunk and rock colliders
+
+const TILE_SHIFT := 2   # 4 macro faces per prop tile (~200 m on the 150 km planet)
+
+var planet: Planet
+var near_m := 350.0
+var far_m := 1000.0
+var collision_m := 60.0
+var far_keep := 6         # far away only every Nth tree is drawn (bigger)
+var detail_m := 150.0     # trees use their detailed model closer than this
+var small_m := 200.0      # bushes, ferns, rocks... are hidden beyond this
+var _budget_ms := 4
+
+var _cache := {}          # macro face -> [types: PackedByteArray, data: PackedFloat32Array]
+var _far_cache := {}      # macro face -> same, the thinned far trees
+var _tiles := {}          # tile -> [state (1 far, 2 near), nodes: Array]
+var _want := {}           # tile -> wanted state
+var _col_faces := {}      # macro face -> true while its props are solid
+var _col_tiles := {}      # tile -> StaticBody3D
+var _timer := 0.0
+var _cam_last := Vector3.INF
+
+## Props drawn right now (near + far), for the HUD and tests.
+var prop_count := 0
+
+
+func setup(p: Planet) -> void:
+	planet = p
+	near_m = Tuning.num("props", "near_distance_m", 350.0)
+	far_m = Tuning.num("props", "far_distance_m", 1000.0)
+	collision_m = Tuning.num("props", "collision_distance_m", 60.0)
+	far_keep = maxi(1, Tuning.integer("props", "far_keep_every", 6))
+	detail_m = Tuning.num("props", "tree_detail_distance_m", 150.0)
+	small_m = Tuning.num("props", "small_prop_view_distance_m", 200.0)
+	_budget_ms = Tuning.integer("props", "build_ms_per_frame", 4)
+
+
+func _physics_process(_delta: float) -> void:
+	if planet == null or planet.building or planet._faces.is_empty():
+		return
+	update_collision()
+
+
+func _process(delta: float) -> void:
+	if planet == null or planet.building or planet._faces.is_empty():
+		return
+	_timer -= delta
+	if _timer <= 0.0:
+		_timer = 0.3
+		update_now()
+	_work(_budget_ms)
+
+
+## Works out which tiles should show props, and which props must be solid.
+func update_now(force := false) -> void:
+	var lod: TerrainLOD = planet.terrain
+	if lod == null:
+		return
+	var cam := get_viewport().get_camera_3d() if is_inside_tree() else null
+	if cam:
+		var cp := cam.global_position
+		var alt := cp.length() - planet.radius
+		if force or _cam_last == Vector3.INF or cp.distance_to(_cam_last) > maxf(3.0, alt * 0.05):
+			_cam_last = cp
+			var want := {}
+			if alt < far_m:
+				for fd in lod._faces_near(cp, far_m):
+					var t: int = fd[0] >> TILE_SHIFT
+					var st := 2 if fd[1] < near_m else 1
+					want[t] = maxi(want.get(t, 0), st)
+			_want = want
+	update_collision()
+	# drop tiles nobody wants any more
+	for t in _tiles.keys():
+		if not _want.has(t):
+			_free_tile(t)
+	# forget generated props far from everyone
+	if _cache.size() > 4000 or _far_cache.size() > 8000:
+		for fi in _cache.keys():
+			if not _want.has(fi >> TILE_SHIFT) and not _col_faces.has(fi):
+				_cache.erase(fi)
+		for fi in _far_cache.keys():
+			if not _want.has(fi >> TILE_SHIFT):
+				_far_cache.erase(fi)
+
+
+var _phys_cache := {}   # watcher id -> [position, faces near it]
+
+
+## Solid trunks and rocks around agents and loose objects (every physics step,
+## a watcher is only looked at again when it moved a few metres).
+func update_collision() -> void:
+	var lod: TerrainLOD = planet.terrain
+	if lod == null:
+		return
+	var seen := {}
+	var moved := false
+	for pt in lod._physics_points():
+		var id: int = pt[0]
+		var p: Vector3 = pt[1]
+		seen[id] = true
+		var c: Array = _phys_cache.get(id, [])
+		if c.is_empty() or (c[0] as Vector3).distance_to(p) > collision_m * 0.25:
+			var faces := PackedInt32Array()
+			for fd in lod._faces_near(p, collision_m):
+				faces.append(fd[0])
+			_phys_cache[id] = [p, faces]
+			moved = true
+	for id in _phys_cache.keys():
+		if not seen.has(id):
+			_phys_cache.erase(id)
+			moved = true
+	if not moved:
+		return
+	var col := {}
+	for id in _phys_cache:
+		for fi in _phys_cache[id][1]:
+			col[fi] = true
+	var changed := {}
+	for fi in _col_faces.keys():
+		if not col.has(fi):
+			_col_faces.erase(fi)
+			changed[fi >> TILE_SHIFT] = true
+	for fi in col:
+		if not _col_faces.has(fi):
+			_col_faces[fi] = true
+			changed[fi >> TILE_SHIFT] = true
+	for t in changed:
+		_build_col_tile(t)
+
+
+## Builds every wanted tile right away (tests, pictures).
+func finish_now() -> void:
+	update_now(true)
+	_work(1000000)
+
+
+func _work(budget_ms: int) -> void:
+	var t0 := Time.get_ticks_msec()
+	# nearest first: near tiles before far ones
+	for pass_state in [2, 1]:
+		for t in _want:
+			if Time.get_ticks_msec() - t0 > budget_ms:
+				_count()
+				return
+			var st: int = _want[t]
+			if st != pass_state:
+				continue
+			if _tiles.has(t) and _tiles[t][0] == st:
+				continue
+			_build_tile(t, st)
+	_count()
+
+
+func _count() -> void:
+	var n := 0
+	for t in _tiles:
+		for node in _tiles[t][1]:
+			if node is MultiMeshInstance3D and node.visibility_range_begin == 0.0:
+				n += node.multimesh.instance_count
+	prop_count = n
+
+
+## Props of one macro face: [types, data] (8 floats each, see Planet).
+func face_props(fi: int) -> Array:
+	if _cache.has(fi):
+		return _cache[fi]
+	var r := planet._grow_face_props(fi, false)
+	_cache[fi] = r
+	return r
+
+
+func _face_far(fi: int) -> Array:
+	if _far_cache.has(fi):
+		return _far_cache[fi]
+	var r := planet._grow_face_props(fi, true)
+	_far_cache[fi] = r
+	return r
+
+
+## Something changed on these faces (editing): grow their props again.
+func refresh_faces(faces: PackedInt32Array) -> void:
+	var tiles := {}
+	for fi in faces:
+		_cache.erase(fi)
+		_far_cache.erase(fi)
+		tiles[fi >> TILE_SHIFT] = true
+	for t in tiles:
+		if _tiles.has(t):
+			var st: int = _tiles[t][0]
+			_free_tile(t)
+			_build_tile(t, st)
+		if _col_tiles.has(t):
+			_build_col_tile(t)
+
+
+func _free_tile(t: int) -> void:
+	if _tiles.has(t):
+		for n in _tiles[t][1]:
+			if is_instance_valid(n):
+				n.queue_free()
+		_tiles.erase(t)
+
+
+func _build_tile(t: int, st: int) -> void:
+	_free_tile(t)
+	var tree_scale := Tuning.num("props", "tree_scale", 1.0)
+	var by_mesh := {}    # mesh name -> Array of [Transform3D, Color]
+	var f0 := t << TILE_SHIFT
+	for fi in range(f0, f0 + (1 << TILE_SHIFT)):
+		var fp: Array = face_props(fi) if st == 2 else _face_far(fi)
+		var types: PackedByteArray = fp[0]
+		var data: PackedFloat32Array = fp[1]
+		for k in types.size():
+			var ti := int(types[k])
+			var pname: String = Planet.PROP_TYPES[ti]
+			var has_far: bool = planet._meshes.has(pname + "_far")
+			if st == 1 and not has_far:
+				continue
+			var xf := planet._face_prop_xf(fi, data, k, ti, tree_scale)
+			var e := [xf, Color(data[k * 8 + 5], data[k * 8 + 6], data[k * 8 + 7])]
+			# near tiles: detailed model up close, cheap one further out
+			var names := [pname + "_far"] if st == 1 else ([pname, pname + "_far"] if has_far else [pname])
+			for mesh_name in names:
+				if not by_mesh.has(mesh_name):
+					by_mesh[mesh_name] = []
+				by_mesh[mesh_name].append(e)
+	var nodes := []
+	if by_mesh.is_empty():
+		_tiles[t] = [st, nodes]
+		return
+	var centre := Vector3.ZERO
+	var cnt := 0
+	for m in by_mesh:
+		for e in by_mesh[m]:
+			centre += e[0].origin
+			cnt += 1
+	centre /= cnt
+	var origin := Transform3D(Basis(), centre)
+	var inv := origin.affine_inverse()
+	var own: Array = planet._meshes.get("own_materials", [])
+	for m in by_mesh:
+		var list: Array = by_mesh[m]
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.use_colors = true
+		mm.mesh = planet._meshes[m]
+		mm.instance_count = list.size()
+		for k in list.size():
+			mm.set_instance_transform(k, inv * list[k][0])
+			mm.set_instance_color(k, list[k][1])
+		var mmi := MultiMeshInstance3D.new()
+		mmi.name = "%s_%d" % [m, t]
+		mmi.multimesh = mm
+		mmi.transform = origin
+		if not own.has(m):
+			mmi.material_override = planet._props_material
+		mmi.material_overlay = WeatherView.overlay_for(m)   # fungi and corals glow at night
+		if st == 1:
+			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		elif m.ends_with("_far"):
+			mmi.visibility_range_begin = detail_m
+			mmi.visibility_range_begin_margin = 20.0
+		elif planet._meshes.has(m + "_far"):
+			mmi.visibility_range_end = detail_m
+			mmi.visibility_range_end_margin = 20.0
+		else:
+			mmi.visibility_range_end = small_m
+			mmi.visibility_range_end_margin = 20.0
+		add_child(mmi)
+		nodes.append(mmi)
+	_tiles[t] = [st, nodes]
+
+
+func _build_col_tile(t: int) -> void:
+	if _col_tiles.has(t) and is_instance_valid(_col_tiles[t]):
+		_col_tiles[t].queue_free()
+	_col_tiles.erase(t)
+	if Tuning.integer("props", "collision", 1) != 1:
+		return
+	var tree_scale := Tuning.num("props", "tree_scale", 1.0)
+	var body := StaticBody3D.new()
+	body.name = "PropCollision_%d" % t
+	body.collision_layer = Planet.TERRAIN_LAYER
+	body.collision_mask = 0
+	var pm := PhysicsMaterial.new()
+	pm.friction = 0.8
+	body.physics_material_override = pm
+	var n := 0
+	var f0 := t << TILE_SHIFT
+	var centre := Vector3.INF
+	for fi in range(f0, f0 + (1 << TILE_SHIFT)):
+		if not _col_faces.has(fi):
+			continue
+		var fp := face_props(fi)
+		var types: PackedByteArray = fp[0]
+		var data: PackedFloat32Array = fp[1]
+		for k in types.size():
+			var ti := int(types[k])
+			var xf := planet._face_prop_xf(fi, data, k, ti, tree_scale)
+			if centre == Vector3.INF:
+				centre = xf.origin
+			var shp := planet._prop_shape(ti, xf)
+			if shp.is_empty():
+				continue
+			var so := body.create_shape_owner(body)
+			body.shape_owner_add_shape(so, shp[0])
+			var local: Transform3D = shp[1]
+			local.origin -= centre
+			body.shape_owner_set_transform(so, local)
+			n += 1
+	if n == 0:
+		body.free()
+		return
+	body.position = centre
+	add_child(body)
+	_col_tiles[t] = body
+
+
+## Props standing within r of pos: [{"type", "xf", "index"}] (index = face * 4096 + k).
+func props_near(pos: Vector3, r: float, types: Array = []) -> Array:
+	var out := []
+	var lod: TerrainLOD = planet.terrain
+	if lod == null:
+		return out
+	var tree_scale := Tuning.num("props", "tree_scale", 1.0)
+	for fd in lod._faces_near(pos, r):
+		var fi: int = fd[0]
+		var fp := face_props(fi)
+		var tp: PackedByteArray = fp[0]
+		var data: PackedFloat32Array = fp[1]
+		for k in tp.size():
+			var pname: String = Planet.PROP_TYPES[tp[k]]
+			if not types.is_empty() and not types.has(pname):
+				continue
+			var xf := planet._face_prop_xf(fi, data, k, int(tp[k]), tree_scale)
+			if xf.origin.distance_to(pos) <= r:
+				out.append({"type": pname, "xf": xf, "index": fi * 4096 + k,
+						"tint": Color(data[k * 8 + 5], data[k * 8 + 6], data[k * 8 + 7])})
+	return out

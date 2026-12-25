@@ -117,15 +117,23 @@ func _rivers() -> void:
 	for fi in range(0, pl._face_wkind.size(), 37):
 		if pl._face_wkind[fi] != 2 or pl._face_wlevel[fi] < 5.0:
 			continue
-		var mid := (pl._vpos(pl._faces[fi * 3]) + pl._vpos(pl._faces[fi * 3 + 1]) + pl._vpos(pl._faces[fi * 3 + 2])) / 3.0
-		if pl.water_at(mid)["depth"] < 1.2:   # deeper than a body can stand in
+		# On the river's centre line (rivers run in a narrow channel inside the face).
+		var rv := -1
+		for k in 3:
+			if pl._vriv[pl._faces[fi * 3 + k]] == 1:
+				rv = pl._faces[fi * 3 + k]
+		if rv < 0:
+			continue
+		var mid := pl.surface_point(pl._verts[rv], false)
+		if pl.water_at(mid, fi)["depth"] < 1.2:   # deeper than a body can stand in
 			continue
 		tried += 1
 		b.place_at(pl.surface_point(mid.normalized(), false))
 		await frames(240)
 		var d: float = pl.water_at(b.global_position)["depth"]
 		var eyes: float = b.eye_transform().origin.length() - b.global_position.length()
-		if b.in_water and d < eyes:
+		# Floating, or standing in the shallow edge of the channel: head out either way.
+		if (b.in_water or (b.is_on_floor() and d < 1.0)) and d < eyes:
 			floated += 1
 		else:
 			note += " [in_water %s, feet %.2f m under]" % [b.in_water, d]
@@ -140,8 +148,10 @@ func _rivers() -> void:
 				out += 1
 				break
 			b.global_position = start
+		if b.in_water:
+			note += " [stuck in river at face %d]" % fi
 		b.controls.reset()
 		if tried >= 8:
 			break
-	check(tried > 0 and floated == tried, "rivers: the body floats with its head out in %d of %d%s" % [floated, tried, note])
+	check(tried > 0 and floated == tried, "rivers: the body floats (or stands) with its head out in %d of %d%s" % [floated, tried, note])
 	check(out == tried, "rivers: it can swim or wade out of %d of %d" % [out, tried])

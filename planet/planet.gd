@@ -63,7 +63,10 @@ var seed_used := 0
 var biome_share := PackedFloat32Array()  # share of the whole surface per Biome (now)
 var climate_share := PackedFloat32Array()  # same, right after generation, before rivers
 var generation_ms := 0
-var prop_count := 0
+## Props drawn right now (they only exist near the camera).
+var prop_count: int:
+	get:
+		return props.prop_count if props else 0
 
 var _verts := PackedVector3Array()   # unit-sphere vertex directions
 var _faces := PackedInt32Array()     # 3 indices per face
@@ -89,6 +92,12 @@ var _material: StandardMaterial3D
 const NO_WATER := -1.0e9
 var _face_wlevel := PackedFloat32Array()  # water surface height (m) or NO_WATER
 var _face_wkind := PackedByteArray()      # 0 none, 1 salty, 2 fresh
+var _face_bank := PackedByteArray()       # river faces: the land biome around them (255 = not a river face)
+var _vriv := PackedByteArray()            # 1 = a river runs through this vertex (its centre line)
+var _vcarve := PackedFloat32Array()       # how deep the river bed was cut at this vertex (m)
+var _riv_w := 6.0                         # half width of a river channel (m)
+var _riv_bank := 5.0                      # width of its banks (m)
+var _riv_water := 1.875                   # water depth over the bed on a river's centre line (m)
 # Props: one entry per object. type index into PROP_TYPES, face, and
 # 8 floats each: u, v, yaw, lean, scale, tint r, g, b.
 ## Order matters: saved worlds store the index. Trees first (index <= 2), new types at the end.
@@ -107,23 +116,20 @@ var _v_adj_start := PackedInt32Array()  # vertex -> neighbour vertices (CSR)
 var _v_adj := PackedInt32Array()
 var _v_face_start := PackedInt32Array() # vertex -> faces (CSR)
 var _v_faces := PackedInt32Array()
-var _chunk_shift := 10       # face >> shift = terrain chunk
-var _prop_chunk_shift := 8   # face >> shift = prop chunk
-var _terrain_nodes := {}     # chunk -> [MeshInstance3D, StaticBody3D, MeshInstance3D water]
-var _prop_nodes := {}        # prop chunk -> Array[MultiMeshInstance3D]
+var terrain: TerrainLOD      # the ground, built in pieces near the camera
+var props: PropStreamer      # trees and rocks, grown near the camera and agents
+var _prop_edits := {}        # macro face -> {"removed": PackedInt32Array, "add_t", "add_d"}
 var _meshes := {}
 var _collider_info := {}     # prop type -> {"kind": "cyl"/"box", ...} measured from its mesh
 var _collider_shapes := {}   # "type:scale" -> Shape3D (shared between props)
 var _water_material: ShaderMaterial
 var _tide_reach := PackedByteArray()  # 1 = dry face that high tide can flood
 var _max_tide := 0.0
-var _terrain_holder: Node3D
-var _prop_holder: Node3D
 
 const WORLD_PATH := "res://world/planet.world"
 ## Bumped when the generator changes what a world means (2 = Hestia biomes).
 ## Older files are not loaded: the game generates a new planet instead.
-const WORLD_VERSION := 3
+const WORLD_VERSION := 4   # 4: 150 km, props grown per face + saved edits
 var old_world_file := false   # a saved world exists but is from an older version
 
 
@@ -177,15 +183,8 @@ func generate(p_seed: int, radius_override := -1.0, subdiv_override := -1) -> vo
 	river_share = 0.0
 	_rules_cache.clear()
 	await _carve_rivers(p_seed)
-	_phase = "Planting trees and rocks"
 	_clear_props_data()
-	var rng := RandomNumberGenerator.new()
-	rng.seed = p_seed + 99
-	var nf := _faces.size() / 3
-	for fi in nf:
-		if (fi & 4095) == 0 and Time.get_ticks_msec() - _last_yield > 40:
-			await _pause(fi, nf)
-		_scatter_on_face(fi, rng, 1.0)
+	_prop_edits = {}
 	from_file = false
 	dirty = true
 	await _build_visuals()
@@ -206,40 +205,28 @@ func _setup_materials() -> void:
 	_water_material.set_shader_parameter("planet_radius", radius)
 
 
-## Builds every node (terrain chunks, water, collision, props) from the data.
+## Builds every node (terrain, water, gravity, prop streaming) from the data.
 func _build_visuals() -> void:
 	for c in get_children():
 		c.queue_free()
-	_terrain_nodes.clear()
-	_prop_nodes.clear()
-	_chunk_shift = 2 * maxi(_subdiv - 2, 0)        # 320 terrain chunks
-	_prop_chunk_shift = 2 * maxi(_subdiv - 3, 0)   # 1280 prop chunks
 	_meshes = PlanetProps.build_all(seed_used)
 	_collider_info.clear()
 	_collider_shapes.clear()
-	_cell_centre = PackedVector3Array()
-	_terrain_holder = Node3D.new()
-	_terrain_holder.name = "Terrain"
-	add_child(_terrain_holder)
-	_prop_holder = Node3D.new()
-	_prop_holder.name = "Props"
-	add_child(_prop_holder)
+	_setup_fine()
 	_build_gravity()
 	_find_tide_reach()
 	_phase = "Building the ground"
-	var n_chunks := (_faces.size() / 3) >> _chunk_shift
-	for ch in n_chunks:
-		if Time.get_ticks_msec() - _last_yield > 40:
-			await _pause(ch, n_chunks)
-		_rebuild_terrain_chunk(ch)
-	_phase = "Placing trees and rocks"
-	var by_chunk := _props_by_chunk()
-	var i := 0
-	for ch in by_chunk:
-		i += 1
-		if Time.get_ticks_msec() - _last_yield > 40:
-			await _pause(i, by_chunk.size())
-		_rebuild_prop_chunk(ch, by_chunk[ch])
+	terrain = TerrainLOD.new()
+	terrain.name = "Terrain"
+	terrain.material = _material
+	terrain.water_material = _water_material
+	terrain.setup(self)
+	add_child(terrain)
+	await terrain.build_all()
+	props = PropStreamer.new()
+	props.name = "Props"
+	props.setup(self)
+	add_child(props)
 	_measure_shares()
 	progress_text = ""
 	building = false
@@ -685,13 +672,13 @@ func _classify_and_shape(p_seed: int) -> void:
 		climate_share[_face_biome[fi]] += area[fi] / total_area
 
 	# --- heights in metres per vertex. Sea level = 0. -------------------------
-	var low_h := Tuning.num("terrain", "lowland_height_m", 12.0)
-	var mtn_h := Tuning.num("terrain", "mountain_height_m", 120.0)
-	var depth_m := Tuning.num("terrain", "ocean_depth_m", 25.0)
-	var peak_h := Tuning.num("terrain", "peak_extra_height_m", 90.0)
-	var plateau_h := Tuning.num("terrain", "plateau_height_m", 26.0)
-	var desert_h := Tuning.num("desert", "height_m", 3.0)
-	var dune_h := Tuning.num("desert", "dune_height_m", 0.6)
+	var low_h := Tuning.num("terrain", "lowland_height_m", 12.0) * _height_k()
+	var mtn_h := Tuning.num("terrain", "mountain_height_m", 120.0) * _height_k()
+	var depth_m := Tuning.num("terrain", "ocean_depth_m", 25.0) * _height_k()
+	var peak_h := Tuning.num("terrain", "peak_extra_height_m", 90.0) * _height_k()
+	var plateau_h := Tuning.num("terrain", "plateau_height_m", 26.0) * _height_k()
+	var desert_h := Tuning.num("desert", "height_m", 3.0) * _height_k()
+	var dune_h := Tuning.num("desert", "dune_height_m", 0.6) * _height_k()
 	var shelf_k := Tuning.num("terrain", "shelf_shape", 1.8)
 	var ramp := Tuning.integer("terrain", "mountain_ramp_rings", 10)
 	var foot := Tuning.integer("terrain", "foothill_rings", 8)
@@ -844,7 +831,7 @@ func _place_volcano(p_seed: int, sea_ring: PackedByteArray) -> void:
 	_volcano_dir = Vector3.ZERO
 	if Tuning.integer("volcano", "enabled", 1) != 1:
 		return
-	volcano_radius_m = Tuning.num("volcano", "radius_m", 130.0)
+	volcano_radius_m = Tuning.num("volcano", "radius_m", 130.0) * _size_k()
 	var nf := _faces.size() / 3
 	var edge := (_verts[_faces[0]] * radius).distance_to(_verts[_faces[1]] * radius)
 	var rng := RandomNumberGenerator.new()
@@ -879,9 +866,9 @@ func _place_volcano(p_seed: int, sea_ring: PackedByteArray) -> void:
 func _raise_volcano() -> void:
 	if _volcano_dir == Vector3.ZERO:
 		return
-	var h := Tuning.num("volcano", "height_m", 95.0)
+	var h := Tuning.num("volcano", "height_m", 95.0) * _height_k()
 	var crater := Tuning.num("volcano", "crater_share", 0.16)
-	var crater_d := Tuning.num("volcano", "crater_depth_m", 14.0)
+	var crater_d := Tuning.num("volcano", "crater_depth_m", 14.0) * _height_k()
 	var ribs := _make_noise(seed_used + 78, 40.0, 2, true)
 	var cone := volcano_radius_m / radius
 	for v in _verts.size():
@@ -1202,13 +1189,14 @@ func _build_adjacency() -> void:
 ## river bed drops steeply the flat water steps look like small waterfalls.
 func _carve_rivers(p_seed: int) -> void:
 	var count := Tuning.integer("rivers", "count", 40)
-	var depth := Tuning.num("rivers", "depth_m", 2.5)
-	var min_src := Tuning.num("rivers", "source_min_height_m", 18.0)
+	var depth := Tuning.num("rivers", "depth_m", 2.5)   # real rivers stay a few m deep, whatever the planet size
+	var min_src := Tuning.num("rivers", "source_min_height_m", 18.0) * _height_k()
 	var rng := RandomNumberGenerator.new()
 	rng.seed = p_seed + 7
 	var nv := _verts.size()
 	var is_river := PackedByteArray(); is_river.resize(nv)
 	var wlev := PackedFloat32Array(); wlev.resize(nv)
+	_reset_river_data()
 	# First the great range's rivers: from just below the snowy peaks, down to
 	# the sea. Later ones join earlier ones, so they grow into river systems.
 	var peak_count := Tuning.integer("mountain_continent", "rivers", 16)
@@ -1293,6 +1281,8 @@ func _carve_one_river(src: int, depth: float, is_river: PackedByteArray,
 		var v := path[k]
 		var b := minf(_vert_elev[v] - depth, prev_bed - 0.05)
 		prev_bed = b
+		if _vcarve.size() == _verts.size():
+			_vcarve[v] = maxf(_vcarve[v], _vert_elev[v] - b)
 		_vert_elev[v] = b
 		wlev[v] = b + depth * 0.75
 		is_river[v] = 1
@@ -1335,41 +1325,111 @@ static func _heap_pop(he: PackedFloat32Array, hv: PackedInt32Array) -> int:
 func _apply_river_faces(is_river: PackedByteArray, wlev: PackedFloat32Array) -> void:
 	var nf := _faces.size() / 3
 	var n_river := 0
+	if _face_bank.size() != nf or _vriv.size() != _verts.size():
+		_reset_river_data()
+	for v in is_river.size():
+		if is_river[v] == 1:
+			_vriv[v] = 1
 	for fi in nf:
-		var sum := 0.0
-		var n := 0
+		# The lowest river spot of the face: a flat water plane any higher would
+		# spill over the banks on steep stretches.
+		var lvl := INF
 		for k in 3:
 			var v := _faces[fi * 3 + k]
 			if is_river[v] == 1:
-				sum += wlev[v]
-				n += 1
-		if n == 0:
+				lvl = minf(lvl, wlev[v])
+		if lvl == INF:
 			continue
-		var lvl := maxf(sum / n, 0.0)
+		lvl = maxf(lvl, 0.0)
 		if _face_wlevel[fi] == NO_WATER or _face_wlevel[fi] < lvl:
 			if _face_wlevel[fi] == NO_WATER:
 				n_river += 1
 			_face_wlevel[fi] = lvl
 			_face_wkind[fi] = 2
-			if _face_biome[fi] != Biome.OCEAN:
+			if _face_biome[fi] != Biome.OCEAN and _face_biome[fi] != Biome.FRESH_WATER:
+				_face_bank[fi] = _face_biome[fi]   # the river cuts a channel through this land
 				_face_biome[fi] = Biome.FRESH_WATER
 	river_share += float(n_river) / nf
+
+
+func _reset_river_data() -> void:
+	_face_bank = PackedByteArray(); _face_bank.resize(_faces.size() / 3); _face_bank.fill(255)
+	_vriv = PackedByteArray(); _vriv.resize(_verts.size())
+	_vcarve = PackedFloat32Array(); _vcarve.resize(_verts.size())
+
+
+## A face a river runs through: water only in a narrow channel, land around it.
+func is_river_face(fi: int) -> bool:
+	return fi < _face_bank.size() and _face_bank[fi] != 255 and _face_biome[fi] == Biome.FRESH_WATER
+
+
+## 0 inside a river channel, 1 on dry land beside it (smooth over the banks).
+## x = unit direction of a point in face fi.
+func river_t(fi: int, x: Vector3, bank := -1.0) -> float:
+	return smoothstep(_riv_w, _riv_w + (_riv_bank if bank < 0.0 else bank), river_near(fi, x).x)
+
+
+## Height (m above sea) of a river's water at a point of river face fi: it runs
+## downhill along the centre line instead of lying flat over the face.
+func river_level(fi: int, x: Vector3) -> float:
+	return river_near(fi, x).y + _riv_water
+
+
+## Distance (m) from a point of face fi to the nearest river centre line, and the
+## river bed height (m) at that nearest spot.
+func river_near(fi: int, x: Vector3) -> Vector2:
+	var p := x * radius
+	var best := INF
+	var bed := 0.0
+	for k in 3:
+		var v := _faces[fi * 3 + k]
+		if _vriv[v] == 0:
+			continue
+		var a := _verts[v] * radius
+		var dv := p.distance_to(a)
+		if dv < best:
+			best = dv
+			bed = _vert_elev[v]
+		for j in range(_v_face_start[v] * 2, _v_face_start[v + 1] * 2):
+			var nb := _v_adj[j]
+			if _vriv[nb] == 1:
+				var bb := _verts[nb] * radius
+				var ab := bb - a
+				var q := clampf((p - a).dot(ab) / maxf(ab.length_squared(), 0.0001), 0.0, 1.0)
+				var d := p.distance_to(a + ab * q)
+				if d < best:
+					best = d
+					bed = lerpf(_vert_elev[v], _vert_elev[nb], q)
+	return Vector2(best, bed)
 
 
 # ---------------------------------------------------------------- terrain chunks
 
 func _face_color(fi: int, a: Vector3, b: Vector3, c: Vector3, snow_h: float) -> Color:
 	var fb := int(_face_biome[fi])
-	var col: Color = GROUND_COLORS[fb]
+	var col := _face_base_color(fi)
 	# Darker steep slopes, snow on the highest rock, tiny fixed random shade.
 	var up := ((a + b + c) / 3.0).normalized()
 	var steep := 1.0 - absf((b - a).cross(c - a).normalized().dot(up))
 	col = col.darkened(clampf(steep * 0.6, 0.0, 0.35))
 	var h := ((a + b + c) / 3.0).length() - radius
-	if fb == Biome.ROCK and h > snow_h:
+	if (fb == Biome.ROCK) and h > snow_h:
 		col = SNOW_COLOR
-	elif fb == Biome.GRASS and h < 0.8:
-		col = SAND_COLOR.darkened(clampf(steep * 0.6, 0.0, 0.35))   # beaches
+	var shade := 0.95 + 0.1 * fposmod(sin(fi * 12.9898) * 43758.5453, 1.0)
+	col = col * shade
+	col.a = 1.0
+	return col
+
+
+## Ground colour of a face from its biome, climate and height (no shading).
+func _face_base_color(fi: int) -> Color:
+	var fb := int(_face_biome[fi])
+	if is_river_face(fi):
+		fb = _face_bank[fi]   # land colour; the channel itself is darkened in fine_color
+	var col: Color = GROUND_COLORS[fb]
+	var h := (_vert_elev[_faces[fi * 3]] + _vert_elev[_faces[fi * 3 + 1]] + _vert_elev[_faces[fi * 3 + 2]]) / 3.0
+	if fb == Biome.GRASS and h < 0.8 * _height_k():
+		col = SAND_COLOR   # beaches
 	elif fb == Biome.GRASS or fb == Biome.FOREST:
 		var t := _face_temp[fi]
 		if t < 0.45:
@@ -1377,83 +1437,35 @@ func _face_color(fi: int, a: Vector3, b: Vector3, c: Vector3, snow_h: float) -> 
 		elif t > 0.85:
 			col = col.lerp(Color(0.62, 0.62, 0.30), clampf((t - 0.85) * 1.6, 0.0, 0.4))
 	if _volcano_dir != Vector3.ZERO and fb != Biome.VOLCANO and fb != Biome.OCEAN:
-		var rich := volcanic_soil(a + b + c)
+		var c := (_verts[_faces[fi * 3]] + _verts[_faces[fi * 3 + 1]] + _verts[_faces[fi * 3 + 2]])
+		var rich := volcanic_soil(c)
 		if rich > 0.0:
 			col = col.lerp(RICH_SOIL, rich * 0.6)
-	var shade := 0.95 + 0.1 * fposmod(sin(fi * 12.9898) * 43758.5453, 1.0)
-	col = col * shade
 	col.a = 1.0
 	return col
 
 
-## (Re)builds the ground mesh, collision and water of one terrain chunk.
-func _rebuild_terrain_chunk(ch: int) -> void:
-	if _terrain_nodes.has(ch):
-		for n in _terrain_nodes[ch]:
-			if is_instance_valid(n):
-				n.queue_free()
-	var f0 := ch << _chunk_shift
-	var f1 := (ch + 1) << _chunk_shift
-	var count := f1 - f0
-	var snow_h := Tuning.num("terrain", "snow_line_m", 92.0)
-	var verts := PackedVector3Array(); verts.resize(count * 3)
-	var norms := PackedVector3Array(); norms.resize(count * 3)
-	var cols := PackedColorArray(); cols.resize(count * 3)
-	var wv := PackedVector3Array(); wv.resize(count * 3)
-	var wn := PackedVector3Array(); wn.resize(count * 3)
-	var wc := PackedColorArray(); wc.resize(count * 3)
+## Water triangles of macro faces f0..f1 (seas, lakes, rivers, and beaches the
+## tide can flood), or null if there is none.
+func _water_mesh(f0: int, f1: int, fine: Dictionary = {}) -> ArrayMesh:
+	var wv := PackedVector3Array()
+	var wn := PackedVector3Array()
+	var wc := PackedColorArray()
 	var wused := 0
 	for fi in range(f0, f1):
-		var ia := _faces[fi * 3]
-		var ib := _faces[fi * 3 + 1]
-		var ic := _faces[fi * 3 + 2]
-		var a := _vpos(ia)
-		var b := _vpos(ib)
-		var c := _vpos(ic)
-		_put_tri(verts, norms, cols, (fi - f0) * 3, a, b, c, _face_color(fi, a, b, c, snow_h))
 		var wl := _face_wlevel[fi]
 		if wl == NO_WATER and _tide_reach[fi] == 1:
 			wl = 0.0  # hidden under the beach until the tide lifts it
-		if wl != NO_WATER:
-			var r := radius + wl
-			_put_tri(wv, wn, wc, wused, _verts[ia] * r, _verts[ib] * r, _verts[ic] * r,
-					FRESH_COLOR if _face_wkind[fi] == 2 else OCEAN_COLOR)
-			wused += 3
-	var nodes := []
-	var mi := MeshInstance3D.new()
-	mi.name = "Ground_%d" % ch
-	mi.mesh = _arrays_mesh(verts, norms, cols)
-	mi.material_override = _material
-	_terrain_holder.add_child(mi)
-	nodes.append(mi)
-
-	var body := StaticBody3D.new()
-	body.name = "Collision_%d" % ch
-	body.collision_layer = TERRAIN_LAYER
-	body.collision_mask = 0
-	var ground_mat := PhysicsMaterial.new()
-	ground_mat.friction = Tuning.num("world", "ground_friction", 0.9)
-	ground_mat.rough = true
-	body.physics_material_override = ground_mat
-	var shape := ConcavePolygonShape3D.new()
-	shape.backface_collision = true
-	shape.set_faces(verts)
-	var cs := CollisionShape3D.new()
-	cs.shape = shape
-	body.add_child(cs)
-	_terrain_holder.add_child(body)
-	nodes.append(body)
-
-	if wused > 0:
-		wv.resize(wused); wn.resize(wused); wc.resize(wused)
-		var w := MeshInstance3D.new()
-		w.name = "Water_%d" % ch
-		w.mesh = _arrays_mesh(wv, wn, wc)
-		w.material_override = _water_material
-		w.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		_terrain_holder.add_child(w)
-		nodes.append(w)
-	_terrain_nodes[ch] = nodes
+		if wl == NO_WATER or (fine.has(fi) and is_river_face(fi)):
+			continue   # (near the camera rivers get their own water, see TerrainLOD)
+		var r := radius + wl
+		wv.resize(wused + 3); wn.resize(wused + 3); wc.resize(wused + 3)
+		_put_tri(wv, wn, wc, wused, _verts[_faces[fi * 3]] * r, _verts[_faces[fi * 3 + 1]] * r,
+				_verts[_faces[fi * 3 + 2]] * r, FRESH_COLOR if _face_wkind[fi] == 2 else OCEAN_COLOR)
+		wused += 3
+	if wused == 0:
+		return null
+	return _arrays_mesh(wv, wn, wc)
 
 
 ## Called by the sky every frame: where the moons and the star pull the sea.
@@ -1555,16 +1567,18 @@ func _rules() -> Dictionary:
 
 
 func _clear_props_data() -> void:
-	_chunk_props = {}
 	_prop_type = PackedByteArray()
 	_prop_face = PackedInt32Array()
 	_prop_data = PackedFloat32Array()
 
 
 ## Adds props to one face following its biome's rules (`mult` scales density).
-func _scatter_on_face(fi: int, rng: RandomNumberGenerator, mult: float) -> void:
+func _scatter_on_face(fi: int, rng: RandomNumberGenerator, mult: float, trees_only := false) -> void:
 	var b := int(_face_biome[fi])
-	var under_water := _face_wlevel[fi] != NO_WATER
+	var river := is_river_face(fi)
+	if river:
+		b = _face_bank[fi]   # plants grow on the banks, not in the channel
+	var under_water := _face_wlevel[fi] != NO_WATER and not river
 	if under_water and b != Biome.OCEAN:
 		return
 	var rules := _rules()
@@ -1586,6 +1600,8 @@ func _scatter_on_face(fi: int, rng: RandomNumberGenerator, mult: float) -> void:
 		if rule[2] and flatness < 0.8:
 			continue
 		var pname: String = rule[0]
+		if trees_only and not _meshes.has(pname + "_far") and pname != "tree":
+			continue
 		if pname == "coral" and (depth < 0.8 or depth > 7.0):
 			continue
 		if pname == "kelp" and (depth < 3.0 or depth > 22.0):
@@ -1614,6 +1630,10 @@ func _scatter_on_face(fi: int, rng: RandomNumberGenerator, mult: float) -> void:
 				v = 1.0 - v
 			var sc := rng.randf_range(0.7, 1.3)
 			var col := Color(rng.randf_range(0.85, 1.1), rng.randf_range(0.88, 1.08), rng.randf_range(0.85, 1.05))
+			if river:
+				var x := (pa * (1.0 - u - v) + pb * u + pc * v).normalized()
+				if river_t(fi, x) < 0.95:
+					continue
 			if pname == "kelp":
 				sc = clampf(depth * rng.randf_range(0.55, 0.9) / 4.0, 0.4, 3.0)  # stays under the surface
 			elif pname == "coral":
@@ -1625,6 +1645,8 @@ func _scatter_on_face(fi: int, rng: RandomNumberGenerator, mult: float) -> void:
 				col = Color(col.r * isl[0] * dark, col.g * isl[1] * dark, col.b * isl[2] * dark)
 			if t <= 2 or pname == "cactus":
 				sc *= isl[4]
+			if trees_only:
+				sc *= 1.15   # the few far trees stand in for many
 			_prop_type.append(t)
 			_prop_face.append(fi)
 			_prop_data.append_array(PackedFloat32Array([u, v, rng.randf() * TAU,
@@ -1673,161 +1695,118 @@ func _prop_transform(i: int, tree_scale: float) -> Transform3D:
 	return Transform3D(basis.scaled_local(Vector3(s, s, s)), pos - up * 0.15)
 
 
-func _props_by_chunk() -> Dictionary:
-	var out := {}
-	for i in _prop_type.size():
-		var ch := _prop_face[i] >> _prop_chunk_shift
-		if not out.has(ch):
-			out[ch] = PackedInt32Array()
-		out[ch].append(i)
-	prop_count = _prop_type.size()
-	_chunk_props = out
-	return out
-
-
-var _chunk_props := {}   # prop chunk -> prop indices (kept by _props_by_chunk)
-
-
-## Trees, rocks, ferns... standing within r metres of pos, for code that adds
-## life to the props near agents (e.g. physics vines on jungle trees).
-## Each entry: {"type": "jungle", "xf": Transform3D (planet space), "index": i}.
+## Props near a point (trees, rocks, ferns...), grown on demand. For code that
+## adds life near agents (e.g. physics vines on jungle trees).
+## Each entry: {"type": "jungle", "xf": Transform3D (planet space), "index": id}.
 ## `types` = only these prop names (empty = all).
 func props_near(pos: Vector3, r: float, types: Array = []) -> Array:
-	var out := []
-	if building:
-		return out
-	if _chunk_props.is_empty() and not _prop_type.is_empty():
-		_props_by_chunk()
-	var tree_scale := Tuning.num("props", "tree_scale", 1.0)
-	for c in detail_cells_near(pos, r):
-		for i in _chunk_props.get(c, PackedInt32Array()):
-			var pname: String = PROP_TYPES[_prop_type[i]]
-			if not types.is_empty() and not types.has(pname):
-				continue
-			if _prop_position(i).distance_to(pos) <= r:
-				out.append({"type": pname, "xf": _prop_transform(i, tree_scale), "index": i})
-	return out
+	if building or props == null:
+		return []
+	return props.props_near(pos, r, types)
 
 
-## (Re)builds the MultiMeshes of one prop chunk. Trees get a detailed model up
-## close and a cheap one further away; the switch happens per chunk (~150 m).
-func _rebuild_prop_chunk(ch: int, idx: PackedInt32Array) -> void:
-	if _prop_nodes.has(ch):
-		for n in _prop_nodes[ch]:
-			if is_instance_valid(n):
-				n.queue_free()
-	_prop_nodes.erase(ch)
-	if idx.is_empty():
-		return
-	var tree_scale := Tuning.num("props", "tree_scale", 1.0)
-	var small_dist := Tuning.num("props", "small_prop_view_distance_m", 700.0)
-	var swap := Tuning.num("props", "tree_detail_distance_m", 400.0)
-	var own: Array = _meshes.get("own_materials", [])
-	# chunk centre, so visibility distances are measured from the right place
-	var centre := Vector3.ZERO
-	for i in idx:
-		centre += _prop_position(i)
-	centre /= idx.size()
-	var by_type := {}
-	for i in idx:
-		var t := int(_prop_type[i])
-		if not by_type.has(t):
-			by_type[t] = []
-		by_type[t].append(i)
-	var nodes := []
-	var origin := Transform3D(Basis(), centre)
-	var inv := origin.affine_inverse()
-	for t in by_type:
-		var pname: String = PROP_TYPES[t]
-		var list: Array = by_type[t]
-		var variants := [[pname, 0.0, 0.0]]
-		if _meshes.has(pname + "_far"):
-			variants = [[pname, 0.0, swap], [pname + "_far", swap, 0.0]]
-		elif ["bush", "rock", "coral", "kelp", "fern", "moss", "log", "obsidian"].has(pname):
-			variants = [[pname, 0.0, small_dist]]
-		for vi in variants:
-			var mm := MultiMesh.new()
-			mm.transform_format = MultiMesh.TRANSFORM_3D
-			mm.use_colors = true
-			mm.mesh = _meshes[vi[0]]
-			mm.instance_count = list.size()
-			for k in list.size():
-				var i: int = list[k]
-				mm.set_instance_transform(k, inv * _prop_transform(i, tree_scale))
-				mm.set_instance_color(k, Color(_prop_data[i * 8 + 5], _prop_data[i * 8 + 6], _prop_data[i * 8 + 7]))
-			var mmi := MultiMeshInstance3D.new()
-			mmi.name = "%s_%d" % [vi[0], ch]
-			mmi.multimesh = mm
-			mmi.transform = origin
-			if not own.has(vi[0]):
-				mmi.material_override = _props_material
-			mmi.material_overlay = WeatherView.overlay_for(vi[0])   # fungi and corals glow at night
-			mmi.visibility_range_begin = vi[1]
-			mmi.visibility_range_end = vi[2]
-			if vi[1] > 0.0:
-				mmi.visibility_range_begin_margin = 30.0
-			if vi[2] > 0.0:
-				mmi.visibility_range_end_margin = 30.0
-			_prop_holder.add_child(mmi)
-			nodes.append(mmi)
-	var body := _prop_collision(ch, idx, tree_scale)
-	if body:
-		nodes.append(body)
-	_prop_nodes[ch] = nodes
+## Grows the props of one macro face from its hash (the same every time), then
+## applies the hand edits. far = only trees, thinned out, for the far view.
+func _grow_face_props(fi: int, far: bool) -> Array:
+	var keep_t := _prop_type
+	var keep_f := _prop_face
+	var keep_d := _prop_data
+	_prop_type = PackedByteArray()
+	_prop_face = PackedInt32Array()
+	_prop_data = PackedFloat32Array()
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash(fi * 7919 + seed_used * 104729 + (13 if far else 0))
+	var thin := float(maxi(1, Tuning.integer("props", "far_keep_every", 6)))
+	_scatter_on_face(fi, rng, 1.0 / thin if far else 1.0, far)
+	var types := _prop_type
+	var data := _prop_data
+	_prop_type = keep_t
+	_prop_face = keep_f
+	_prop_data = keep_d
+	if not far and _prop_edits.has(fi):
+		var e: Dictionary = _prop_edits[fi]
+		var removed: PackedInt32Array = e.get("removed", PackedInt32Array())
+		if not removed.is_empty():
+			var t2 := PackedByteArray()
+			var d2 := PackedFloat32Array()
+			for k in types.size():
+				if not removed.has(k):
+					t2.append(types[k])
+					d2.append_array(data.slice(k * 8, k * 8 + 8))
+			types = t2
+			data = d2
+		types.append_array(e.get("add_t", PackedByteArray()))
+		data.append_array(e.get("add_d", PackedFloat32Array()))
+	return [types, data]
 
 
-# ---------------------------------------------------------------- prop collision
+## For tools that want "all the props" (the phone export): fills the old flat
+## prop lists with the props of every `every`-th macro face (edits included).
+func sample_props(every: int) -> void:
+	_clear_props_data()
+	for fi in range(0, _faces.size() / 3, maxi(1, every)):
+		var fp := _grow_face_props(fi, false)
+		var tp: PackedByteArray = fp[0]
+		for k in tp.size():
+			_prop_type.append(tp[k])
+			_prop_face.append(fi)
+		_prop_data.append_array(fp[1])
 
-## One static body per prop chunk: tree trunks and cacti are cylinders, rocks are
-## boxes, bushes have none (you push through them). Sizes are measured from the
-## meshes, so Blender models get matching collision automatically.
-## Terrain layer, so bodies, loose objects and ropes all bump into them.
-func _prop_collision(ch: int, idx: PackedInt32Array, tree_scale: float) -> StaticBody3D:
-	if Tuning.integer("props", "collision", 1) != 1:
-		return null
-	var body := StaticBody3D.new()
-	body.name = "PropCollision_%d" % ch
-	body.collision_layer = TERRAIN_LAYER
-	body.collision_mask = 0
-	var pm := PhysicsMaterial.new()
-	pm.friction = 0.8
-	body.physics_material_override = pm
+
+## Roughly how many props the whole planet grows (from a sample of faces).
+func estimate_prop_total() -> int:
+	var nf := _faces.size() / 3
+	var step := maxi(1, nf / 2000)
 	var n := 0
-	for i in idx:
-		var t := int(_prop_type[i])
-		var info := _collider_for(t)
-		if info.is_empty():
-			continue
-		var xf := _prop_transform(i, tree_scale)
-		var b := xf.basis.orthonormalized()
-		var q := snappedf(xf.basis.get_scale().x, 0.05)
-		var key := "%d:%.2f" % [t, q]
-		var shape: Shape3D = _collider_shapes.get(key)
-		var centre: Vector3
-		if info["kind"] == "cyl":
-			if shape == null:
-				var cyl := CylinderShape3D.new()
-				cyl.radius = info["r"] * q
-				cyl.height = info["h"] * q
-				shape = cyl
-			centre = xf.origin + b.y * (info["h"] * q * 0.5)
-		else:
-			if shape == null:
-				var box := BoxShape3D.new()
-				box.size = info["size"] * q
-				shape = box
-			centre = xf.origin + b * (info["centre"] * q)
-		_collider_shapes[key] = shape
-		# One shape owner per prop (no extra nodes, so 50k props stay cheap).
-		var so := body.create_shape_owner(body)
-		body.shape_owner_add_shape(so, shape)
-		body.shape_owner_set_transform(so, Transform3D(b, centre))
-		n += 1
-	if n == 0:
-		body.free()
-		return null
-	_prop_holder.add_child(body)
-	return body
+	var faces := 0
+	for fi in range(0, nf, step):
+		n += (_grow_face_props(fi, false)[0] as PackedByteArray).size()
+		faces += 1
+	return int(float(n) / maxi(faces, 1) * nf)
+
+
+## Where prop k of a face's prop list stands (on the fine ground).
+func _face_prop_xf(fi: int, data: PackedFloat32Array, k: int, ti: int, tree_scale: float) -> Transform3D:
+	var u := data[k * 8]
+	var v := data[k * 8 + 1]
+	var w := Vector3(1.0 - u - v, u, v)
+	var d := (_verts[_faces[fi * 3]] * w.x + _verts[_faces[fi * 3 + 1]] * w.y + _verts[_faces[fi * 3 + 2]] * w.z).normalized()
+	var pos := d * (radius + fine_height(fi, w, d))
+	var side := d.cross(Vector3.UP if absf(d.y) < 0.9 else Vector3.RIGHT).normalized()
+	var basis := Basis(side, d, side.cross(d)).rotated(d, data[k * 8 + 2])
+	basis = basis.rotated(side, data[k * 8 + 3])  # slight lean
+	var s := data[k * 8 + 4]
+	if ti <= 2 or ti == 9 or ti == 12 or ti == 13:  # trees
+		s *= tree_scale
+	return Transform3D(basis.scaled_local(Vector3(s, s, s)), pos - d * 0.15)
+
+
+## Collision shape for a prop: [Shape3D, Transform3D in planet space] or [].
+## Trunks and cacti are cylinders, rocks and logs boxes, bushes and ferns none.
+func _prop_shape(ti: int, xf: Transform3D) -> Array:
+	var info := _collider_for(ti)
+	if info.is_empty():
+		return []
+	var b := xf.basis.orthonormalized()
+	var q := snappedf(xf.basis.get_scale().x, 0.05)
+	var key := "%d:%.2f" % [ti, q]
+	var shape: Shape3D = _collider_shapes.get(key)
+	var centre: Vector3
+	if info["kind"] == "cyl":
+		if shape == null:
+			var cyl := CylinderShape3D.new()
+			cyl.radius = info["r"] * q
+			cyl.height = info["h"] * q
+			shape = cyl
+		centre = xf.origin + b.y * (info["h"] * q * 0.5)
+	else:
+		if shape == null:
+			var box := BoxShape3D.new()
+			box.size = info["size"] * q
+			shape = box
+		centre = xf.origin + b * (info["centre"] * q)
+	_collider_shapes[key] = shape
+	return [shape, Transform3D(b, centre)]
 
 
 func _collider_for(t: int) -> Dictionary:
@@ -1877,7 +1856,8 @@ func save_world(path := WORLD_PATH) -> Error:
 		"gravity": surface_gravity,
 		"elev": _vert_elev, "biome": _face_biome, "temp": _face_temp,
 		"wlevel": _face_wlevel, "wkind": _face_wkind,
-		"ptype": _prop_type, "pface": _prop_face, "pdata": _prop_data,
+		"bank": _face_bank, "vriv": _vriv, "vcarve": _vcarve,
+		"prop_edits": _prop_edits,
 		"climate_share": climate_share, "river_share": river_share,
 		"desert_centre": _desert_centre, "mount_centre": _mount_centre,
 		"volcano_dir": _volcano_dir, "volcano_radius": volcano_radius_m,
@@ -1918,9 +1898,13 @@ func load_world(path := WORLD_PATH) -> bool:
 	_face_temp = d.temp
 	_face_wlevel = d.wlevel
 	_face_wkind = d.wkind
-	_prop_type = d.ptype
-	_prop_face = d.pface
-	_prop_data = d.pdata
+	_reset_river_data()
+	if d.has("bank"):
+		_face_bank = d.bank
+		_vriv = d.vriv
+		_vcarve = d.vcarve
+	_clear_props_data()
+	_prop_edits = d.get("prop_edits", {})
 	climate_share = d.get("climate_share", PackedFloat32Array())
 	river_share = d.get("river_share", 0.0)
 	_desert_centre = d.get("desert_centre", Vector3.ZERO)
@@ -1945,6 +1929,7 @@ func load_world(path := WORLD_PATH) -> bool:
 
 ## Vertices within `radius_m` of `center` (on the sphere) with a 0..1 falloff.
 func _verts_near(center: Vector3, radius_m: float) -> Array:
+	radius_m = maxf(radius_m, _macro_edge * 1.2)   # always catch some corners
 	var dir := center.normalized()
 	var max_angle := radius_m / radius
 	var cos_r := cos(max_angle)
@@ -2015,9 +2000,8 @@ func paint_biome(center: Vector3, radius_m: float, biome: int) -> void:
 		changed.append(fi)
 	if changed.is_empty():
 		return
-	_remove_props_on_faces(changed)
 	for fi in changed:
-		_scatter_on_face(fi, rng, 1.0)
+		_prop_edits.erase(fi)   # props grow again from the new biome
 	_after_edit(changed)
 
 
@@ -2025,17 +2009,49 @@ func paint_biome(center: Vector3, radius_m: float, biome: int) -> void:
 func edit_props(center: Vector3, radius_m: float, add: bool) -> void:
 	var near := _verts_near(center, radius_m)
 	var faces := _faces_of_verts(near[0])
-	if add:
-		var rng := RandomNumberGenerator.new()
-		rng.randomize()
-		for fi in faces:
+	var tree_scale := Tuning.num("props", "tree_scale", 1.0)
+	for fi in faces:
+		var e: Dictionary = _prop_edits.get(fi, {})
+		if add:
+			var keep_t := _prop_type
+			var keep_d := _prop_data
+			_prop_type = PackedByteArray()
+			_prop_data = PackedFloat32Array()
+			var rng := RandomNumberGenerator.new()
+			rng.randomize()
 			_scatter_on_face(fi, rng, 0.5)
-	else:
-		var keep := PackedByteArray(); keep.resize(_prop_type.size()); keep.fill(1)
-		for i in _prop_type.size():
-			if _prop_position(i).distance_to(center) < radius_m:
-				keep[i] = 0
-		_filter_props(keep)
+			var at: PackedByteArray = e.get("add_t", PackedByteArray())
+			var ad: PackedFloat32Array = e.get("add_d", PackedFloat32Array())
+			at.append_array(_prop_type)
+			ad.append_array(_prop_data)
+			e["add_t"] = at
+			e["add_d"] = ad
+			_prop_type = keep_t
+			_prop_data = keep_d
+		else:
+			# grown props: remember which ones are gone; added ones: drop them
+			var saved: Dictionary = _prop_edits.get(fi, {})
+			_prop_edits.erase(fi)
+			var raw := _grow_face_props(fi, false)
+			_prop_edits[fi] = saved
+			var rt: PackedByteArray = raw[0]
+			var rd: PackedFloat32Array = raw[1]
+			var removed: PackedInt32Array = e.get("removed", PackedInt32Array())
+			for k in rt.size():
+				if not removed.has(k) and _face_prop_xf(fi, rd, k, rt[k], tree_scale).origin.distance_to(center) < radius_m:
+					removed.append(k)
+			e["removed"] = removed
+			var at: PackedByteArray = e.get("add_t", PackedByteArray())
+			var ad: PackedFloat32Array = e.get("add_d", PackedFloat32Array())
+			var nt := PackedByteArray()
+			var nd := PackedFloat32Array()
+			for k in at.size():
+				if _face_prop_xf(fi, ad, k, at[k], tree_scale).origin.distance_to(center) >= radius_m:
+					nt.append(at[k])
+					nd.append_array(ad.slice(k * 8, k * 8 + 8))
+			e["add_t"] = nt
+			e["add_d"] = nd
+		_prop_edits[fi] = e
 	_after_edit(faces, false)
 
 
@@ -2074,29 +2090,15 @@ func add_river(center: Vector3) -> bool:
 	return true
 
 
+## Removes every prop on these faces (now under water, river carved...).
 func _remove_props_on_faces(faces: PackedInt32Array) -> void:
-	var fs := {}
 	for fi in faces:
-		fs[fi] = true
-	var keep := PackedByteArray(); keep.resize(_prop_type.size()); keep.fill(1)
-	for i in _prop_type.size():
-		if fs.has(_prop_face[i]):
-			keep[i] = 0
-	_filter_props(keep)
-
-
-func _filter_props(keep: PackedByteArray) -> void:
-	var t := PackedByteArray()
-	var f := PackedInt32Array()
-	var d := PackedFloat32Array()
-	for i in keep.size():
-		if keep[i] == 1:
-			t.append(_prop_type[i])
-			f.append(_prop_face[i])
-			d.append_array(_prop_data.slice(i * 8, i * 8 + 8))
-	_prop_type = t
-	_prop_face = f
-	_prop_data = d
+		_prop_edits.erase(fi)
+		var raw := _grow_face_props(fi, false)
+		var all := PackedInt32Array()
+		for k in (raw[0] as PackedByteArray).size():
+			all.append(k)
+		_prop_edits[fi] = {"removed": all}
 
 
 ## After any edit: fix water on the touched faces, drop props that are now
@@ -2127,82 +2129,77 @@ func _after_edit(faces: PackedInt32Array, fix_water := true) -> void:
 		if not drowned.is_empty():
 			_remove_props_on_faces(drowned)
 	_update_tide_reach(faces)
-	var tchunks := {}
-	var pchunks := {}
-	for fi in faces:
-		tchunks[fi >> _chunk_shift] = true
-		pchunks[fi >> _prop_chunk_shift] = true
-	for ch in tchunks:
-		_rebuild_terrain_chunk(ch)
-	var by_chunk := _props_by_chunk()
-	for ch in pchunks:
-		_rebuild_prop_chunk(ch, by_chunk.get(ch, PackedInt32Array()))
+	if terrain:
+		terrain.refresh_faces(faces)
+	if props:
+		props.refresh_faces(faces)
 	_measure_shares()
 	dirty = true
-	detail_cells_changed.emit(pchunks.keys())
+	var cells := {}
+	var sh := _detail_shift()
+	for fi in faces:
+		cells[fi >> sh] = true
+	detail_cells_changed.emit(cells.keys())
 
 
 # ----------------------------------------- detail source (for DetailScatter)
-# DetailScatter only uses these two calls, so the future chunk-LOD terrain can
-# feed it by offering the same two functions. A "cell" is any int id; here it
-# is a prop chunk (~150 m across).
+# DetailScatter only uses these two calls. A "cell" is a group of macro faces
+# about 100 m across (one face on the 150 km planet).
 
-var _cell_centre := PackedVector3Array()
-var _cell_radius := PackedFloat32Array()
+func _detail_shift() -> int:
+	var k := int(round(log(100.0 / maxf(_macro_edge, 1.0)) / log(2.0)))
+	return 2 * clampi(k, 0, _subdiv)
 
 
 ## Cells whose ground may lie within r metres of pos.
 func detail_cells_near(pos: Vector3, r: float) -> PackedInt32Array:
 	var out := PackedInt32Array()
-	if building or _faces.is_empty():
+	if building or terrain == null or _faces.is_empty():
 		return out
-	var n_cells := (_faces.size() / 3) >> _prop_chunk_shift
-	if _cell_centre.size() != n_cells:
-		_cell_centre.resize(n_cells)
-		_cell_radius.resize(n_cells)
-		for c in n_cells:
-			var f0 := c << _prop_chunk_shift
-			var f1 := (c + 1) << _prop_chunk_shift
-			var cen := Vector3.ZERO
-			for fi in range(f0, f1, 16):
-				cen += _verts[_faces[fi * 3]]
-			cen = cen.normalized() * radius
-			var rr := 0.0
-			for fi in range(f0, f1, 4):
-				rr = maxf(rr, (_verts[_faces[fi * 3]] * radius).distance_to(cen))
-			_cell_centre[c] = cen
-			_cell_radius[c] = rr + 10.0
-	for c in n_cells:
-		if _cell_centre[c].distance_to(pos) < r + _cell_radius[c]:
+	if pos.length() - radius > r + 50.0:
+		return out
+	var seen := {}
+	var sh := _detail_shift()
+	for fd in terrain._faces_near(pos, r):
+		var c: int = fd[0] >> sh
+		if not seen.has(c):
+			seen[c] = true
 			out.append(c)
 	return out
 
 
-## Ground triangles of one cell: {"tris": 3 corners per face (planet space),
-## "biome": per face, "wet": 1 = under water, 2 = beach}.
+## Fine ground triangles of one cell: {"tris": 3 corners per triangle (planet
+## space), "biome": per triangle, "wet": 1 = under water, 2 = beach}.
 func detail_cell_data(cell: int) -> Dictionary:
-	var f0 := cell << _prop_chunk_shift
-	var f1 := mini((cell + 1) << _prop_chunk_shift, _faces.size() / 3)
-	var tris := PackedVector3Array(); tris.resize((f1 - f0) * 3)
-	var bio := PackedByteArray(); bio.resize(f1 - f0)
-	var wet := PackedByteArray(); wet.resize(f1 - f0)
-	for fi in range(f0, f1):
-		var k := fi - f0
-		tris[k * 3] = _vpos(_faces[fi * 3])
-		tris[k * 3 + 1] = _vpos(_faces[fi * 3 + 1])
-		tris[k * 3 + 2] = _vpos(_faces[fi * 3 + 2])
-		bio[k] = _face_biome[fi]
+	var tris := PackedVector3Array()
+	var bio := PackedByteArray()
+	var wet := PackedByteArray()
+	var lv := terrain._max_level
+	var beach := 0.8 * _height_k()
+	var sh := _detail_shift()
+	for fi in range(cell << sh, (cell + 1) << sh):
+		var ff: Array = terrain.fine_face(fi, lv)
+		var ft: PackedVector3Array = ff[0]
+		tris.append_array(ft)
+		var b := _face_biome[fi]
+		var wf := 0
 		if _face_wlevel[fi] != NO_WATER:
-			wet[k] = 1
-		elif _face_biome[fi] == Biome.GRASS and (tris[k * 3] + tris[k * 3 + 1] + tris[k * 3 + 2]).length() / 3.0 - radius < 0.8:
-			wet[k] = 2
+			wf = 1
+		for k in ft.size() / 3:
+			bio.append(b)
+			var wk := wf
+			if wk == 1:
+				var cen := (ft[k * 3] + ft[k * 3 + 1] + ft[k * 3 + 2]) / 3.0
+				var h := cen.length() - radius
+				var wl := river_level(fi, cen.normalized()) if is_river_face(fi) else _face_wlevel[fi]
+				if h > wl + 0.05:
+					wk = 0   # fine ground poking out of the water: the shore
+			if wk == 0 and b == Biome.GRASS and (ft[k * 3]).length() - radius < beach:
+				wk = 2
+			wet.append(wk)
 	return {"tris": tris, "biome": bio, "wet": wet}
 
 
-
-
-## Average climate temperature over faces of the given biomes (area weighted
-## is not needed here: icosphere faces are nearly equal in size).
 func mean_temperature(biomes: Array) -> float:
 	var sum := 0.0
 	var n := 0
@@ -2297,19 +2294,336 @@ func water_at(pos: Vector3, hint := -1) -> Dictionary:
 	if level <= 0.0:
 		level = SkySystem.tide_at(pos)
 	else:
+		if is_river_face(fi):
+			level = maxf(river_level(fi, pos.normalized()), level)
 		level += Weather.river_rise_at(pos, level)   # rain
 	return {"depth": radius + level - pos.length(), "fresh": _face_wkind[fi] == 2, "face": fi}
 
 
-## The ground point right under a direction (found with a ray, so it matches
-## the mesh). With on_water, points under the sea are lifted to the water surface.
+## The ground point right under a direction (on the fine ground, the same one
+## the collision is built from). With on_water, points under the sea are lifted
+## to the water surface.
 func surface_point(dir: Vector3, on_water := true) -> Vector3:
-	var space := get_world_3d().direct_space_state
-	var from := dir.normalized() * (radius + 1000.0)
-	var q := PhysicsRayQueryParameters3D.create(from, Vector3.ZERO, TERRAIN_LAYER)
-	var hit := space.intersect_ray(q)
-	var p: Vector3 = hit.position if hit else dir.normalized() * radius
-	var sea := radius + SkySystem.tide_at(dir)
+	var d := dir.normalized()
+	var p := d * (radius + ground_height(d))
+	var sea := radius + SkySystem.tide_at(d)
 	if on_water and p.length() < sea:
-		p = dir.normalized() * sea  # stand on the water surface
+		p = d * sea  # stand on the water surface
 	return p
+
+## All terrain heights in tuning.cfg are multiplied by this ([terrain] height_scale),
+## so a bigger planet gets taller mountains without retuning every number.
+static func _height_k() -> float:
+	return Tuning.num("terrain", "height_scale", 1.0)
+
+
+## Sizes in metres made for the 9.8 km planet grow with this ([world] size_scale).
+static func _size_k() -> float:
+	return Tuning.num("world", "size_scale", 1.0)
+
+
+# ================================================================ fine ground
+# The planet data (biomes, heights, water) lives on the coarse icosphere
+# ("macro" faces, ~100 m across on the 150 km planet). Up close the ground is
+# made finer on the fly: inside each macro face the height is a smooth curved
+# surface through its three corners plus small bumps. The same function makes
+# the meshes, the collision and answers ground_height(), so they all agree.
+
+var _vfine_ok := PackedByteArray()    # vertex -> 1 when the arrays below are filled
+var _vgrad := PackedVector3Array()    # vertex -> ground slope (m per m)
+var _vrough := PackedFloat32Array()   # vertex -> bump height (m)
+var _vrock := PackedFloat32Array()    # vertex -> share of rock around it
+var _vcol := PackedColorArray()       # vertex -> ground colour (average of its faces)
+var _dn: FastNoiseLite                # rolling bumps
+var _dr: FastNoiseLite                # sharp rock ridges
+var _phong := 0.55
+var _snow_line := 92.0
+var _macro_edge := 7.0                # length of a macro edge (m)
+
+## How bumpy each biome's ground is up close (m), before [fine] bump_scale.
+const BIOME_ROUGH := [0.3, 0.2, 1.4, 2.6, 4.5, 0.8, 0.7, 1.4, 1.4, 1.0, 1.0, 2.0, 3.0]
+
+
+func _setup_fine() -> void:
+	var nv := _verts.size()
+	_vfine_ok = PackedByteArray(); _vfine_ok.resize(nv)
+	_vgrad = PackedVector3Array(); _vgrad.resize(nv)
+	_vrough = PackedFloat32Array(); _vrough.resize(nv)
+	_vrock = PackedFloat32Array(); _vrock.resize(nv)
+	_vcol = PackedColorArray(); _vcol.resize(nv)
+	_dn = FastNoiseLite.new()
+	_dn.seed = seed_used + 501
+	_dn.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	_dn.frequency = 1.0 / Tuning.num("fine", "bump_size_m", 30.0)
+	_dn.fractal_octaves = 3
+	_dr = FastNoiseLite.new()
+	_dr.seed = seed_used + 502
+	_dr.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	_dr.frequency = 1.0 / Tuning.num("fine", "ridge_size_m", 90.0)
+	_dr.fractal_type = FastNoiseLite.FRACTAL_RIDGED
+	_dr.fractal_octaves = 3
+	_phong = Tuning.num("fine", "curve", 0.55)
+	if _vriv.size() != nv:
+		_reset_river_data()
+	_macro_edge = (_verts[_faces[0]] * radius).distance_to(_verts[_faces[1]] * radius)
+	_riv_w = minf(Tuning.num("rivers", "half_width_m", 6.0), _macro_edge * 0.15)
+	_riv_bank = minf(Tuning.num("rivers", "bank_m", 5.0), _macro_edge * 0.15)
+	_riv_water = Tuning.num("rivers", "depth_m", 2.5) * 0.75
+	_snow_line = Tuning.num("terrain", "snow_line_m", 92.0) * _height_k()
+	_macro_edge = (_verts[_faces[0]] * radius).distance_to(_verts[_faces[1]] * radius)
+	# Colour and rockiness of every vertex up front (cheap, one pass over the
+	# faces): the far ground blends with them too.
+	var cnt := PackedFloat32Array(); cnt.resize(nv)
+	for fi in _faces.size() / 3:
+		var col := _face_base_color(fi)
+		var b := int(_face_biome[fi])
+		var rk := 1.0 if b == Biome.ROCK or b == Biome.VOLCANO else 0.0
+		for k in 3:
+			var v := _faces[fi * 3 + k]
+			_vcol[v] += col
+			_vrock[v] += rk
+			cnt[v] += 1.0
+	for v in nv:
+		var c := maxf(cnt[v], 1.0)
+		_vcol[v] = _vcol[v] / c
+		_vrock[v] = _vrock[v] / c
+
+
+## Forget the fine data of these vertices and their neighbours (after edits).
+func _invalidate_fine(vs: PackedInt32Array) -> void:
+	if _vfine_ok.size() != _verts.size():
+		return
+	for v in vs:
+		_vfine_ok[v] = 0
+		for j in range(_v_face_start[v] * 2, _v_face_start[v + 1] * 2):
+			_vfine_ok[_v_adj[j]] = 0
+	for v in vs:
+		_fine_vertex(v)
+		for j in range(_v_face_start[v] * 2, _v_face_start[v + 1] * 2):
+			_fine_vertex(_v_adj[j])
+
+
+func _fine_vertex(v: int) -> void:
+	var ev := _vert_elev[v]
+	var xv := _verts[v] * radius
+	var wet := false
+	var rough := 0.0
+	var rock := 0.0
+	var col := Color(0, 0, 0, 0)
+	var n := 0.0
+	for j in range(_v_face_start[v], _v_face_start[v + 1]):
+		var f := _v_faces[j]
+		var b := int(_face_biome[f])
+		if _face_wlevel[f] != NO_WATER and _face_wlevel[f] > 0.05 and not is_river_face(f):
+			wet = true   # lakes keep a clean bed and shore (rivers: see river_t)
+		rough += BIOME_ROUGH[b]
+		if b == Biome.ROCK or b == Biome.VOLCANO:
+			rock += 1.0
+		col += _face_base_color(f)
+		n += 1.0
+	# Slope from the neighbours (least squares on a roughly even ring).
+	# (river beds are left out: the slope is the valley's, the channel is cut later)
+	var g := Vector3.ZERO
+	var m := 0
+	var ev_nat := ev + _vcarve[v] * _vriv[v]
+	for j in range(_v_face_start[v] * 2, _v_face_start[v + 1] * 2, 2):
+		var nb := _v_adj[j]
+		var d := _verts[nb] * radius - xv
+		g += d * ((_vert_elev[nb] + _vcarve[nb] * _vriv[nb] - ev_nat) / maxf(d.length_squared(), 0.0001))
+		m += 1
+	g *= 2.0 / maxf(m, 1)
+	var up := _verts[v]
+	g -= up * g.dot(up)
+	_vgrad[v] = Vector3.ZERO if wet or _vriv[v] == 1 else g
+	_vrough[v] = 0.0 if wet else rough / n * Tuning.num("fine", "bump_scale", 1.0)
+	_vrock[v] = rock / n
+	_vcol[v] = col / n
+	_vfine_ok[v] = 1
+
+
+## Ground height (m above sea) inside macro face fi at barycentric w (a, b, c)
+## and unit direction x (normalize(w.x*A + w.y*B + w.z*C)).
+func fine_height(fi: int, w: Vector3, x: Vector3) -> float:
+	var ia := _faces[fi * 3]
+	var ib := _faces[fi * 3 + 1]
+	var ic := _faces[fi * 3 + 2]
+	if _vfine_ok[ia] == 0: _fine_vertex(ia)
+	if _vfine_ok[ib] == 0: _fine_vertex(ib)
+	if _vfine_ok[ic] == 0: _fine_vertex(ic)
+	var ea := _vert_elev[ia]
+	var eb := _vert_elev[ib]
+	var ec := _vert_elev[ic]
+	var hl := w.x * ea + w.y * eb + w.z * ec
+	var xp := x * radius
+	var hp := w.x * (ea + _vgrad[ia].dot(xp - _verts[ia] * radius)) \
+			+ w.y * (eb + _vgrad[ib].dot(xp - _verts[ib] * radius)) \
+			+ w.z * (ec + _vgrad[ic].dot(xp - _verts[ic] * radius))
+	var h := lerpf(hl, hp, _phong)
+	var amp := w.x * _vrough[ia] + w.y * _vrough[ib] + w.z * _vrough[ic]
+	if _face_bank[fi] != 255 and is_river_face(fi):
+		# Narrow channel: the banks get back the height the river cut away.
+		var lift := w.x * _vcarve[ia] * _vriv[ia] + w.y * _vcarve[ib] * _vriv[ib] + w.z * _vcarve[ic] * _vriv[ic]
+		# deep cuts get wider banks, so you can always climb out (about 30 degrees)
+		var bank := clampf(lift * 1.7, _riv_bank, _macro_edge * 0.3)
+		var near := river_near(fi, x)
+		var t := smoothstep(_riv_w, _riv_w + bank, near.x)
+		h += t * lift
+		amp = maxf(amp, BIOME_ROUGH[_face_bank[fi]] * Tuning.num("fine", "bump_scale", 1.0)) * t
+	if amp <= 0.0:
+		return h
+	amp *= smoothstep(0.0, 3.0, hl) * 0.85 + 0.15
+	var rock := w.x * _vrock[ia] + w.y * _vrock[ib] + w.z * _vrock[ic]
+	var bump := _dn.get_noise_3dv(xp)
+	if rock > 0.0:
+		bump += rock * 1.6 * (_dr.get_noise_3dv(xp) * 0.5 + 0.1)
+	return h + amp * bump
+
+
+## Ground colour inside a macro face (smooth between biomes), before shading.
+func fine_color(fi: int, w: Vector3) -> Color:
+	var col := _vcol[_faces[fi * 3]] * w.x + _vcol[_faces[fi * 3 + 1]] * w.y + _vcol[_faces[fi * 3 + 2]] * w.z
+	if is_river_face(fi):
+		var x := (_verts[_faces[fi * 3]] * w.x + _verts[_faces[fi * 3 + 1]] * w.y + _verts[_faces[fi * 3 + 2]] * w.z).normalized()
+		col = (GROUND_COLORS[Biome.FRESH_WATER] as Color).lerp(col, river_t(fi, x))
+	return col
+
+
+func fine_rock(fi: int, w: Vector3) -> float:
+	return _vrock[_faces[fi * 3]] * w.x + _vrock[_faces[fi * 3 + 1]] * w.y + _vrock[_faces[fi * 3 + 2]] * w.z
+
+
+## Barycentric position of direction d inside macro face fi (slightly outside
+## 0..1 when d is not in the face).
+func macro_bary(fi: int, d: Vector3) -> Vector3:
+	var a := _verts[_faces[fi * 3]]
+	var b := _verts[_faces[fi * 3 + 1]]
+	var c := _verts[_faces[fi * 3 + 2]]
+	var n := (b - a).cross(c - a)
+	var den := d.dot(n)
+	if absf(den) < 1e-12:
+		return Vector3(1, 0, 0)
+	var q := d * (a.dot(n) / den)   # where the ray hits the face's plane
+	var nn := n.length_squared()
+	var wb := (q - a).cross(c - a).dot(n) / nn
+	var wc := (b - a).cross(q - a).dot(n) / nn
+	return Vector3(1.0 - wb - wc, wb, wc)
+
+
+## Corners (vertex ids) of node `id` at icosphere depth `depth` (<= _subdiv).
+## Children of a node keep its first corner in child 0, the second in child 1
+## and the third in child 2, so corners are first vertices of descendants.
+func node_corners(depth: int, id: int) -> PackedInt32Array:
+	if depth >= _subdiv:
+		return PackedInt32Array([_faces[id * 3], _faces[id * 3 + 1], _faces[id * 3 + 2]])
+	var s := 2 * (_subdiv - depth)
+	return PackedInt32Array([_faces[(id << s) * 3], _faces[((id * 4 + 1) << (s - 2)) * 3],
+			_faces[((id * 4 + 2) << (s - 2)) * 3]])
+
+
+## Macro face under a direction, found by walking down the icosphere.
+func macro_face_at(dir: Vector3) -> int:
+	var d := dir.normalized()
+	var id := 0
+	var best_s := -INF
+	for f in 20:
+		var cn := node_corners(0, f)
+		var s := _inside_score(d, _verts[cn[0]], _verts[cn[1]], _verts[cn[2]])
+		if s > best_s:
+			best_s = s
+			id = f
+	for depth in range(1, _subdiv + 1):
+		var bi := id * 4
+		var bs := -INF
+		for k in 4:
+			var cn := node_corners(depth, id * 4 + k)
+			var s := _inside_score(d, _verts[cn[0]], _verts[cn[1]], _verts[cn[2]])
+			if s > bs:
+				bs = s
+				bi = id * 4 + k
+		id = bi
+	return id
+
+
+## > 0 inside the spherical triangle: the smallest distance to its edge planes.
+static func _inside_score(d: Vector3, a: Vector3, b: Vector3, c: Vector3) -> float:
+	if (b - a).cross(c - a).dot(a) < 0.0:   # edges counter-clockwise seen from outside
+		var t := b; b = c; c = t
+	return minf(d.dot(a.cross(b).normalized()), minf(d.dot(b.cross(c).normalized()), d.dot(c.cross(a).normalized())))
+
+
+## Height of the ground (m above sea level) under a direction.
+func ground_height(dir: Vector3) -> float:
+	if _faces.is_empty() or _vfine_ok.size() != _verts.size():
+		return 0.0
+	var d := dir.normalized()
+	var fi := macro_face_at(d)
+	return facet_height(fi, macro_bary(fi, d), fine_max_level())
+
+
+## The finest level the ground is built at (triangles no smaller than
+## [fine] smallest_triangle_m). Collision always uses this level.
+func fine_max_level() -> int:
+	var smallest := Tuning.num("fine", "smallest_triangle_m", 3.0)
+	var lv := 0
+	while lv < 7 and _macro_edge / pow(2.0, lv + 1) >= smallest * 0.75:
+		lv += 1
+	return lv
+
+
+## Height of the flat fine triangle (at level `lv`) under barycentric point w of
+## macro face fi: exactly the ground you stand on and collide with, not the
+## smooth surface between its corners.
+func facet_height(fi: int, w: Vector3, lv: int) -> float:
+	var n := 1 << lv
+	var gi := w.y * n
+	var gj := w.z * n
+	var i0 := clampi(floori(gi), 0, n - 1)
+	var j0 := clampi(floori(gj), 0, n - 1 - i0)
+	var u := gi - i0
+	var v := gj - j0
+	var A := _verts[_faces[fi * 3]]
+	var B := _verts[_faces[fi * 3 + 1]]
+	var C := _verts[_faces[fi * 3 + 2]]
+	if u + v <= 1.0 or i0 + j0 + 2 > n:
+		var h00 := _grid_height(fi, A, B, C, n, i0, j0)
+		var h10 := _grid_height(fi, A, B, C, n, i0 + 1, j0)
+		var h01 := _grid_height(fi, A, B, C, n, i0, j0 + 1)
+		return h00 * (1.0 - u - v) + h10 * u + h01 * v
+	var g10 := _grid_height(fi, A, B, C, n, i0 + 1, j0)
+	var g11 := _grid_height(fi, A, B, C, n, i0 + 1, j0 + 1)
+	var g01 := _grid_height(fi, A, B, C, n, i0, j0 + 1)
+	return g10 * (1.0 - v) + g01 * (1.0 - u) + g11 * (u + v - 1.0)
+
+
+## Same point as TerrainLOD.fine_face's grid point (i, j).
+func _grid_height(fi: int, A: Vector3, B: Vector3, C: Vector3, n: int, i: int, j: int) -> float:
+	var w := Vector3(float(n - i - j) / n, float(i) / n, float(j) / n)
+	return fine_height(fi, w, (A * w.x + B * w.y + C * w.z).normalized())
+
+
+## Walks a ray against the fine ground (for picking where no collision is
+## built). Returns the hit point or Vector3.INF.
+func ray_ground(from: Vector3, to: Vector3) -> Vector3:
+	var total := from.distance_to(to)
+	var dir := (to - from) / maxf(total, 0.001)
+	var t := 0.0
+	var prev_t := -1.0
+	while t < total:
+		var p := from + dir * t
+		var above := p.length() - radius - ground_height(p)
+		if above <= 0.0:
+			if prev_t < 0.0:
+				return p
+			var lo := prev_t
+			var hi := t
+			for _i in 14:
+				var mid := (lo + hi) * 0.5
+				var q := from + dir * mid
+				if q.length() - radius - ground_height(q) > 0.0:
+					lo = mid
+				else:
+					hi = mid
+			return from + dir * hi
+		prev_t = t
+		t += clampf(above * 0.5, 0.5, 2000.0)
+	return Vector3.INF

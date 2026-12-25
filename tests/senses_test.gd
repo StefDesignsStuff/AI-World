@@ -39,7 +39,7 @@ func _run() -> void:
 	var seen := 0
 	for i in 40:
 		var dir := (eye.basis * Vector3(randf_range(-1, 1), randf_range(-0.6, 0.1), -1)).normalized()
-		var g := senses._cast_mesh_nodes(0, eye.origin, dir, 40.0)
+		var g: Dictionary = senses._cast_fine_ground(eye.origin, dir, 40.0)
 		var q := PhysicsRayQueryParameters3D.create(eye.origin, eye.origin + dir * 40.0, Planet.TERRAIN_LAYER)
 		var r := space.intersect_ray(q)
 		if g.is_empty() or r.is_empty() or str(r["collider"].name).begins_with("Prop"):
@@ -60,19 +60,21 @@ func _run() -> void:
 	st.queue_free()
 
 	# A tree and a bush: every plant type that is around can be seen.
-	for t in [["trunk", [0, 1, 2]], ["bush", [3]]]:
-		var best := -1
+	for t in [["trunk", ["tree", "pine", "jungle", "spruce", "birch", "emergent"]], ["bush", ["bush"]]]:
 		var bd := INF
-		for i in pl._prop_type.size():
-			var d := pl._prop_position(i).distance_to(b.global_position)
-			if t[1].has(int(pl._prop_type[i])) and d < bd:
+		var pos := Vector3.ZERO
+		for e in pl.props_near(b.global_position, 1500.0, t[1]):
+			var d: float = e.xf.origin.distance_to(b.global_position)
+			if d < bd:
 				bd = d
-				best = i
-		var pos := pl._prop_position(best)
+				pos = e.xf.origin
+		if bd == INF:
+			check(false, "a %s within 1.5 km" % t[0])
+			continue
 		var up := Planet.up_at(pos)
 		var side := up.cross(Vector3.RIGHT if absf(up.x) < 0.9 else Vector3.FORWARD).normalized()
 		senses._find_near_props(pos, 15.0)
-		var c := senses._cast_props(pos + side * 3.0 + up * 0.5, -side, 15.0, senses._near_props)
+		var c := senses._cast_props(pos + side * 3.0 + up * 0.3, -side, 15.0, senses._near_props)
 		check(not c.is_empty() and c["distance"] < 3.2, "%s seen from 3 m at %.2f m, colour %s" % [t[0], c.get("distance", -1.0), c.get("color")])
 
 	# Small things on the ground are not missed, whichever way they lie.
@@ -90,6 +92,11 @@ func _run() -> void:
 		var at := pl.surface_point((b.global_position + fwd * randf_range(1.0, 5.0)).normalized(), false) + b.up_dir() * 0.05
 		var clear := PhysicsRayQueryParameters3D.create(eye.origin, at, Planet.TERRAIN_LAYER)
 		if not space.intersect_ray(clear).is_empty() or absf(asin((eye.affine_inverse() * at).normalized().y)) > 0.8:
+			continue
+		# Plants you can walk through (ferns, logs in the rainforest) hide it too.
+		senses._find_near_props(eye.origin, 15.0)
+		var leaf := senses._cast_props(eye.origin, (at - eye.origin).normalized(), eye.origin.distance_to(at), senses._near_props)
+		if not leaf.is_empty():
 			continue
 		lit += 1
 		var pebble: SandboxObject = main.physics_world.spawn("berry", at, null, b.up_dir())
@@ -115,6 +122,11 @@ func _run() -> void:
 			if pl._face_wkind[fi] != kind:
 				continue
 			var p := (pl._vpos(pl._faces[fi * 3]) + pl._vpos(pl._faces[fi * 3 + 1]) + pl._vpos(pl._faces[fi * 3 + 2])) / 3.0
+			if pl.is_river_face(fi):
+				# rivers run in a narrow channel: take a spot on the centre line
+				for k in 3:
+					if pl._vriv[pl._faces[fi * 3 + k]] == 1:
+						p = pl.surface_point(pl._verts[pl._faces[fi * 3 + k]], false)
 			var wl: float = Planet.radius + pl._face_wlevel[fi]
 			if wl - p.length() < 0.3:
 				continue

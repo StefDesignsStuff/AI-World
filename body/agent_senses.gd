@@ -22,8 +22,8 @@ var planet: Planet
 var berries: BerryBushes  ## berries still hanging on bushes (null = none)
 
 static var _tri := {}             ## Mesh -> {"tm": TriangleMesh, "col": PackedColorArray, "r": float}
+var _near_faces := PackedInt32Array()   ## macro faces of ground within sight
 var _near_props: Array = []   ## [centre, radius, inverse transform, transform, type, tint]
-var _near_ground: Array = []  ## terrain chunk nodes around here
 var _near_at := Vector3.INF
 var _near_reach := 0.0
 
@@ -87,7 +87,7 @@ func see(n_rays: int, sight: float) -> Array:
 		var ground := {}
 		for tilt in tilts:
 			var dir: Vector3 = (eye.basis * (Basis(Vector3.UP, -angle) * (Basis(Vector3.RIGHT, tilt) * Vector3.FORWARD))).normalized()
-			var g := _cast_mesh_nodes(0, eye.origin, dir, sight)
+			var g := _cast_fine_ground(eye.origin, dir, sight)
 			var w := _cast_water(eye.origin, dir, sight if g.is_empty() else float(g["distance"]))
 			var reach: float = sight if g.is_empty() else float(g["distance"])
 			if not w.is_empty():
@@ -104,7 +104,11 @@ func see(n_rays: int, sight: float) -> Array:
 				best = _nearer(best, p)
 		for t in things[i]:   # nearest first
 			if not best.is_empty() and best["distance"] <= t["distance"]:
-				break
+				# A plant is nearer somewhere in this slice; the thing still shows
+				# if nothing grows right in the line to it (dense undergrowth).
+				var to: Vector3 = t["at"] - eye.origin
+				if not _cast_props(eye.origin, to.normalized(), to.length() - 0.05, plants[i]).is_empty():
+					continue
 			var q := PhysicsRayQueryParameters3D.create(eye.origin, t["at"], Planet.TERRAIN_LAYER)
 			var r := space.intersect_ray(q)
 			if r.is_empty() or eye.origin.distance_to(r["position"]) > t["distance"] - 0.12:
@@ -194,7 +198,7 @@ func fresh_water_above(point: Vector3) -> float:
 	if not w["fresh"] or absf(w["depth"]) > 5.0:
 		return -INF
 	_find_near_props(point, _near_reach if _near_reach > 0.0 else 15.0)
-	var g := _cast_mesh_nodes(0, point + up * 5.0, -up, 10.0)
+	var g: Dictionary = _cast_fine_ground(point + up * 5.0, -up, 10.0)
 	if not g.is_empty() and 5.0 - g["distance"] > w["depth"]:
 		return -INF   # the bank is higher than the water here
 	return w["depth"]
@@ -212,25 +216,55 @@ static func size_of(metres: float) -> float:
 
 # ---------------------------------------------------------------- ground and water
 
+## The ground as it really is up close (the same fine triangles you stand on).
+func _cast_fine_ground(from: Vector3, dir: Vector3, sight: float) -> Dictionary:
+	var lod: TerrainLOD = planet.terrain
+	if lod == null:
+		return {}
+	var faces := _near_faces
+	if from.distance_to(_near_at) > 4.0 or faces.is_empty():
+		faces = PackedInt32Array()
+		for fd in lod._faces_near(from, sight + 5.0):
+			faces.append(fd[0])
+	var best := {}
+	var seg := AABB(from, Vector3.ZERO).expand(from + dir * sight)
+	for fi in faces:
+		var sf := lod.sense_face(fi)
+		if not (sf["box"] as AABB).intersects(seg):
+			continue
+		var r: Dictionary = (sf["tm"] as TriangleMesh).intersect_ray(from, dir)
+		if r.is_empty():
+			continue
+		var d := from.distance_to(r["position"])
+		if d > sight or (not best.is_empty() and d >= best["distance"]):
+			continue
+		best = {"distance": d, "color": (sf["col"] as PackedColorArray)[int(r["face_index"])],
+				"size": 1.0, "kin": 0.0, "what": "ground",
+				"radius": (r["position"] as Vector3).length()}
+	return best
+
+
 func _cast_water(from: Vector3, dir: Vector3, sight: float) -> Dictionary:
 	# Sea level water moves with the tide (in the shader), rivers above it don't.
 	var tide := SkySystem.tide_at(from)
-	var sea := _cast_mesh_nodes(2, from - Planet.up_at(from) * tide, dir, sight)
+	var sea := _cast_water_meshes(from - Planet.up_at(from) * tide, dir, sight)
 	if not sea.is_empty() and absf(sea["radius"] - Planet.radius) > 0.05:
 		sea = {}
-	var high := _cast_mesh_nodes(2, from, dir, sight)
+	var high := _cast_water_meshes(from, dir, sight)
 	if not high.is_empty() and absf(high["radius"] - Planet.radius) <= 0.05:
 		high = {}
 	return _nearer(sea, high)
 
 
-## index 0 = ground meshes, 2 = water meshes of the terrain chunks.
-func _cast_mesh_nodes(index: int, from: Vector3, dir: Vector3, sight: float) -> Dictionary:
+## The water surfaces of the planet.
+func _cast_water_meshes(from: Vector3, dir: Vector3, sight: float) -> Dictionary:
 	var best := {}
-	for nodes in _near_ground:
-		if nodes.size() <= index:
+	var box := AABB(from, Vector3.ZERO).grow(sight + 3.0)
+	if planet.terrain == null:
+		return best
+	for mesh: Mesh in planet.terrain.water_meshes():
+		if not mesh.get_aabb().intersects(box):
 			continue
-		var mesh: Mesh = (nodes[index] as MeshInstance3D).mesh
 		var t := _triangles(mesh)
 		var r: Dictionary = t["tm"].intersect_ray(from, dir)
 		if r.is_empty():
@@ -240,7 +274,7 @@ func _cast_mesh_nodes(index: int, from: Vector3, dir: Vector3, sight: float) -> 
 			continue
 		var c: Color = t["col"][int(r["face_index"]) * 3]
 		best = {"distance": d, "color": c, "size": 1.0, "kin": 0.0,
-				"what": "ground" if index == 0 else "water",
+				"what": "water",
 				"radius": (r["position"] as Vector3).length()}
 	return best
 
@@ -269,26 +303,22 @@ func _triangles(mesh: Mesh) -> Dictionary:
 
 # ---------------------------------------------------------------- plants and rocks
 
-## Collects the plants close enough to matter. Redone after walking a few metres.
+## Collects the plants and ground close enough to matter. Redone after walking a few metres.
 func _find_near_props(at: Vector3, sight: float) -> void:
 	if _near_reach == sight and at.distance_to(_near_at) < 4.0:
 		return
 	_near_at = at
 	_near_reach = sight
 	_near_props.clear()
-	_near_ground.clear()
-	var box := AABB(at, Vector3.ZERO).grow(sight + 15.0)
-	for ch in planet._terrain_nodes:
-		var nodes: Array = planet._terrain_nodes[ch]
-		if (nodes[0] as MeshInstance3D).mesh.get_aabb().intersects(box):
-			_near_ground.append(nodes)
-	for p in planet.props_near(at, sight + 20.0):
-		var mesh: Mesh = planet._meshes[p["type"]]
-		var xf: Transform3D = p["xf"]
-		var i: int = p["index"] * 8
+	_near_faces = PackedInt32Array()
+	if planet.terrain:
+		for fd in planet.terrain._faces_near(at, sight + 9.0):
+			_near_faces.append(fd[0])
+	for e in planet.props_near(at, sight + 20.0):
+		var mesh: Mesh = planet._meshes[e.type]
+		var xf: Transform3D = e.xf
 		var r: float = _triangles(mesh)["r"] * xf.basis.get_scale().x
-		var tint := Color(planet._prop_data[i + 5], planet._prop_data[i + 6], planet._prop_data[i + 7])
-		_near_props.append([xf.origin, r, xf.affine_inverse(), xf, p["type"], tint])
+		_near_props.append([xf.origin, r, xf.affine_inverse(), xf, e.type, e.tint])
 
 
 func _cast_props(from: Vector3, dir: Vector3, sight: float, among: Array) -> Dictionary:

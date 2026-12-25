@@ -196,7 +196,7 @@ func move_body_to_new_spot() -> void:
 		var dir := Vector3(_spot_rng.randf_range(-1, 1), _spot_rng.randf_range(-0.6, 0.6), _spot_rng.randf_range(-1, 1)).normalized()
 		var p := planet.surface_point(dir, false)
 		var h := p.length() - Planet.radius
-		if h < 2.5 or h > 30.0 or planet.is_in_desert(p):
+		if h < 2.5 * Planet._height_k() or h > 30.0 * Planet._height_k() or planet.is_in_desert(p):
 			continue
 		# Flat: the ground 3 m around is about as high.
 		var up := Planet.up_at(p)
@@ -206,11 +206,12 @@ func move_body_to_new_spot() -> void:
 		for off in [side, -side, fwd, -fwd]:
 			var q := planet.surface_point((p + off * 3.0).normalized(), false)
 			bump = maxf(bump, absf(q.length() - p.length()))
-		var score := -bump - absf(h - 8.0) * 0.05
-		if score > best_score:
+		var score := -bump - absf(h - 8.0 * Planet._height_k()) * 0.05 / Planet._height_k()
+		if score > best_score and _spot_is_clear(p):
 			best_score = score
 			best = p
-		if bump < 0.4 and attempt > 40:
+		# flat enough that a dropped stick does not roll away (~3 degrees)
+		if bump < 0.15 and attempt > 40:
 			break
 	if best == Vector3.ZERO:
 		best = planet.surface_point(Vector3(0.3, 0.5, 0.8), true)
@@ -219,6 +220,22 @@ func move_body_to_new_spot() -> void:
 	body.place_at(best, up2.cross(Vector3.UP if absf(up2.y) < 0.9 else Vector3.RIGHT))
 	if Tuning.integer("player", "starter_items", 1) == 1:
 		_lay_out_starter_items()
+
+
+## No trunk or rock right around a spawn spot, nor in the way straight ahead
+## (the way the body will face), so you can always walk off.
+func _spot_is_clear(p: Vector3) -> bool:
+	var up := Planet.up_at(p)
+	var fwd := up.cross(Vector3.UP if absf(up.y) < 0.9 else Vector3.RIGHT).normalized()   # as place_at below
+	for e in planet.props_near(p + fwd * 3.0, 5.0):
+		if planet._collider_for(Planet.PROP_TYPES.find(e.type)).is_empty():
+			continue   # ferns, bushes... you walk through them
+		var rel: Vector3 = e.xf.origin - p
+		var ahead := rel.dot(fwd)
+		var aside := (rel - fwd * ahead - up * rel.dot(up)).length()
+		if rel.length() < 2.5 or (ahead > 0.0 and ahead < 7.0 and aside < 1.2):
+			return false
+	return true
 
 
 ## A little pile of stuff in front of you: fire-plough board, sticks, dry grass,
@@ -295,9 +312,9 @@ func _update_hud() -> void:
 	if planet.from_file and planet.dirty:
 		source = "saved world + unsaved edits (Ctrl+S)"
 	lines.append("AI World planet   [%s]" % source)
-	lines.append("Seed %d   radius %.0f m   (%.1f km around)   built in %.1f s   %d props" % [
+	lines.append("Seed %d   radius %.0f m   (%.1f km around)   built in %.1f s" % [
 			planet.seed_used, Planet.radius, TAU * Planet.radius / 1000.0,
-			planet.generation_ms / 1000.0, planet.prop_count])
+			planet.generation_ms / 1000.0])
 	var water := planet.biome_share[Planet.Biome.OCEAN] + planet.biome_share[Planet.Biome.FRESH_WATER]
 	var land := 1.0 - water
 	lines.append("Water %.0f%% (ocean %.0f%%, lakes + rivers %.0f%%, of which rivers %.1f%%)   Land %.0f%%" % [
@@ -422,6 +439,7 @@ func drop_boulder(at_dir := Vector3.ZERO, height := 25.0, keep := true) -> Rigid
 	body.angular_damp = Tuning.num("debug", "boulder_angular_damp", 0.8)
 	body.collision_layer = Planet.OBJECT_LAYER
 	body.collision_mask = Planet.TERRAIN_LAYER | Planet.OBJECT_LAYER
+	body.add_to_group("ground_watchers")   # the ground under it gets collision
 	add_child(body)
 	body.global_position = ground + Planet.up_at(ground) * height
 	body.global_basis = Basis.from_euler(Vector3(randf() * TAU, randf() * TAU, randf() * TAU))

@@ -15,16 +15,18 @@ func _run() -> void:
 	# Always test a freshly generated planet, never the saved world file.
 	Tuning.num("world", "seed", 0)
 	Tuning._cfg.set_value("world", "use_saved_world", 0)
+	Tuning._cfg.set_value("player", "start_in_body", 0)
 	var main: Node3D = load("res://main.tscn").instantiate()
 	root.add_child(main)
 	while main.planet == null or main.planet.generation_ms == 0:
 		await process_frame
 	var p: Planet = main.planet
+	var hk := Planet._height_k()   # heights are scaled with the planet size
 	var s := p.climate_share  # shares before rivers were carved
 	var water := s[Planet.Biome.OCEAN] + s[Planet.Biome.FRESH_WATER]
 	var land := 1.0 - water
 	var mtn := s[Planet.Biome.COLD_FOREST] + s[Planet.Biome.ROCK] + s[Planet.Biome.MEADOW]
-	print("generated in %d ms, %d props" % [p.generation_ms, p.prop_count])
+	print("generated in %d ms" % p.generation_ms)
 	var ok := true
 	var want_w := Tuning.num("surface", "water_share", 0.6)
 	var want_f := Tuning.num("surface", "fresh_share_of_water", 0.06)
@@ -35,7 +37,7 @@ func _run() -> void:
 	var h_rock := p.mean_height([Planet.Biome.ROCK])
 	var h_pine := p.mean_height([Planet.Biome.COLD_FOREST])
 	var h_meadow := p.mean_height([Planet.Biome.MEADOW])
-	ok = _check(h_rock > h_meadow + 10.0 and h_meadow > h_pine + 10.0,
+	ok = _check(h_rock > h_meadow + 10.0 * hk and h_meadow > h_pine + 10.0 * hk,
 			"Alps zones: taiga %.0f m < alpine meadow %.0f m < rock %.0f m" % [h_pine, h_meadow, h_rock]) and ok
 	# No summit-to-base walls: almost no land edge steeper than 60 degrees.
 	var st := _steep_edges(p, 60.0)
@@ -66,15 +68,16 @@ func _run() -> void:
 	ok = _check(p.island_count >= 40, "archipelago: %d islands and continents" % p.island_count) and ok
 	# Mountains come in ranges: few pieces, none tiny.
 	var mp := _pieces(p, [B.COLD_FOREST, B.ROCK, B.MEADOW])
-	ok = _check(mp[0] <= 80 and mp[1] <= mp[0] / 5, "mountains in %d ranges, %d tiny pieces" % [mp[0], mp[1]]) and ok
+	# (rivers cut a few small bits off the ranges)
+	ok = _check(mp[0] <= 80 and mp[1] <= mp[0] / 3, "mountains in %d ranges, %d tiny pieces" % [mp[0], mp[1]]) and ok
 	# One desert, never touching mountains, poles or tundra; flat.
 	var dp := _pieces(p, [B.DESERT])
 	ok = _check(dp[0] - dp[1] == 1, "one desert (%d pieces, %d tiny)" % [dp[0], dp[1]]) and ok
 	var touch := _contacts(p, [B.DESERT, B.CACTUS], [B.COLD_FOREST, B.ROCK, B.MEADOW, B.ICE])
 	ok = _check(touch == 0, "deserts / cactus never touch mountains or tundra (%d contacts)" % touch) and ok
 	var h_desert := p.mean_height([B.DESERT])
-	ok = _check(h_desert > 1.0 and h_desert < 6.0, "desert is low and flat (%.1f m)" % h_desert) and ok
-	ok = _check(p.mean_height([B.FUNGI]) > h_desert + 15.0, "fungi on high plateaus (%.0f m)" % p.mean_height([B.FUNGI])) and ok
+	ok = _check(h_desert > 1.0 * hk and h_desert < 6.0 * hk, "desert is low and flat (%.1f m)" % h_desert) and ok
+	ok = _check(p.mean_height([B.FUNGI]) > h_desert + 15.0 * hk, "fungi on high plateaus (%.0f m)" % p.mean_height([B.FUNGI])) and ok
 	# The mountain continent: its great range holds the highest point, rivers start there.
 	var top_v := 0
 	for v in p._vert_elev.size():
@@ -88,13 +91,21 @@ func _run() -> void:
 	var t_hot: float = p.mean_temperature([B.JUNGLE, B.DESERT])
 	var t_cold: float = p.mean_temperature([B.ICE, B.FOREST])
 	ok = _check(t_hot > t_cold + 0.3, "climate: hot %.2f > poles %.2f" % [t_hot, t_cold]) and ok
+	# Props are grown per face on demand: sample every 97th face of the planet.
 	var n_coral := 0
 	var n_kelp := 0
-	for t in p._prop_type:
-		if Planet.PROP_TYPES[t] == "coral": n_coral += 1
-		elif Planet.PROP_TYPES[t] == "kelp": n_kelp += 1
-	ok = _check(n_coral > 500 and n_kelp > 300, "shallow seas have coral (%d) and kelp (%d)" % [n_coral, n_kelp]) and ok
-	ok = _check(p.prop_count > 1000, "props scattered (%d)" % p.prop_count) and ok
+	var n_tree := 0
+	for fi in range(0, p._face_biome.size(), 97):
+		var fp: Array = p.props.face_props(fi)
+		for t in (fp[0] as PackedByteArray):
+			var nm: String = Planet.PROP_TYPES[t]
+			if nm == "coral": n_coral += 1
+			elif nm == "kelp": n_kelp += 1
+			elif nm == "jungle" or nm == "spruce" or nm == "tree": n_tree += 1
+	ok = _check(n_coral > 100 and n_kelp > 50, "shallow seas have coral (%d) and kelp (%d) (1 in 97 faces)" % [n_coral, n_kelp]) and ok
+	var again: Array = p._grow_face_props(9700, false)
+	var first: Array = p.props.face_props(9700)
+	ok = _check(again[1] == first[1], "props grow the same every time (face 9700: %d)" % (again[0] as PackedByteArray).size()) and ok
 	# One volcano (Stef) with a cone, rich soil and obsidian patches.
 	ok = _check(p._volcano_dir != Vector3.ZERO, "one volcano placed") and ok
 	if p._volcano_dir != Vector3.ZERO:
@@ -104,12 +115,8 @@ func _run() -> void:
 		for v in p._vert_elev.size():
 			if p._verts[v].angle_to(p._volcano_dir) < p.volcano_radius_m / p.radius:
 				vtop = maxf(vtop, p._vert_elev[v])
-		var obs := 0
-		var t_obs := Planet.PROP_TYPES.find("obsidian")
-		for i in p._prop_type.size():
-			if p._prop_type[i] == t_obs:
-				obs += 1
-		ok = _check(vtop - foot > 50.0 and vtop - top > 3.0, "volcano cone %.0f m over its foot (%.0f m), crater %.0f m deep" % [vtop - foot, foot, vtop - top]) and ok
+		var obs := p.props_near(p._volcano_dir * (p.radius + vtop), p.volcano_radius_m, ["obsidian"]).size()
+		ok = _check(vtop - foot > 50.0 * hk and vtop - top > 3.0 * hk, "volcano cone %.0f m over its foot (%.0f m), crater %.0f m deep" % [vtop - foot, foot, vtop - top]) and ok
 		ok = _check(obs > 20, "obsidian patches on the volcano (%d)" % obs) and ok
 	# Small ground detail appears near a watcher on land and goes when it leaves.
 	var watcher := Node3D.new()
@@ -142,7 +149,36 @@ func _run() -> void:
 		n.add_to_group("detail_watchers")
 	var pn := p.props_near(p.surface_point(land_dir, false), 100.0)
 	ok = _check(pn.size() > 0 and pn[0].has("xf"), "props_near finds %d props within 100 m" % pn.size()) and ok
+	# Props near the camera (and only there).
+	main.camera.look_at_dir(land_dir, 30.0)
+	await process_frame
+	p.props.finish_now()
+	ok = _check(p.prop_count > 1000, "props grown near the camera (%d)" % p.prop_count) and ok
 	ok = _check(near_n > 2000 and far_n == 0, "ground detail near watchers only (%d near, %d far away)" % [near_n, far_n]) and ok
+
+	# Terrain in pieces: fine ground only near the camera, collision only near
+	# agents / loose objects, and the collision matches ground_height().
+	main.camera.look_at_dir(land_dir, 20.0)
+	await process_frame
+	p.terrain.finish_now()
+	var fine_near: int = p.terrain.fine_faces
+	main.camera.look_at_dir(land_dir, p.radius * 2.0)
+	await process_frame
+	p.terrain.finish_now()
+	var fine_far: int = p.terrain.fine_faces
+	ok = _check(fine_near > 50 and fine_far == 0, "fine ground near the camera only (%d faces close, %d from orbit)" % [fine_near, fine_far]) and ok
+	var total_faces: int = p._faces.size() / 3
+	ok = _check(p.terrain.collision_faces > 0 and p.terrain.collision_faces < total_faces / 1000,
+			"collision only near agents and objects (%d of %d faces)" % [p.terrain.collision_faces, total_faces]) and ok
+	if main.body:
+		var bp: Vector3 = main.body.global_position
+		var q := PhysicsRayQueryParameters3D.create(bp + bp.normalized() * 30.0, bp - bp.normalized() * 30.0, Planet.TERRAIN_LAYER)
+		q.exclude = [main.body.get_rid()]
+		await physics_frame
+		var hit: Dictionary = main.get_world_3d().direct_space_state.intersect_ray(q)
+		var gh := p.ground_height(bp)
+		var hh: float = (hit.position.length() - p.radius) if hit else -9999.0
+		ok = _check(hit and absf(hh - gh) < 0.6, "collision under the body matches the fine ground (%.2f vs %.2f m)" % [hh, gh]) and ok
 
 	# Gravity: drop boulders at a few spots (incl. the south pole side), they must land.
 	var dirs := [Vector3(0.3, 0.5, 0.8), Vector3(-1, 0.1, 0.2), Vector3(0.2, -0.9, 0.1)]
@@ -170,15 +206,17 @@ func _run() -> void:
 	var after := p.surface_point(dirs[2], false).length()
 	ok = _check(after > before + 3.0, "raise brush lifted the ground %.1f m" % (after - before)) and ok
 	# Save + load round trip.
-	var props_before := p.prop_count
+	var near_spot := p.surface_point(land_dir, false)
+	var props_before := p.props_near(near_spot, 150.0).size()
 	var err := p.save_world("user://smoke_test.world")
 	ok = _check(err == OK, "world saved") and ok
 	var loaded: bool = await p.load_world("user://smoke_test.world")
 	await physics_frame
 	await physics_frame
 	var after_load := p.surface_point(dirs[2], false).length()
-	ok = _check(loaded and p.prop_count == props_before and absf(after_load - after) < 0.01,
-			"world loaded back identical (%d props, height %.2f vs %.2f)" % [p.prop_count, after_load, after]) and ok
+	var props_after := p.props_near(near_spot, 150.0).size()
+	ok = _check(loaded and props_after == props_before and absf(after_load - after) < 0.01,
+			"world loaded back identical (%d props near the spot, height %.2f vs %.2f)" % [props_after, after_load, after]) and ok
 	DirAccess.remove_absolute(ProjectSettings.globalize_path("user://smoke_test.world"))
 	var g := Planet.gravity_at(Vector3(0, Planet.radius, 0))
 	var want_g := Tuning.num("world", "surface_gravity", 11.77)
