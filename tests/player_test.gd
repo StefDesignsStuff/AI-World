@@ -183,6 +183,7 @@ func test_fire() -> void:
 	# Start on flat ground: the fine 150 km ground has slopes everywhere.
 	main.move_body_to_new_spot()
 	await secs(1.0)
+	Weather.now.try_weather(Weather.TRY.find("clear"))   # damp wood doesn't light, and it may rain here
 	await clear_loose_items()
 	b.controls.crouch = true
 	await secs(1.0)
