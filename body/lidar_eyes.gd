@@ -281,7 +281,7 @@ func _collect_still(s: AgentSenses) -> void:
 				river_at[still.size()] = float(k - 1) / RISE_BANDS
 				_add(still, w[k], Transform3D.IDENTITY, Color.WHITE, WATER, 1.0)
 	for p in s._near_props:
-		var mesh: Mesh = s.planet._meshes[p[4]]
+		var mesh: Mesh = p[6] if p.size() > 6 else s.planet._meshes[p[4]]
 		_add(still, _plant_id(s, mesh), p[3], p[5], BUSH if p[4] == "bush" else PLANT,
 				AgentSenses.size_of(mesh.get_aabb().get_longest_axis_size() * (p[3] as Transform3D).basis.get_scale().x))
 	s.place.still = still

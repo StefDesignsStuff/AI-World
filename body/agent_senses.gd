@@ -29,7 +29,7 @@ var berries: BerryBushes  ## berries still hanging on bushes (null = none)
 static var _tri := {}             ## Mesh -> {"tm": TriangleMesh, "col": PackedColorArray, "mid": Vector3, "r": float}
 var _near_faces := PackedInt32Array()   ## macro faces of ground within sight
 var _near_water_meshes: Array = []
-var _near_props: Array = []   ## [centre, radius, inverse transform, transform, type, tint]
+var _near_props: Array = []   ## [centre, radius, inverse transform, transform, type, tint, mesh]
 var place: Place = null       ## where those came from
 var eyes_shut := false        ## asleep: ears, skin and nose go on, the eyes see nothing
 var _near_at := Vector3.INF
@@ -425,10 +425,10 @@ func _find_place(at: Vector3, sight: float) -> Place:
 				if rm != null:
 					out.water.append(rm)
 	for e in planet.props_near(at, sight + 20.0):
-		var mesh: Mesh = planet._meshes[e.type]
+		var mesh: Mesh = e.get("mesh", planet._meshes[e.type])   # (Blender plants: today's season)
 		var xf: Transform3D = e.xf
 		var r: float = _triangles(mesh)["r"] * xf.basis.get_scale().x
-		out.props.append([xf * (_triangles(mesh)["mid"] as Vector3), r, xf.affine_inverse(), xf, e.type, e.tint])
+		out.props.append([xf * (_triangles(mesh)["mid"] as Vector3), r, xf.affine_inverse(), xf, e.type, e.tint, mesh])
 	return out
 
 
@@ -440,7 +440,7 @@ func _cast_props(from: Vector3, dir: Vector3, sight: float, among: Array) -> Dic
 		if along < -p[1] or along > sight + p[1] or (to - dir * along).length() > p[1]:
 			continue
 		var pname: String = p[4]
-		var mesh: Mesh = planet._meshes[pname]
+		var mesh: Mesh = p[6] if p.size() > 6 else planet._meshes[pname]
 		var t := _triangles(mesh)
 		var inv: Transform3D = p[2]
 		var r: Dictionary = t["tm"].intersect_ray(inv * from, (inv.basis * dir).normalized())
