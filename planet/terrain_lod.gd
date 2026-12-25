@@ -22,6 +22,7 @@ var root_shift := 10          # macro face >> root_shift = root chunk
 
 var _roots := {}              # root -> MeshInstance3D (coarse ground)
 var _water := {}              # root -> MeshInstance3D
+var _far_rivers := {}         # root -> MeshInstance3D (thin far river water; not for eyes)
 var _level := {}              # macro face -> fine level built now (>= 1)
 var _ref_verts := {}          # macro vertex -> number of refined faces around it
 var _tiles := {}              # tile -> MeshInstance3D (fine ground)
@@ -76,6 +77,7 @@ func build_all() -> void:
 func refresh_faces(faces: PackedInt32Array) -> void:
 	for fi in faces:
 		_sense_cache.erase(fi)
+		_river_cache.erase(fi)
 	var vs := PackedInt32Array()
 	for fi in faces:
 		for k in 3:
@@ -359,7 +361,8 @@ func _build_root(r: int) -> void:
 
 
 func _corner_color(fi: int, w: Vector3, p: Vector3, steep: float, snow_h: float) -> Color:
-	var col := planet.fine_color(fi, w)
+	# (no river bed colour: smeared over 100 m triangles it made rivers look fat)
+	var col := planet.fine_color(fi, w, false)
 	if p.length() - Planet.radius > snow_h and planet.fine_rock(fi, w) > 0.45:
 		col = Planet.SNOW_COLOR
 	col = col.darkened(clampf(steep * 0.7, 0.0, 0.4))
@@ -391,6 +394,18 @@ func _build_water(r: int) -> void:
 	if _water.has(r) and is_instance_valid(_water[r]):
 		_water[r].queue_free()
 	_water.erase(r)
+	if _far_rivers.has(r) and is_instance_valid(_far_rivers[r]):
+		_far_rivers[r].queue_free()
+	_far_rivers.erase(r)
+	var fr := planet._far_river_mesh(r << root_shift, (r + 1) << root_shift, _level)
+	if fr != null:
+		var rmi := MeshInstance3D.new()
+		rmi.name = "Rivers_%d" % r
+		rmi.mesh = fr
+		rmi.material_override = water_material
+		rmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(rmi)
+		_far_rivers[r] = rmi
 	var w := planet._water_mesh(r << root_shift, (r + 1) << root_shift, _level)
 	if w == null:
 		return
@@ -442,6 +457,7 @@ func fine_face(fi: int, lv: int) -> Array:
 	return [tris, tw]
 
 
+var _river_cache := {}   # macro face -> river water Mesh (or null) for eyes far from the camera
 var _sense_cache := {}   # macro face -> {"tm", "col", "box"} for eyes (agent senses)
 
 
@@ -552,32 +568,9 @@ func _build_tile(t: int) -> void:
 	var wn := PackedVector3Array()
 	var wc := PackedColorArray()
 	var wu := PackedVector2Array()   # x = how little this corner rises with the rain
-	var most := Weather.highest_rise()
 	for fi in range(f0, f1):
-		if not _level.has(fi) or not planet.is_river_face(fi):
-			continue
-		var tris: PackedVector3Array = fine_face(fi, _level[fi])[0]
-		for k in tris.size() / 3:
-			var q := [tris[k * 3], tris[k * 3 + 1], tris[k * 3 + 2]]
-			var under := false
-			var lifted := []
-			var shares := []
-			for p: Vector3 in q:
-				var d := p.normalized()
-				var near := planet.river_near(fi, d)
-				var wl := maxf(near.y + planet._riv_water, 0.0)
-				var share := planet.flood_share(near.x) if wl > 0.0 else 1.0   # (the mouth moves with the tide)
-				# Also ground that only a flood covers: its water waits below the surface.
-				if p.length() < Planet.radius + wl + most * share:
-					under = true
-				lifted.append(d * (Planet.radius + wl))
-				shares.append(1.0 - share)
-			if under:
-				var o := wv.size()
-				wv.resize(o + 3); wn.resize(o + 3); wc.resize(o + 3)
-				Planet._put_tri(wv, wn, wc, o, lifted[0], lifted[1], lifted[2], Planet.FRESH_COLOR)
-				for j in 3:   # (_put_tri may have swapped corners)
-					wu.append(Vector2(shares[lifted.find(wv[o + j])], 0.0))
+		if _level.has(fi) and planet.is_river_face(fi):
+			_river_water(fi, fine_face(fi, _level[fi])[0], wv, wn, wc, wu)
 	if not wv.is_empty():
 		# Kept in planet space: the water shader reads the height above the sea
 		# from the vertex (rain makes rivers rise).
@@ -588,6 +581,52 @@ func _build_tile(t: int) -> void:
 		wmi.material_override = water_material
 		wmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		mi.add_child(wmi)
+
+
+## River water over the fine triangles `tris` of river face fi (planet space): it
+## runs downhill in the channel, and waits under the banks for a flood.
+func _river_water(fi: int, tris: PackedVector3Array, wv: PackedVector3Array, wn: PackedVector3Array,
+		wc: PackedColorArray, wu: PackedVector2Array) -> void:
+	var most := Weather.highest_rise()
+	for k in tris.size() / 3:
+		var q := [tris[k * 3], tris[k * 3 + 1], tris[k * 3 + 2]]
+		var under := false
+		var lifted := []
+		var shares := []
+		for p: Vector3 in q:
+			var d := p.normalized()
+			var near := planet.river_near(fi, d)
+			var wl := maxf(near.y + planet._riv_water, 0.0)
+			var share := planet.flood_share(near.x) if wl > 0.0 else 1.0   # (the mouth moves with the tide)
+			# Also ground that only a flood covers: its water waits below the surface.
+			if p.length() < Planet.radius + wl + most * share:
+				under = true
+			lifted.append(d * (Planet.radius + wl))
+			shares.append(1.0 - share)
+		if under:
+			var o := wv.size()
+			wv.resize(o + 3); wn.resize(o + 3); wc.resize(o + 3)
+			Planet._put_tri(wv, wn, wc, o, lifted[0], lifted[1], lifted[2], Planet.FRESH_COLOR)
+			for j in 3:   # (_put_tri may have swapped corners)
+				wu.append(Vector2(shares[lifted.find(wv[o + j])], 0.0))
+
+
+## River water of one face at the finest level, for eyes of agents far from the
+## camera (where no fine tile is built). Planet space; null if the face is dry.
+func sense_river(fi: int) -> Mesh:
+	if _river_cache.has(fi):
+		return _river_cache[fi]
+	if _river_cache.size() > 300:
+		_river_cache.clear()
+	var wv := PackedVector3Array()
+	var wn := PackedVector3Array()
+	var wc := PackedColorArray()
+	var wu := PackedVector2Array()
+	if planet.is_river_face(fi) and planet._face_wlevel[fi] != Planet.NO_WATER:
+		_river_water(fi, (sense_face(fi)["tm"] as TriangleMesh).get_faces(), wv, wn, wc, wu)
+	var m: Mesh = null if wv.is_empty() else Planet._arrays_mesh(wv, wn, wc, wu)
+	_river_cache[fi] = m
+	return m
 
 
 ## Points along the three outer edges of a fine face, from its triangle list.

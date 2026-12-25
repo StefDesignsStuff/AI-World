@@ -19,26 +19,27 @@ const BIOME_HEAT := [-1, -1, 2, 1, 1, 3, 4, 0, 3, 4, 2, 1, 2]
 const STEP_DOWN := [0, 1, 2, 3, 4, 2, 5, 7, 2, 5, 10, 11, 3]
 
 const GROUND_COLORS := [
-	Color(0.55, 0.52, 0.40),  # ocean floor
-	Color(0.45, 0.50, 0.38),  # lake floor
-	Color(0.20, 0.40, 0.17),  # temperate forest
-	Color(0.24, 0.32, 0.20),  # cold forest (taiga: moss + needles)
-	Color(0.52, 0.50, 0.50),  # rock
-	Color(0.38, 0.54, 0.24),  # coast grass
-	Color(0.88, 0.74, 0.45),  # desert
-	Color(0.40, 0.48, 0.28),  # tundra (Iceland-style moss grassland)
-	Color(0.12, 0.30, 0.10),  # rainforest (dark: orange-dwarf light)
-	Color(0.48, 0.50, 0.28),  # cactus forest (dry scrub)
-	Color(0.38, 0.30, 0.36),  # fungi plateau (mossy purple)
-	Color(0.40, 0.52, 0.26),  # alpine meadow
-	Color(0.19, 0.17, 0.17),  # volcano (basalt + ash)
+	Color(0.70, 0.66, 0.48),  # ocean floor
+	Color(0.58, 0.62, 0.46),  # lake floor
+	Color(0.40, 0.64, 0.28),  # temperate forest
+	Color(0.36, 0.48, 0.30),  # cold forest (taiga: moss + needles)
+	Color(0.66, 0.63, 0.61),  # rock
+	Color(0.54, 0.72, 0.30),  # coast grass
+	Color(0.95, 0.83, 0.55),  # desert
+	Color(0.58, 0.66, 0.40),  # tundra (Iceland-style moss grassland)
+	Color(0.32, 0.62, 0.24),  # rainforest (lush and bright, like Hestia in the video)
+	Color(0.68, 0.68, 0.40),  # cactus forest (dry scrub)
+	Color(0.60, 0.46, 0.60),  # fungi plateau (mossy purple)
+	Color(0.58, 0.72, 0.34),  # alpine meadow
+	Color(0.32, 0.29, 0.29),  # volcano (basalt + ash)
 ]
 ## Rich volcanic soil around the volcano: ground darkens towards this.
-const RICH_SOIL := Color(0.16, 0.20, 0.08)
-const SNOW_COLOR := Color(0.93, 0.96, 1.00)
-const SAND_COLOR := Color(0.86, 0.80, 0.58)
-const OCEAN_COLOR := Color(0.09, 0.28, 0.55, 0.93)
-const FRESH_COLOR := Color(0.18, 0.52, 0.62, 0.9)
+const RICH_SOIL := Color(0.28, 0.36, 0.15)
+const SNOW_COLOR := Color(0.95, 0.97, 1.00)
+const SAND_COLOR := Color(0.95, 0.88, 0.64)
+const OCEAN_COLOR := Color(0.05, 0.40, 0.70, 0.93)     # deep sea (red < 0.13 = salty, see water.gdshader)
+const SHALLOW_COLOR := Color(0.12, 0.66, 0.76, 0.9)    # shallow sea: Hestia's bright turquoise
+const FRESH_COLOR := Color(0.28, 0.70, 0.78, 0.9)
 
 ## Physics layer bit of the ground. Loose objects (boulders...) use layer 2.
 const TERRAIN_LAYER := 1
@@ -97,6 +98,7 @@ var _vriv := PackedByteArray()            # 1 = a river runs through this vertex
 var _vcarve := PackedFloat32Array()       # how deep the river bed was cut at this vertex (m)
 var _riv_w := 6.0                         # half width of a river channel (m)
 var _riv_bank := 5.0                      # width of its banks (m)
+const SHEET_DIP := 0.6                  # far flood sheets wait this far under the ground
 var _vnorm := PackedVector3Array()      # smooth ground normal per vertex (far ground)
 var _riv_water := 1.875                   # water depth over the bed on a river's centre line (m)
 # Props: one entry per object. type index into PROP_TYPES, face, and
@@ -1486,16 +1488,87 @@ func _water_mesh(f0: int, f1: int, fine: Dictionary = {}) -> ArrayMesh:
 				wu[wused + k].x = clampf((radius + lake - wv[wused + k].length()) / SHORE_DIP, 0.0, 1.0)
 			wused += 3
 			continue
-		if wl == NO_WATER or (fine.has(fi) and is_river_face(fi)):
-			continue   # (near the camera rivers get their own water, see TerrainLOD)
+		if wl == NO_WATER or is_river_face(fi):
+			continue   # (rivers get thin water of their own: see _far_river_mesh and TerrainLOD)
 		var r := radius + wl
 		wv.resize(wused + 3); wn.resize(wused + 3); wc.resize(wused + 3); wu.resize(wused + 3)
 		_put_tri(wv, wn, wc, wused, _verts[_faces[fi * 3]] * r, _verts[_faces[fi * 3 + 1]] * r,
 				_verts[_faces[fi * 3 + 2]] * r, FRESH_COLOR if _face_wkind[fi] == 2 else OCEAN_COLOR)
+		if _face_wkind[fi] != 2:
+			# Shallow sea is bright turquoise, deep sea blue (per corner, so it blends).
+			for j in 3:
+				var v := _faces[fi * 3 + j]
+				for q in 3:
+					if wv[wused + q] == _verts[v] * r:
+						wc[wused + q] = _sea_color(wl - _vert_elev[v])
 		wused += 3
 	if wused == 0:
 		return null
 	return _arrays_mesh(wv, wn, wc, wu)
+
+
+## River water seen from far away, for faces f0..f1 that have no fine tile: a thin
+## ribbon along each river (as wide as the real channel, not a whole 100 m face),
+## plus a sheet hidden just under the ground that a flood lifts up near the river.
+func _far_river_mesh(f0: int, f1: int, fine: Dictionary = {}) -> ArrayMesh:
+	var wv := PackedVector3Array()
+	var wn := PackedVector3Array()
+	var wc := PackedColorArray()
+	var wu := PackedVector2Array()
+	var half := _riv_w
+	for fi in range(f0, f1):
+		if fine.has(fi) or not is_river_face(fi) or _face_wlevel[fi] == NO_WATER:
+			continue
+		# Flood sheet: SHEET_DIP under the ground, rising only near the river.
+		var p := [Vector3.ZERO, Vector3.ZERO, Vector3.ZERO]
+		var share := [0.0, 0.0, 0.0]
+		for k in 3:
+			var v := _faces[fi * 3 + k]
+			p[k] = _verts[v] * (radius + _vert_elev[v] - SHEET_DIP)
+			share[k] = flood_share(river_near(fi, _verts[v]).x)
+		var o := wv.size()
+		wv.resize(o + 3); wn.resize(o + 3); wc.resize(o + 3)
+		_put_tri(wv, wn, wc, o, p[0], p[1], p[2], FRESH_COLOR)
+		for j in 3:   # (_put_tri may have swapped corners)
+			wu.append(Vector2(1.0 - share[p.find(wv[o + j])], 0.0))
+		# Ribbons along the river edges this face owns (each edge is drawn once).
+		for k in 3:
+			var a := _faces[fi * 3 + k]
+			var b := _faces[fi * 3 + (k + 1) % 3]
+			if _vriv[a] == 0 or _vriv[b] == 0 or _edge_owner(a, b) != fi:
+				continue
+			var up := (_verts[a] + _verts[b]).normalized()
+			var pa := _verts[a] * (radius + maxf(_vert_elev[a] + _riv_water, 0.0))
+			var pb := _verts[b] * (radius + maxf(_vert_elev[b] + _riv_water, 0.0))
+			var along := (pb - pa).normalized()
+			var side := along.cross(up).normalized() * half
+			pa -= along * half   # a little longer, so bends have no gaps
+			pb += along * half
+			var q := [pa - side, pa + side, pb + side, pb - side]
+			for tri in [[0, 1, 2], [0, 2, 3]]:
+				o = wv.size()
+				wv.resize(o + 3); wn.resize(o + 3); wc.resize(o + 3)
+				_put_tri(wv, wn, wc, o, q[tri[0]], q[tri[1]], q[tri[2]], FRESH_COLOR)
+				wu.append_array([Vector2.ZERO, Vector2.ZERO, Vector2.ZERO])
+	if wv.is_empty():
+		return null
+	return _arrays_mesh(wv, wn, wc, wu)
+
+
+## The lower-numbered of the two faces that share edge a-b.
+func _edge_owner(a: int, b: int) -> int:
+	var best := 1 << 30
+	for j in range(_v_face_start[a], _v_face_start[a + 1]):
+		var f := _v_faces[j]
+		if _faces[f * 3] == b or _faces[f * 3 + 1] == b or _faces[f * 3 + 2] == b:
+			best = mini(best, f)
+	return best
+
+
+## Sea colour over water `depth` m deep.
+func _sea_color(depth: float) -> Color:
+	var k := _height_k()
+	return SHALLOW_COLOR.lerp(OCEAN_COLOR, smoothstep(1.0 * k, Tuning.num("surface", "deep_sea_m", 7.0) * k, depth))
 
 
 ## Called by the sky every frame: where the moons and the star pull the sea.
@@ -1659,7 +1732,7 @@ func _scatter_on_face(fi: int, rng: RandomNumberGenerator, mult: float, trees_on
 	var area_m2 := cross.length() * 0.5
 	var flatness := absf(cross.normalized().dot(((pa + pb + pc) / 3.0).normalized()))
 	var boreal_temp := Tuning.num("climate", "pine_forest_below_temperature", 0.3)
-	var dark := Tuning.num("props", "foliage_darkness", 0.78)
+	var dark := Tuning.num("props", "foliage_darkness", 1.0)
 	var isl := _island_look(fi)
 	for rule in rules[b]:
 		if rule[2] and flatness < 0.8:
@@ -2598,9 +2671,9 @@ func fine_height(fi: int, w: Vector3, x: Vector3) -> float:
 
 
 ## Ground colour inside a macro face (smooth between biomes), before shading.
-func fine_color(fi: int, w: Vector3) -> Color:
+func fine_color(fi: int, w: Vector3, channel := true) -> Color:
 	var col := _vcol[_faces[fi * 3]] * w.x + _vcol[_faces[fi * 3 + 1]] * w.y + _vcol[_faces[fi * 3 + 2]] * w.z
-	if is_river_face(fi):
+	if channel and is_river_face(fi):
 		var x := (_verts[_faces[fi * 3]] * w.x + _verts[_faces[fi * 3 + 1]] * w.y + _verts[_faces[fi * 3 + 2]] * w.z).normalized()
 		col = (GROUND_COLORS[Biome.FRESH_WATER] as Color).lerp(col, river_t(fi, x))
 	return col

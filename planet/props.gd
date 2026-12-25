@@ -8,17 +8,17 @@ extends RefCounted
 ## dark at the root and bright at the tip. Every tree has a "near" version and a
 ## cheap "far" version that is swapped in at a distance.
 
-const BARK := Color(0.30, 0.20, 0.14)
-const BARK_DARK := Color(0.18, 0.13, 0.10)
-const STONE := Color(0.50, 0.49, 0.47)
-const BERRY := Color(0.70, 0.10, 0.22)
+const BARK := Color(0.42, 0.30, 0.21)
+const BARK_DARK := Color(0.28, 0.20, 0.15)
+const STONE := Color(0.62, 0.61, 0.58)
+const BERRY := Color(0.86, 0.10, 0.24)
 
 # [root colour, tip colour] per foliage type
-const PINE_LEAF := [Color(0.05, 0.22, 0.20), Color(0.30, 0.62, 0.36)]
-const TREE_LEAF := [Color(0.10, 0.30, 0.10), Color(0.62, 0.80, 0.22)]
-const JUNGLE_LEAF := [Color(0.03, 0.22, 0.08), Color(0.35, 0.75, 0.18)]
-const BUSH_LEAF := [Color(0.08, 0.30, 0.10), Color(0.45, 0.72, 0.25)]
-const CACTUS := [Color(0.20, 0.40, 0.22), Color(0.42, 0.62, 0.32)]
+const PINE_LEAF := [Color(0.10, 0.34, 0.28), Color(0.40, 0.76, 0.46)]
+const TREE_LEAF := [Color(0.20, 0.46, 0.16), Color(0.72, 0.90, 0.32)]
+const JUNGLE_LEAF := [Color(0.12, 0.40, 0.14), Color(0.48, 0.88, 0.26)]
+const BUSH_LEAF := [Color(0.16, 0.46, 0.16), Color(0.56, 0.84, 0.32)]
+const CACTUS := [Color(0.30, 0.54, 0.30), Color(0.54, 0.76, 0.40)]
 
 
 ## Folder for Blender models. A file named like a prop (pine.glb, tree.glb,
@@ -423,8 +423,8 @@ static func kelp() -> ArrayMesh:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 808
 	var st := _begin()
-	var c0 := Color(0.22, 0.25, 0.10)
-	var c1 := Color(0.45, 0.50, 0.18)
+	var c0 := Color(0.32, 0.36, 0.15)
+	var c1 := Color(0.56, 0.62, 0.24)
 	for k in 4:
 		var a := TAU * k / 4.0 + rng.randf()
 		var x0 := Vector3(cos(a), 0, sin(a)) * 0.25
@@ -447,12 +447,12 @@ static func kelp() -> ArrayMesh:
 # understorey, ferns, lianas, fallen logs), taiga (narrow dark spruce, pale
 # birch, moss and lichen), Iceland (treeless mossy hummocks and rocks).
 
-const LIANA := [Color(0.16, 0.20, 0.08), Color(0.28, 0.36, 0.12)]
-const FERN_LEAF := [Color(0.05, 0.20, 0.07), Color(0.25, 0.55, 0.18)]
-const SPRUCE_LEAF := [Color(0.03, 0.16, 0.12), Color(0.16, 0.38, 0.26)]
+const LIANA := [Color(0.24, 0.32, 0.12), Color(0.40, 0.52, 0.18)]
+const FERN_LEAF := [Color(0.12, 0.36, 0.13), Color(0.38, 0.74, 0.26)]
+const SPRUCE_LEAF := [Color(0.08, 0.28, 0.20), Color(0.26, 0.54, 0.36)]
 const BIRCH_BARK := [Color(0.82, 0.80, 0.74), Color(0.93, 0.92, 0.88)]
-const BIRCH_LEAF := [Color(0.25, 0.45, 0.12), Color(0.62, 0.78, 0.28)]
-const MOSS := [Color(0.20, 0.34, 0.12), Color(0.42, 0.58, 0.22)]
+const BIRCH_LEAF := [Color(0.34, 0.58, 0.18), Color(0.72, 0.88, 0.34)]
+const MOSS := [Color(0.30, 0.48, 0.18), Color(0.54, 0.72, 0.30)]
 
 
 ## A hanging liana: a thin twisting strip from `top` down `length` metres.
@@ -627,7 +627,7 @@ static func obsidian() -> ArrayMesh:
 # ---------------------------------------------- near-camera detail (tiny)
 # Used by DetailScatter only: lots of instances, so a handful of triangles each.
 
-const TUFT := [Color(0.16, 0.30, 0.10), Color(0.50, 0.66, 0.28)]
+const TUFT := [Color(0.26, 0.46, 0.16), Color(0.62, 0.80, 0.34)]
 
 
 ## A small grass tuft: 5 thin leaning blades, ~35 cm.
