@@ -54,7 +54,7 @@ func _ready() -> void:
 		B.VOLCANO: [["pebble", 0.25 * k, Color(0.35, 0.3, 0.32)]],
 		B.DESERT: [["pebble", 0.04 * k, Color(1.2, 1.0, 0.8)]],
 		B.CACTUS: [["tuft", 0.15 * k, dry], ["pebble", 0.05 * k, green]],
-		B.FUNGI: [["moss_s", 0.3 * k, Color(1.0, 0.7, 1.0)], ["tuft", 0.1 * k, Color(0.9, 0.7, 0.9)]],
+		B.FUNGI: [["moss_s", 0.3 * k, Color(1.6, 0.55, 2.4)], ["tuft", 0.1 * k, Color(1.4, 0.6, 2.0)]],
 	}
 	if source and source.has_signal("detail_cells_changed"):
 		source.detail_cells_changed.connect(_on_cells_changed)
