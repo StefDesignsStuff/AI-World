@@ -23,6 +23,11 @@ var swim_up := false            ## held: kick upwards in water
 ## Where each hand should be, in eye space. [0] = left, [1] = right.
 ## The body moves the hands there at a limited speed and never past arm length.
 var hand_target: Array = [REST[0], REST[1]]
+## false (brains): hand_target is in eye space, so the hands go where the eyes go.
+## true (human player): hand_target is measured from the hips (AgentBody.hip_transform),
+## so looking up and down leaves the hands alone, and `wrist` turns each hand.
+var hands_from_hips := false
+var wrist: Array = [Basis(), Basis()]
 
 var grab := [false, false]      ## trigger: close the hand on whatever it touches
 var drop := [false, false]      ## trigger: open the hand

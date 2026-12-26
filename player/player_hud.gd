@@ -6,11 +6,13 @@ extends CanvasLayer
 const HELP := """BODY CONTROLS (F1 hides this)
 WASD walk · Shift run · Space jump / swim up · C kneel (to reach the ground)
 Mouse look · Wheel camera distance · V eyes view / 3rd person · Enter leave body (overview)
-LMB / RMB  reach + grab, or drop  (left / right hand)
+HANDS: hold LMB = mouse moves your left hand, hold RMB = right hand, both = both
+   while holding:  wheel = further / nearer · Shift + mouse / wheel = turn the hand
+   the hand stays where you leave it · Z hands back to rest
+Click LMB / RMB  grab what the hand touches or what's under the +, click again = drop
 Q / E  hold to wind up, let go to throw  (left / right)
 X  punch (empty hand) or swing what you hold · P (hold) push · G press together (sticky)
 T  eat what you hold · F (hold) press held things down
-Alt + mouse / Ctrl + mouse  move left / right hand  (+ wheel = nearer / further) · Z hands back
 R (hold) rub held thing back and forth · K (hold) wind left hand around right hand
 1 stick  2 green stick  3 log  4 stone  5 flint  6 dry grass  7 resin  8 vine  9 sapling
 0 board  - berry  = bone        (spawn = god power)
@@ -121,7 +123,12 @@ func _process(_delta: float) -> void:
 		var part: String = AgentBody.PARTS[2 + i]
 		var f: Array = tc[part]
 		var hurt := "   OUCH (pain %.0f%%)" % (f[3] * 100.0) if f[3] > 0.1 else ""
-		lines.append("%s hand: %s   feels %.0f C%s" % ["Left" if i == 0 else "Right", _held_name(b.hands[i]), f[2], hurt])
+		var doing := "   << MOVING" if player.moving_hand(i) else ""
+		if not b.hands[i].is_holding():
+			var near := b.thing_at_hand(i)
+			if near:
+				doing = "   touches %s%s" % [_thing_name(near), doing]
+		lines.append("%s hand: %s   feels %.0f C%s%s" % ["Left" if i == 0 else "Right", _held_name(b.hands[i]), f[2], hurt, doing])
 	var state := "swimming" if b.in_water else ("kneeling" if b.crouching else ("on the ground" if b.is_on_floor() else "in the air"))
 	var height := b.global_position.length() - Planet.radius
 	lines.append("Body: %s   %.1f m above sea   speed %.1f m/s   eaten %.0f kcal" % [state, height, b.velocity.length(), b.kcal_eaten])
@@ -139,8 +146,10 @@ func _process(_delta: float) -> void:
 
 func _held_name(h: Hand) -> String:
 	var w := h.held()
-	if w == null:
-		return "empty"
+	return "empty" if w == null else _thing_name(w)
+
+
+func _thing_name(w: Node3D) -> String:
 	if w is SandboxObject:
 		return w.mat.name.replace("_", " ")
 	if w is FlexBody:

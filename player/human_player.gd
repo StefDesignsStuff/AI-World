@@ -16,6 +16,9 @@ const SPAWN_KEYS := {
 	KEY_MINUS: "berry", KEY_EQUAL: "bone",
 }
 const LONG_THINGS := ["stick", "green_stick", "log", "bone"]
+const CLICK_PX := 10.0        ## mouse moved less than this ...
+const CLICK_S := 0.35         ## ... and let go this fast = a click, not moving the hand
+const WHEEL_PX := 20.0        ## one wheel notch counts as this much mouse movement
 
 var body: AgentBody
 var world: PhysicsSandboxWorld
@@ -33,7 +36,13 @@ var _cam_dist := 3.0
 var _charge := [-1.0, -1.0]    ## throw charge start time (s), -1 = not charging
 var _pending_grab := [-1.0, -1.0]
 var _carry := [false, false]   ## hand is easing back to the carry pose
-var _hand_user: Array = [BodyControls.REST[0], BodyControls.REST[1]]  ## hand targets the user set
+var _carry_low := [0.0, 0.0]   ## height to hold a thing at while still kneeling
+var _hand_user: Array = [Vector3.ZERO, Vector3.ZERO]  ## hand targets the user set, from the hips
+var _wrist: Array = [Basis(), Basis()]                ## how the user turned each hand
+var _placed := [false, false]  ## the user put this hand somewhere: leave it there
+var _down := [false, false]    ## that hand's mouse button is held
+var _down_t := [0.0, 0.0]
+var _dragged := [0.0, 0.0]     ## mouse pixels moved since the button went down
 var _t := 0.0
 var _wind_angle := 0.0
 var _crouch := false
@@ -56,17 +65,27 @@ func _ready() -> void:
 
 func attach_body(b: AgentBody) -> void:
 	body = b
-	_hand_user = [BodyControls.REST[0], BodyControls.REST[1]]
 	for i in 2:
-		_pending_grab[i] = -1.0
+		_rest_hand(i)
 		_charge[i] = -1.0
-		_carry[i] = false
+		_down[i] = false
 
 
 func set_active(on: bool) -> void:
 	active = on
+	_down = [false, false]
 	if body:
-		body.controls.reset()
+		var c := body.controls
+		c.reset()
+		for i in 2:
+			# Take over / hand over the hands where they are. Brains use eye space.
+			var at := body.hand_world(i)
+			if on:
+				_hand_user[i] = body.hip_transform().affine_inverse() * at
+				_pending_grab[i] = -1.0
+			else:
+				c.hand_target[i] = body.to_eye_space(at)
+		c.hands_from_hips = on
 	if on:
 		cam.make_current()
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
@@ -80,30 +99,27 @@ func _unhandled_input(event: InputEvent) -> void:
 	var c := body.controls
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		var d: Vector2 = event.relative
-		if Input.is_key_pressed(KEY_ALT):
-			_nudge_hand(0, Vector3(d.x, -d.y, 0) * _hand_sens)
-		elif Input.is_key_pressed(KEY_CTRL):
-			_nudge_hand(1, Vector3(d.x, -d.y, 0) * _hand_sens)
-		else:
+		if not _mouse_to_hands(Vector3(d.x, -d.y, 0), Input.is_physical_key_pressed(KEY_SHIFT)):
 			c.turn += d.x * _sens
 			c.look -= d.y * _sens
 		get_viewport().set_input_as_handled()
-	elif event is InputEventMouseButton and event.pressed:
+	elif event is InputEventMouseButton and not event.pressed:
+		if event.button_index == MOUSE_BUTTON_LEFT:
+			_hand_button(0, false)
+		elif event.button_index == MOUSE_BUTTON_RIGHT:
+			_hand_button(1, false)
+	elif event is InputEventMouseButton:
 		if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
 			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 			return
 		match event.button_index:
 			MOUSE_BUTTON_LEFT:
-				_grab_or_drop(0)
+				_hand_button(0, true)
 			MOUSE_BUTTON_RIGHT:
-				_grab_or_drop(1)
+				_hand_button(1, true)
 			MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN:
-				var dz := -0.04 if event.button_index == MOUSE_BUTTON_WHEEL_UP else 0.04
-				if Input.is_key_pressed(KEY_ALT):
-					_nudge_hand(0, Vector3(0, 0, dz))
-				elif Input.is_key_pressed(KEY_CTRL):
-					_nudge_hand(1, Vector3(0, 0, dz))
-				else:
+				var dz := -1.0 if event.button_index == MOUSE_BUTTON_WHEEL_UP else 1.0
+				if not _mouse_to_hands(Vector3(0, 0, dz * WHEEL_PX), Input.is_physical_key_pressed(KEY_SHIFT)):
 					_cam_dist = clampf(_cam_dist * (0.88 if dz < 0.0 else 1.12), 1.2, 12.0)
 		get_viewport().set_input_as_handled()
 	elif event is InputEventKey:
@@ -112,6 +128,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			match k:
 				KEY_ESCAPE:
 					Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+					_down = [false, false]
 				KEY_V:
 					first_person = not first_person
 				KEY_C:
@@ -136,7 +153,8 @@ func _unhandled_input(event: InputEvent) -> void:
 						message.emit("Nothing in your hands to eat")
 				KEY_Z:
 					# Hands back to rest.
-					_hand_user = [BodyControls.REST[0], BodyControls.REST[1]]
+					_rest_hand(0)
+					_rest_hand(1)
 				KEY_F6:
 					var o := aim_thing as SandboxObject
 					if o:
@@ -163,27 +181,107 @@ func _unhandled_input(event: InputEvent) -> void:
 					c.throw[i] = effort
 					c.throw_dir = aim_dir + body.up_dir() * 0.15
 					_charge[i] = -1.0
-					_hand_user[i] = BodyControls.REST[i]
+					_rest_hand(i)
 
 
 func left_only_holding() -> bool:
 	return body.left.is_holding() and not body.right.is_holding()
 
 
-func _nudge_hand(i: int, d: Vector3) -> void:
-	var v: Vector3 = _hand_user[i] + d
-	v.z = clampf(v.z, -0.95, -0.12)
-	v.x = clampf(v.x, -0.8, 0.8)
-	v.y = clampf(v.y, -1.2, 0.5)
-	_hand_user[i] = v
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		_down = [false, false]   # we would never hear the button being let go
+
+
+## Is the mouse moving this hand right now (instead of the view)?
+func moving_hand(i: int) -> bool:
+	return _down[i] or (active and Input.is_key_pressed(KEY_ALT if i == 0 else KEY_CTRL))
+
+
+## World point -> measured from the hips (how _hand_user is stored).
+func _from_hips(point: Vector3) -> Vector3:
+	return body.hip_transform().affine_inverse() * point
+
+
+## Relaxed pose: the same spot as BodyControls.REST when looking straight ahead.
+func _rest_pose(i: int) -> Vector3:
+	return (BodyControls.REST[i] as Vector3) + Vector3(0, body.height * 0.46, 0)
+
+
+func _rest_hand(i: int) -> void:
+	_hand_user[i] = _rest_pose(i)
+	_wrist[i] = Basis()
+	_placed[i] = false
 	_carry[i] = false
+	_pending_grab[i] = -1.0
+
+
+## Mouse button of hand `i`. Holding it = the mouse moves that hand.
+## A short click without moving = grab / let go.
+func _hand_button(i: int, pressed: bool) -> void:
+	if pressed:
+		_down[i] = true
+		_down_t[i] = _t
+		_dragged[i] = 0.0
+	elif _down[i]:
+		_down[i] = false
+		if _dragged[i] < CLICK_PX and _t - _down_t[i] < CLICK_S:
+			_grab_or_drop(i)
+
+
+## Sends mouse movement (pixels; z = wheel) to the hands being moved.
+## Returns false if no hand is, so the view should move instead.
+func _mouse_to_hands(d: Vector3, twist: bool) -> bool:
+	var any := false
+	for i in 2:
+		if not moving_hand(i):
+			continue
+		any = true
+		_dragged[i] += d.length()
+		if _down[i] and _dragged[i] < CLICK_PX:
+			continue   # a click with a slightly shaky hand
+		if twist:
+			_turn_wrist(i, d)
+		else:
+			_nudge_hand(i, d * _hand_sens)
+	return any
+
+
+## Move a hand by `d` metres as seen on screen (right, up, towards you).
+func _nudge_hand(i: int, d: Vector3) -> void:
+	var v: Vector3 = _hand_user[i]
+	if not _placed[i]:
+		v = _from_hips(body.hand_world(i))   # start from where the hand is
+	v += Basis(Vector3.RIGHT, body.pitch) * d
+	# Not through your own chest, and not further than the arm goes (else the
+	# mouse has to come all the way back before the hand moves again).
+	v.z = minf(v.z, -0.12 if absf(v.x) < 0.3 else 0.3)
+	var sh := _from_hips(body.shoulder(i))
+	v = sh + (v - sh).limit_length(body.arm_length)
+	_hand_user[i] = v
+	_placed[i] = true
+	_carry[i] = false
+	_pending_grab[i] = -1.0
+
+
+## Turn a hand (and what it holds): mouse sideways / up = swivel / tip, wheel = roll.
+func _turn_wrist(i: int, d: Vector3) -> void:
+	var r := d * _sens * 2.0
+	var view := Basis(Vector3.RIGHT, body.pitch)
+	var turn := Basis(Vector3.UP, r.x) * Basis(Vector3.RIGHT, r.y) * Basis(view.z, r.z)
+	_wrist[i] = (turn * (_wrist[i] as Basis)).orthonormalized()
 
 
 func _grab_or_drop(i: int) -> void:
 	var h: Hand = body.hands[i]
 	if h.is_holding():
 		body.controls.drop[i] = true
-		_hand_user[i] = BodyControls.REST[i]
+		if not _placed[i]:
+			_rest_hand(i)
+		return
+	if _placed[i] and body.thing_at_hand(i):
+		# You already put the hand on something: close it right there.
+		body.controls.grab[i] = true
 		return
 	if aim_point == Vector3.INF:
 		message.emit("Nothing under the crosshair")
@@ -192,8 +290,9 @@ func _grab_or_drop(i: int) -> void:
 		message.emit("Too far to reach (kneel with C to reach the ground)")
 		return
 	# Reach out to the spot under the crosshair, then close the hand there.
-	_hand_user[i] = body.to_eye_space(aim_point)
+	_hand_user[i] = _from_hips(aim_point)
 	_pending_grab[i] = _t
+	_placed[i] = false
 	_carry[i] = false
 
 
@@ -217,7 +316,7 @@ func _physics_process(delta: float) -> void:
 	if Input.is_physical_key_pressed(KEY_A) or Input.is_physical_key_pressed(KEY_LEFT):
 		mv.x -= 1.0
 	c.move = mv
-	c.run = Input.is_physical_key_pressed(KEY_SHIFT)
+	c.run = Input.is_physical_key_pressed(KEY_SHIFT) and not (moving_hand(0) or moving_hand(1))
 	c.swim_up = Input.is_physical_key_pressed(KEY_SPACE)
 	c.crouch = _crouch
 	var press := 0.3 if Input.is_physical_key_pressed(KEY_F) else 0.0
@@ -226,7 +325,7 @@ func _physics_process(delta: float) -> void:
 		c.press[i] = press
 		c.push[i] = push if i == 1 else 0.0
 	if push > 0.0 and aim_point != Vector3.INF and body.can_reach(1, aim_point) and not body.right.is_holding():
-		_hand_user[1] = body.to_eye_space(aim_point)
+		_hand_user[1] = _from_hips(aim_point)
 	_update_grabs()
 	_apply_hand_targets(delta)
 
@@ -240,13 +339,13 @@ func _update_grabs() -> void:
 		if h.is_holding():
 			_pending_grab[i] = -1.0
 			_carry[i] = true
+			_carry_low[i] = (_hand_user[i] as Vector3).y + 0.05
 			continue
 		var waited: float = _t - _pending_grab[i]
 		if body.hand_at_target(i) or waited > 0.6:
 			if waited > 0.75:
 				# Tried and missed.
-				_pending_grab[i] = -1.0
-				_hand_user[i] = BodyControls.REST[i]
+				_rest_hand(i)
 			elif not c.grab[i]:
 				c.grab[i] = true
 
@@ -254,26 +353,31 @@ func _update_grabs() -> void:
 ## Final hand targets: what the user set, plus helper motions (rub, wind).
 func _apply_hand_targets(delta: float) -> void:
 	var c := body.controls
+	c.hands_from_hips = true
 	for i in 2:
 		if _carry[i]:
-			# After a grab, bring the thing in front of the chest, but stay low
-			# if it was picked off the ground (so you can keep working there).
-			var rest: Vector3 = BodyControls.REST[i]
+			# After a grab: still kneeling = keep it where you took it (just lifted
+			# a bit), standing = bring it in front of the chest.
 			var cur: Vector3 = _hand_user[i]
-			_hand_user[i] = cur.move_toward(Vector3(rest.x, maxf(cur.y, rest.y), rest.z), delta * 1.5)
-			if (_hand_user[i] as Vector3).distance_to(Vector3(rest.x, maxf(cur.y, rest.y), rest.z)) < 0.01:
+			var to := _rest_pose(i)
+			if body.crouching:
+				to = Vector3(cur.x, maxf(cur.y, _carry_low[i]), cur.z)
+			_hand_user[i] = cur.move_toward(to, delta * 1.5)
+			if not body.crouching and cur.distance_to(to) < 0.01:
 				_carry[i] = false
 		c.hand_target[i] = _hand_user[i]
+		c.wrist[i] = _wrist[i]
 	if Input.is_physical_key_pressed(KEY_R):
 		# Rub: hands that hold something go fast back and forth sideways (fire plough).
+		# With both hands full the left one holds still (it keeps the board down).
 		var off := Vector3(sin(_t * TAU * 3.0) * 0.12, 0, 0)
 		for i in 2:
-			if body.hands[i].is_holding():
+			if body.hands[i].is_holding() and (i == 1 or not body.right.is_holding()):
 				c.hand_target[i] = (_hand_user[i] as Vector3) + off
 	if Input.is_physical_key_pressed(KEY_K):
 		# Wind: left hand circles around the right hand (wrap a vine around a stick).
 		_wind_angle += delta * 5.0
-		c.hand_target[0] = wind_target(_wind_angle)
+		c.hand_target[0] = _from_hips(body.eye_transform() * wind_target(_wind_angle))
 
 
 ## Left-hand target (eye space) for winding: circles around whatever the right

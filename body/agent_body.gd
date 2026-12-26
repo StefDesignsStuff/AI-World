@@ -206,7 +206,7 @@ func can_reach(i: int, point: Vector3) -> bool:
 
 ## Is hand `i` where it was told to go (or as close as the arm allows)?
 func hand_at_target(i: int) -> bool:
-	var goal := _clamped_local(i, controls.hand_target[i])
+	var goal := _clamped_local(i, _target_eye(i))
 	return (_hand_local[i] as Vector3).distance_to(goal) < 0.03
 
 
@@ -217,6 +217,22 @@ func hand_world(i: int) -> Vector3:
 ## World point -> eye space (for setting hand targets from a world point).
 func to_eye_space(world_point: Vector3) -> Vector3:
 	return eye_transform().affine_inverse() * world_point
+
+
+## Hips, facing where the body faces. Doesn't tilt when the eyes look up or down.
+func hip_transform() -> Transform3D:
+	return Transform3D(global_basis, global_transform * _hip_local())
+
+
+## Where hand `i` is told to be, in eye space (whichever way it was told).
+func _target_eye(i: int) -> Vector3:
+	var t: Vector3 = controls.hand_target[i]
+	return to_eye_space(hip_transform() * t) if controls.hands_from_hips else t
+
+
+## What hand `i` could grab right where it is (the same reach as Hand.grab).
+func thing_at_hand(i: int) -> Node3D:
+	return _thing_at_hand(hands[i], 0.15)
 
 
 # ---------------------------------------------------------------- per tick
@@ -391,7 +407,7 @@ func _clamped_local(i: int, local: Vector3) -> Vector3:
 
 func _update_hands(delta: float) -> void:
 	for i in 2:
-		var goal: Vector3 = controls.hand_target[i]
+		var goal := _target_eye(i)
 		var speed := hand_speed
 		var a: Dictionary = _action[i]
 		if not a.is_empty():
@@ -410,7 +426,7 @@ func _place_hands() -> void:
 	for i in 2:
 		var h: Hand = hands[i]
 		h.global_position = et * (_hand_local[i] as Vector3)
-		h.global_basis = et.basis
+		h.global_basis = global_basis * (controls.wrist[i] as Basis) if controls.hands_from_hips else et.basis
 
 
 ## Short hand motions the body plays by itself for one trigger (like a reflex arc
@@ -429,7 +445,7 @@ func _action_goal(i: int, a: Dictionary) -> Vector3:
 			return Vector3(side * 0.3, -0.55, -0.65)
 		"eat":
 			return to_eye_space(mouth_position()) + Vector3(0, -0.02, -0.06)
-	return controls.hand_target[i]
+	return _target_eye(i)
 
 
 func _do_actions(delta: float) -> void:
