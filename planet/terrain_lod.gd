@@ -75,9 +75,6 @@ func build_all() -> void:
 
 ## Ground or water changed on these macro faces (editing): rebuild them.
 func refresh_faces(faces: PackedInt32Array) -> void:
-	for fi in faces:
-		_sense_cache.erase(fi)
-		_river_cache.erase(fi)
 	var vs := PackedInt32Array()
 	for fi in faces:
 		for k in 3:
@@ -85,23 +82,37 @@ func refresh_faces(faces: PackedInt32Array) -> void:
 	planet._invalidate_fine(vs)
 	var roots := {}
 	var tiles := {}
-	for fi in faces:
+	for fi in faces_touched_by(faces):
+		_sense_cache.erase(fi)
+		_river_cache.erase(fi)
 		roots[fi >> root_shift] = true
 		tiles[fi >> TILE_SHIFT] = true
-		# neighbours share corners whose fine data changed
-		for k in 3:
-			var v := planet._faces[fi * 3 + k]
-			for j in range(planet._v_face_start[v], planet._v_face_start[v + 1]):
-				var g := planet._v_faces[j]
-				roots[g >> root_shift] = true
-				tiles[g >> TILE_SHIFT] = true
+		planet.kept.drop(Vector3i(KeptPlaces.GROUND, fi, 0))
+		for lv in range(1, _max_level + 1):
+			planet.kept.drop(Vector3i(KeptPlaces.FACE, fi, lv))
 	for r in roots:
+		planet.kept.drop(Vector3i(KeptPlaces.ROOT, r, 0))
 		_build_root(r)
 		_build_water(r)
 	for t in tiles:
 		_build_tile(t)
 		if _col_tiles.has(t):
 			_build_col_tile(t)
+
+
+## An edit of these faces also bends the ground of their neighbours, two faces far
+## (a corner's slope comes from the corners around it). All of them, with the edited ones.
+func faces_touched_by(faces: PackedInt32Array) -> PackedInt32Array:
+	var out := {}
+	for fi in faces:
+		out[fi] = true
+	for ring in 2:
+		for fi: int in out.keys():
+			for k in 3:
+				var v := planet._faces[fi * 3 + k]
+				for j in range(planet._v_face_start[v], planet._v_face_start[v + 1]):
+					out[planet._v_faces[j]] = true
+	return PackedInt32Array(out.keys())
 
 
 func _physics_process(_delta: float) -> void:
@@ -205,6 +216,8 @@ func finish_now() -> void:
 
 func _set_level(fi: int, lv: int) -> void:
 	var old: int = _level.get(fi, 0)
+	if old > 0:
+		planet.kept.touch(Vector3i(KeptPlaces.FACE, fi, old))   # left just now
 	if (old > 0) != (lv > 0):
 		var d := 1 if lv > 0 else -1
 		for k in 3:
@@ -235,7 +248,7 @@ func _work(budget_ms: int) -> void:
 		var r: int = _dirty_roots.keys()[0]
 		_dirty_roots.erase(r)
 		_build_root(r)
-		_build_water(r)
+		_build_far_rivers(r)   # (sea and lakes don't change with the detail)
 	fine_faces = _level.size()
 
 
@@ -303,36 +316,71 @@ func _build_root(r: int) -> void:
 	_roots.erase(r)
 	var f0 := r << root_shift
 	var f1 := (r + 1) << root_shift
+	var full := _root_ground(r)
+	var verts: PackedVector3Array = full[0]
+	var norms: PackedVector3Array = full[1]
+	var cols: PackedColorArray = full[2]
+	if not _level.is_empty():
+		# Leave out the faces that are drawn finer.
+		verts = PackedVector3Array()
+		norms = PackedVector3Array()
+		cols = PackedColorArray()
+		var skirts := PackedInt32Array()   # face, edge, face, edge, ...
+		var from := f0
+		for fi in range(f0, f1 + 1):
+			if fi < f1 and not _level.has(fi):
+				for k in 3:
+					if _ref_verts.has(planet._faces[fi * 3 + k]) and _ref_verts.has(planet._faces[fi * 3 + (k + 1) % 3]):
+						skirts.append(fi)
+						skirts.append(k)
+				continue
+			if fi > from:
+				verts.append_array((full[0] as PackedVector3Array).slice((from - f0) * 3, (fi - f0) * 3))
+				norms.append_array((full[1] as PackedVector3Array).slice((from - f0) * 3, (fi - f0) * 3))
+				cols.append_array((full[2] as PackedColorArray).slice((from - f0) * 3, (fi - f0) * 3))
+			from = fi + 1
+		if verts.is_empty():
+			return
+		var depth := planet._macro_edge * 0.08 + 2.0 * Planet._height_k()
+		for q in range(0, skirts.size(), 2):
+			var fi := skirts[q]
+			var ps := [planet._vpos(planet._faces[fi * 3]), planet._vpos(planet._faces[fi * 3 + 1]), planet._vpos(planet._faces[fi * 3 + 2])]
+			var k := skirts[q + 1]
+			_add_skirt(verts, norms, cols, ps[k], ps[(k + 1) % 3], (ps[0] + ps[1] + ps[2]) / 3.0, depth,
+					planet._face_color(fi, ps[0], ps[1], ps[2], planet._snow_line))
+	var mi := MeshInstance3D.new()
+	mi.name = "Root_%d" % r
+	mi.mesh = Planet._arrays_mesh(verts, norms, cols)
+	mi.material_override = material
+	add_child(mi)
+	_roots[r] = mi
+
+
+## The coarse ground of a whole root chunk: [corners, normals, colours].
+func _root_ground(r: int) -> Array:
+	var key := Vector3i(KeptPlaces.ROOT, r, 0)
+	var known: Variant = planet.kept.peek(key)
+	if known != null:
+		return known
+	var f0 := r << root_shift
+	var f1 := (r + 1) << root_shift
 	var snow_h := planet._snow_line
 	var verts := PackedVector3Array()
 	var norms := PackedVector3Array()
 	var cols := PackedColorArray()
-	var n := 0
-	var any_ref := not _level.is_empty()
-	for fi in range(f0, f1):
-		if any_ref and _level.has(fi):
-			continue
-		n += 1
-	if n == 0:
-		return
-	verts.resize(n * 3); norms.resize(n * 3); cols.resize(n * 3)
+	var size := (f1 - f0) * 3
+	verts.resize(size); norms.resize(size); cols.resize(size)
 	var o := 0
-	var skirts := []
 	for fi in range(f0, f1):
-		if any_ref and _level.has(fi):
-			continue
 		var ia := planet._faces[fi * 3]
 		var ib := planet._faces[fi * 3 + 1]
 		var ic := planet._faces[fi * 3 + 2]
 		var a := planet._vpos(ia)
 		var b := planet._vpos(ib)
 		var c := planet._vpos(ic)
-		var col := planet._face_color(fi, a, b, c, snow_h)
-		Planet._put_tri(verts, norms, cols, o, a, b, c, col)
+		Planet._put_tri(verts, norms, cols, o, a, b, c, Color.WHITE)
 		# Colours blend smoothly between biomes across the coarse triangles,
 		# the same way the fine ground does, so far land isn't a patchwork.
-		var up := (a + b + c).normalized()
-		var steep := 1.0 - absf((b - a).cross(c - a).normalized().dot(up))
 		for q in 3:
 			var vp := verts[o + q]
 			var w := Vector3(1, 0, 0) if vp == a else (Vector3(0, 1, 0) if vp == b else Vector3(0, 0, 1))
@@ -342,22 +390,10 @@ func _build_root(r: int) -> void:
 			norms[o + q] = vn
 			cols[o + q] = _corner_color(fi, w, vp, 1.0 - absf(vn.dot(vp.normalized())), snow_h)
 		o += 3
-		if any_ref:
-			var ids := [ia, ib, ic]
-			var ps := [a, b, c]
-			for k in 3:
-				if _ref_verts.has(ids[k]) and _ref_verts.has(ids[(k + 1) % 3]):
-					skirts.append([ps[k], ps[(k + 1) % 3], (a + b + c) / 3.0, col])
-	if not skirts.is_empty():
-		var depth := planet._macro_edge * 0.08 + 2.0 * Planet._height_k()
-		for s in skirts:
-			_add_skirt(verts, norms, cols, s[0], s[1], s[2], depth, s[3])
-	var mi := MeshInstance3D.new()
-	mi.name = "Root_%d" % r
-	mi.mesh = Planet._arrays_mesh(verts, norms, cols)
-	mi.material_override = material
-	add_child(mi)
-	_roots[r] = mi
+	var out := [verts, norms, cols]
+	if not _level.is_empty():   # only near the camera is it needed again and again
+		planet.kept.keep(key, out, size * 40)
+	return out
 
 
 func _corner_color(fi: int, w: Vector3, p: Vector3, steep: float, snow_h: float) -> Color:
@@ -390,10 +426,7 @@ static func _add_skirt(verts: PackedVector3Array, norms: PackedVector3Array, col
 			cols.append(c)
 
 
-func _build_water(r: int) -> void:
-	if _water.has(r) and is_instance_valid(_water[r]):
-		_water[r].queue_free()
-	_water.erase(r)
+func _build_far_rivers(r: int) -> void:
 	if _far_rivers.has(r) and is_instance_valid(_far_rivers[r]):
 		_far_rivers[r].queue_free()
 	_far_rivers.erase(r)
@@ -406,6 +439,13 @@ func _build_water(r: int) -> void:
 		rmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(rmi)
 		_far_rivers[r] = rmi
+
+
+func _build_water(r: int) -> void:
+	_build_far_rivers(r)
+	if _water.has(r) and is_instance_valid(_water[r]):
+		_water[r].queue_free()
+	_water.erase(r)
 	var w := planet._water_mesh(r << root_shift, (r + 1) << root_shift, _level)
 	if w == null:
 		return
@@ -457,6 +497,17 @@ func fine_face(fi: int, lv: int) -> Array:
 	return [tris, tw]
 
 
+## The finest ground of a face, for feet and eyes: fine_face(), kept. (Don't change it.)
+func finest_ground(fi: int) -> Array:
+	var key := Vector3i(KeptPlaces.GROUND, fi, 0)
+	var known: Variant = planet.kept.peek(key)
+	if known != null:
+		return known
+	var ff := fine_face(fi, _max_level)
+	planet.kept.keep(key, ff, (ff[0].size() + ff[1].size()) * 12)
+	return ff
+
+
 var _river_cache := {}   # macro face -> river water Mesh (or null) for eyes far from the camera
 var _sense_cache := {}   # macro face -> {"tm", "col", "box"} for eyes (agent senses)
 
@@ -468,7 +519,7 @@ func sense_face(fi: int) -> Dictionary:
 		return _sense_cache[fi]
 	if _sense_cache.size() > 600:
 		_sense_cache.clear()
-	var ff := fine_face(fi, maxi(_max_level, 0))
+	var ff := finest_ground(fi)
 	var tris: PackedVector3Array = ff[0]
 	var tw: PackedVector3Array = ff[1]
 	var cols := PackedColorArray()
@@ -523,39 +574,26 @@ func _build_tile(t: int) -> void:
 	var verts := PackedVector3Array()
 	var norms := PackedVector3Array()
 	var cols := PackedColorArray()
-	var centre := Vector3.ZERO
-	var any := false
+	# River water stays in planet space: the water shader reads the height above the
+	# sea from the vertex (rain makes rivers rise).
+	var wv := PackedVector3Array()
+	var wn := PackedVector3Array()
+	var wc := PackedColorArray()
+	var wu := PackedVector2Array()   # x = how little this corner rises with the rain
+	var centre := _tile_centre(t)
 	for fi in range(f0, f1):
 		if not _level.has(fi):
 			continue
-		any = true
-		var lv: int = _level[fi]
-		var ff := fine_face(fi, lv)
-		var tris: PackedVector3Array = ff[0]
-		var tw: PackedVector3Array = ff[1]
-		var base := verts.size()
-		verts.resize(base + tris.size()); norms.resize(base + tris.size()); cols.resize(base + tris.size())
-		for k in tw.size():
-			var a := tris[k * 3]
-			var b := tris[k * 3 + 1]
-			var c := tris[k * 3 + 2]
-			Planet._put_tri(verts, norms, cols, base + k * 3, a, b, c, _fine_color(fi, tw[k], a, b, c, k))
-		# skirts on the three macro edges
-		var n := 1 << lv
-		var mid := planet._vpos(planet._faces[fi * 3]) + planet._vpos(planet._faces[fi * 3 + 1]) + planet._vpos(planet._faces[fi * 3 + 2])
-		mid /= 3.0
-		var edge_pts := _edge_points(tris, n)
-		var depth := planet._macro_edge * 0.08 + 2.0 * Planet._height_k()
-		for e in edge_pts:
-			for k in e.size() - 1:
-				_add_skirt(verts, norms, cols, e[k], e[k + 1], mid, depth, cols[base])
-	if not any:
+		var fp := _face_picture(fi, _level[fi], centre)
+		verts.append_array(fp[0])
+		norms.append_array(fp[1])
+		cols.append_array(fp[2])
+		wv.append_array(fp[3])
+		wn.append_array(fp[4])
+		wc.append_array(fp[5])
+		wu.append_array(fp[6])
+	if verts.is_empty():
 		return
-	for v in verts.size():
-		centre += verts[v]
-	centre /= verts.size()
-	for v in verts.size():
-		verts[v] -= centre
 	var mi := MeshInstance3D.new()
 	mi.name = "Fine_%d" % t
 	mi.mesh = Planet._arrays_mesh(verts, norms, cols)
@@ -564,16 +602,7 @@ func _build_tile(t: int) -> void:
 	add_child(mi)
 	_tiles[t] = mi
 	# Rivers: water that runs downhill in the channel, near the camera.
-	var wv := PackedVector3Array()
-	var wn := PackedVector3Array()
-	var wc := PackedColorArray()
-	var wu := PackedVector2Array()   # x = how little this corner rises with the rain
-	for fi in range(f0, f1):
-		if _level.has(fi) and planet.is_river_face(fi):
-			_river_water(fi, fine_face(fi, _level[fi])[0], wv, wn, wc, wu)
 	if not wv.is_empty():
-		# Kept in planet space: the water shader reads the height above the sea
-		# from the vertex (rain makes rivers rise).
 		var wmi := MeshInstance3D.new()
 		wmi.top_level = true
 		wmi.name = "River"
@@ -581,6 +610,56 @@ func _build_tile(t: int) -> void:
 		wmi.material_override = water_material
 		wmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		mi.add_child(wmi)
+
+
+## Where the picture of a tile hangs: the middle of its macro corners.
+func _tile_centre(t: int) -> Vector3:
+	var sum := Vector3.ZERO
+	var n := 3 << TILE_SHIFT
+	for k in n:
+		sum += planet._vpos(planet._faces[t * n + k])
+	return sum / n
+
+
+## What is drawn for one fine face at `lv`, with its skirts, around `centre` (of its tile):
+## [corners, normals, colours, then its river water: corners, normals, colours, rise,
+## and the highest flood that water was made for]. Kept, so coming back is quick.
+func _face_picture(fi: int, lv: int, centre: Vector3) -> Array:
+	var key := Vector3i(KeptPlaces.FACE, fi, lv)
+	var known: Variant = planet.kept.peek(key)
+	var river := planet.is_river_face(fi)
+	if known != null and (not river or known[7] == Weather.highest_rise()):
+		return known
+	var verts := PackedVector3Array()
+	var norms := PackedVector3Array()
+	var cols := PackedColorArray()
+	var ff := fine_face(fi, lv)
+	var tris: PackedVector3Array = ff[0]
+	var tw: PackedVector3Array = ff[1]
+	verts.resize(tris.size()); norms.resize(tris.size()); cols.resize(tris.size())
+	for k in tw.size():
+		var a := tris[k * 3]
+		var b := tris[k * 3 + 1]
+		var c := tris[k * 3 + 2]
+		Planet._put_tri(verts, norms, cols, k * 3, a, b, c, _fine_color(fi, tw[k], a, b, c, k))
+	# skirts on the three macro edges
+	var mid := planet._vpos(planet._faces[fi * 3]) + planet._vpos(planet._faces[fi * 3 + 1]) + planet._vpos(planet._faces[fi * 3 + 2])
+	mid /= 3.0
+	var depth := planet._macro_edge * 0.08 + 2.0 * Planet._height_k()
+	for e in _edge_points(tris, 1 << lv):
+		for k in e.size() - 1:
+			_add_skirt(verts, norms, cols, e[k], e[k + 1], mid, depth, cols[0])
+	for v in verts.size():
+		verts[v] -= centre
+	var wv := PackedVector3Array()
+	var wn := PackedVector3Array()
+	var wc := PackedColorArray()
+	var wu := PackedVector2Array()
+	if river:
+		_river_water(fi, tris, wv, wn, wc, wu)
+	var out := [verts, norms, cols, wv, wn, wc, wu, Weather.highest_rise()]
+	planet.kept.keep(key, out, verts.size() * 40 + wv.size() * 48)
+	return out
 
 
 ## River water over the fine triangles `tris` of river face fi (planet space): it
@@ -670,7 +749,7 @@ func _build_col_tile(t: int) -> void:
 	for fi in range(f0, f1):
 		if not _col.has(fi):
 			continue
-		var tris: PackedVector3Array = fine_face(fi, _max_level)[0]
+		var tris: PackedVector3Array = finest_ground(fi)[0]
 		faces.append_array(tris)
 	if faces.is_empty():
 		return

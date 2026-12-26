@@ -69,8 +69,22 @@ func clear() -> void:
 	_todo.clear()
 
 
+## Kept grass of a cell we left, or new grass.
+func _show(cell: int) -> Array:
+	var kept: KeptPlaces = source.get("kept")
+	var nodes: Variant = kept.take(Vector3i(KeptPlaces.GRASS, cell, 0)) if kept else null
+	if nodes == null:
+		return _fill(cell)
+	for n: Node3D in nodes:
+		n.visible = true
+	return nodes
+
+
 func _on_cells_changed(cells: Array) -> void:
+	var kept: KeptPlaces = source.get("kept")
 	for c in cells:
+		if kept:
+			kept.drop(Vector3i(KeptPlaces.GRASS, c, 0))
 		if _cells.has(c):
 			for n in _cells[c]:
 				n.queue_free()
@@ -94,7 +108,7 @@ func _process(delta: float) -> void:
 	if not _todo.is_empty():
 		var c: int = _todo.pop_front()
 		if not _cells.has(c):
-			_cells[c] = _fill(c)
+			_cells[c] = _show(c)
 	_timer -= delta
 	if _timer > 0.0:
 		return
@@ -102,17 +116,22 @@ func _process(delta: float) -> void:
 	update_now()
 
 
-## Works out which cells are wanted now. Cells far from everyone are freed.
+## Works out which cells are wanted now. Cells far from everyone are hidden and kept.
 func update_now() -> void:
+	var kept: KeptPlaces = source.get("kept")
 	var want := {}
 	for p in _watch_points():
 		for c in source.detail_cells_near(p, radius_m):
 			want[c] = true
 	for c in _cells.keys():
 		if not want.has(c):
-			for n in _cells[c]:
-				n.queue_free()
+			var nodes: Array = _cells[c]
 			_cells.erase(c)
+			if kept and not source.get("building"):
+				kept.keep(Vector3i(KeptPlaces.GRASS, c, 0), nodes, KeptPlaces.bytes_of(nodes))
+			else:
+				for n in nodes:
+					n.queue_free()
 	for c in want:
 		if not _cells.has(c) and not _todo.has(c):
 			_todo.append(c)
@@ -124,7 +143,7 @@ func fill_all_now() -> void:
 	while not _todo.is_empty():
 		var c: int = _todo.pop_front()
 		if not _cells.has(c):
-			_cells[c] = _fill(c)
+			_cells[c] = _show(c)
 
 
 func instance_count() -> int:

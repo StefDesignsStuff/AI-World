@@ -11,6 +11,7 @@ extends Node3D
 ## - solid (< collision_m from agents / loose objects): trunk and rock colliders
 
 const MOST_PLACED := 2000   # faces whose props are kept worked out
+const MOST_GROWN := 4000    # faces whose props are remembered (twice as many far ones)
 const TILE_SHIFT := 2   # 4 macro faces per prop tile (~200 m on the 150 km planet)
 
 var planet: Planet
@@ -26,6 +27,7 @@ var _cache := {}          # macro face -> [types: PackedByteArray, data: PackedF
 var _placed := {}         # macro face -> [its _cache entry, tree scale, what props_near tells about each prop]
 var _far_cache := {}      # macro face -> same, the thinned far trees
 var _tiles := {}          # tile -> [state (1 far, 2 near), nodes: Array, season look]
+var _kept_look := {}      # (tile, state) -> season look of the plants kept for it
 var _want := {}           # tile -> wanted state
 var _look := {}           # tile -> season look its plants should have now
 var _col_faces := {}      # macro face -> true while its props are solid
@@ -87,18 +89,23 @@ func update_now(force := false) -> void:
 	for t in _want:
 		_look[t] = _tile_look(t)
 	update_collision()
-	# drop tiles nobody wants any more
+	# hide tiles nobody wants any more
 	for t in _tiles.keys():
 		if not _want.has(t):
-			_free_tile(t)
-	# forget generated props far from everyone
-	if _cache.size() > 4000 or _far_cache.size() > 8000:
-		for fi in _cache.keys():
+			_put_away(t)
+	# forget generated props far from everyone, the oldest first
+	if _cache.size() > MOST_GROWN:
+		for fi: int in _cache.keys():
 			if not _want.has(fi >> TILE_SHIFT) and not _col_faces.has(fi):
 				_cache.erase(fi)
-		for fi in _far_cache.keys():
+				if _cache.size() <= MOST_GROWN * 3 / 4:
+					break
+	if _far_cache.size() > MOST_GROWN * 2:
+		for fi: int in _far_cache.keys():
 			if not _want.has(fi >> TILE_SHIFT):
 				_far_cache.erase(fi)
+				if _far_cache.size() <= MOST_GROWN * 3 / 2:
+					break
 
 
 var _phys_cache := {}   # watcher id -> [position, faces near it]
@@ -165,7 +172,7 @@ func _work(budget_ms: int) -> void:
 				continue
 			if _tiles.has(t) and _tiles[t][0] == st and _tiles[t][2] == _look.get(t, "summer"):
 				continue
-			_build_tile(t, st)
+			_show_tile(t, st)
 	_count()
 
 
@@ -198,12 +205,14 @@ func _face_far(fi: int) -> Array:
 ## Something changed on these faces (editing): grow their props again.
 func refresh_faces(faces: PackedInt32Array) -> void:
 	var tiles := {}
-	for fi in faces:
+	for fi in planet.terrain.faces_touched_by(faces):   # (their ground moved too)
 		_cache.erase(fi)
 		_placed.erase(fi)
 		_far_cache.erase(fi)
 		tiles[fi >> TILE_SHIFT] = true
 	for t in tiles:
+		for st in [1, 2]:
+			planet.kept.drop(Vector3i(KeptPlaces.PLANTS, t, st))
 		if _tiles.has(t):
 			var st: int = _tiles[t][0]
 			_free_tile(t)
@@ -215,6 +224,34 @@ func refresh_faces(faces: PackedInt32Array) -> void:
 func _tile_look(t: int) -> String:
 	var fi := t << TILE_SHIFT
 	return planet.plant_look(planet._vpos(planet._faces[fi * 3]))
+
+
+## Nobody is near: hide the plants of a tile and keep them for next time.
+func _put_away(t: int) -> void:
+	if not _tiles.has(t):
+		return
+	var e: Array = _tiles[t]
+	_tiles.erase(t)
+	planet.kept.keep(Vector3i(KeptPlaces.PLANTS, t, e[0]), e[1], KeptPlaces.bytes_of(e[1]))
+	_kept_look[Vector2i(t, e[0])] = e[2]
+
+
+## Shows a tile's plants: the ones from last time, or new ones (also when the season
+## changed since).
+func _show_tile(t: int, st: int) -> void:
+	_put_away(t)
+	var look: String = _look[t] if _look.has(t) else _tile_look(t)
+	var key := Vector3i(KeptPlaces.PLANTS, t, st)
+	if _kept_look.get(Vector2i(t, st), "") != look:
+		planet.kept.drop(key)
+	var nodes: Variant = planet.kept.take(key)
+	_kept_look.erase(Vector2i(t, st))
+	if nodes == null:
+		_build_tile(t, st)
+		return
+	for n: Node3D in nodes:
+		n.visible = true
+	_tiles[t] = [st, nodes, look]
 
 
 func _free_tile(t: int) -> void:
