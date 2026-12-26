@@ -43,6 +43,7 @@ func act(values: Array) -> void:
 	if not asleep:
 		senses.eyes.steer(_a["aim_side"], _a["aim_up"], _a["borrow"], _a["focus_size"])
 	c.attach = _a["attach"] > TRIGGER
+	c.hands_from_hips = false
 	c.hand_target = [BodyControls.REST[0] + Vector3(_a["left_x"], _a["left_y"], _a["left_z"]) * HAND_RANGE,
 			BodyControls.REST[1] + Vector3(_a["right_x"], _a["right_y"], _a["right_z"]) * HAND_RANGE]
 	var h := 0 if _a["hand_side"] < 0.0 else 1

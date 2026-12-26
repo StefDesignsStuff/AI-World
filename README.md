@@ -25,15 +25,16 @@ body (two hands, same actions) the agents will get. No AI yet.
 | W A S D | Walk. Shift = run. Space = jump (in water: swim up) |
 | Mouse | Look / turn. Wheel = camera distance. **V** = eyes view ↔ third person |
 | **C** | Kneel (toggle). Kneel + look down = you can reach the ground |
-| Left / right click | Reach out to what's under the **+** and grab it with the left / right hand. Click again = drop |
+| **Hold** left / right mouse button | The mouse now moves your left / right hand instead of the view (both buttons = both hands). Wheel = further / nearer. Shift + mouse or wheel = turn the hand and what it holds. The hand stays where you leave it, also when you look up or down. Z = hands back |
+| **Click** left / right mouse button | Grab. If you put the hand on something it closes there, else it reaches for what's under the **+**. Click again = drop |
 | Q / E (hold, let go) | Throw from the left / right hand. Longer hold = harder throw |
 | X | Punch with an empty hand, or swing what you hold (hit things with it) |
 | P (hold) | Push what's under the +. G = press held things together (only sticky stuff like resin holds) |
 | T | Eat what you hold (berries are food, stones are not) |
 | F (hold) | Press held things down |
-| R (hold) | Rub: hands that hold something move fast back and forth |
+| R (hold) | Rub: the hand that holds something moves fast back and forth (both full = only the right one, the left keeps its thing still) |
 | K (hold) | Wind: left hand circles around what the right hand holds |
-| Alt + mouse / Ctrl + mouse | Move the left / right hand yourself (+ wheel = nearer / further). Z = hands back |
+| Alt / Ctrl (hold) | Same as holding the left / right mouse button |
 | 1–9, 0, -, = | God power, spawn: stick, green stick, log, stone, flint, dry grass, resin, vine, sapling, board, berry, bone |
 | N | Move to a new spot of land. B = drop a test boulder where you look |
 | Enter | Leave the body (overview camera below) / go back in. In overview, Tab = world edit mode |
@@ -295,7 +296,7 @@ tests/smoke_test.gd        automatic check (see below)
 
 - Tying a stone *onto* a stick by hand (two things in one wrap) is untested: both hands are
   busy, so the stone has to lie on the stick on the ground while you wind.
-- Rubbing (R) and winding (K) are helper paths for the mouse. The agent action list in
+- Rubbing (R) and winding (K) are helper paths; you can also do both yourself by holding a mouse button. The agent action list in
   `ai/aiworld/interface.py` still needs hand-position actions so brains can move each hand.
 - No drinking yet (needs fresh vs salt water lookup), no hunger/thirst on the body yet
   (those live in the AI core and get connected in step 3).
