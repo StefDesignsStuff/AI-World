@@ -60,6 +60,8 @@ func _process(delta: float) -> void:
 	if planet == null or planet.building or planet._faces.is_empty():
 		return
 	_timer -= delta
+	if planet.terrain.camera_jumped(_cam_last):
+		_timer = 0.0
 	if _timer <= 0.0:
 		_timer = 0.3
 		update_now()

@@ -25,6 +25,7 @@ var _mat: StandardMaterial3D
 
 ## Per biome: [detail name, instances per m2, tint]. Index = Planet.Biome.
 var _rules := {}
+var _cam_last := Vector3.ZERO
 
 
 func _ready() -> void:
@@ -110,9 +111,13 @@ func _process(delta: float) -> void:
 		if not _cells.has(c):
 			_cells[c] = _show(c)
 	_timer -= delta
+	var cam := get_viewport().get_camera_3d()
+	if cam and cam.global_position.distance_to(_cam_last) > radius_m * 0.25:
+		_timer = 0.0   # moved a lot: look right away
 	if _timer > 0.0:
 		return
 	_timer = 0.4
+	_cam_last = cam.global_position if cam else Vector3.ZERO
 	update_now()
 
 
@@ -133,7 +138,11 @@ func update_now() -> void:
 				for n in nodes:
 					n.queue_free()
 	for c in want:
-		if not _cells.has(c) and not _todo.has(c):
+		if _cells.has(c):
+			continue
+		if kept and kept.has(Vector3i(KeptPlaces.GRASS, c, 0)):
+			_cells[c] = _show(c)   # been here before: it only has to be shown
+		elif not _todo.has(c):
 			_todo.append(c)
 
 
