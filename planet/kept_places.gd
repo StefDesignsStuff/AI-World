@@ -18,7 +18,7 @@ var missed := 0
 
 
 func _init() -> void:
-	limit = int(Tuning.num("kept", "memory_mb", 1024.0) * 1048576.0)
+	limit = int(Tuning.num("kept", "memory_mb", 5120.0) * 1048576.0)
 
 
 ## Looks at a kept thing (it stays kept, and counts as just used). null = not kept.
@@ -31,6 +31,11 @@ func peek(key: Vector3i) -> Variant:
 	_things.erase(key)
 	_things[key] = e
 	return e[0]
+
+
+## Is it kept? (Doesn't count as using it.)
+func has(key: Vector3i) -> bool:
+	return _things.has(key)
 
 
 ## Takes a thing out, to use it again. null = not kept.
@@ -90,9 +95,25 @@ static func _is_nodes(key: Vector3i) -> bool:
 	return key.x == PLANTS or key.x == GRASS
 
 
-## About how much memory these plant/grass pictures take.
+## How much memory these packed arrays take. Godot rounds each one up to a power of two.
+static func bytes_of_arrays(arrays: Array) -> int:
+	var b := 0
+	for a: Variant in arrays:
+		var one := 0
+		match typeof(a):
+			TYPE_PACKED_VECTOR3_ARRAY: one = 12
+			TYPE_PACKED_COLOR_ARRAY: one = 16
+			TYPE_PACKED_VECTOR2_ARRAY: one = 8
+			_: continue
+		if a.size() > 0:
+			b += nearest_po2(a.size() * one + 16)
+	return b
+
+
+## About how much memory these plant/grass pictures take (measured with a real
+## renderer: ~13 KB for each, plus every plant's place and colour).
 static func bytes_of(nodes: Array) -> int:
 	var b := 0
 	for n: MultiMeshInstance3D in nodes:
-		b += 2048 + n.multimesh.instance_count * 64
+		b += 13000 + n.multimesh.instance_count * 64
 	return b

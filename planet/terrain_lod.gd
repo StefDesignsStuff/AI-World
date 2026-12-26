@@ -125,10 +125,22 @@ func _process(delta: float) -> void:
 	if planet == null or planet.building or planet._faces.is_empty():
 		return
 	_timer -= delta
+	if camera_jumped(_cam_last):
+		_timer = 0.0
 	if _timer <= 0.0:
 		_timer = 0.15
 		update_now()
 	_work(_budget_ms)
+
+
+## Did the camera go far since `last` (for how high it is)? Then look around right
+## away instead of at the next turn, so a place you come back to is there at once.
+func camera_jumped(last: Vector3) -> bool:
+	var cam := get_viewport().get_camera_3d()
+	if cam == null or last == Vector3.INF:
+		return false
+	var cp := cam.global_position
+	return cp.distance_to(last) > maxf(30.0, (cp.length() - planet.radius) * 0.3)
 
 
 ## Works out which macro faces should be fine and which need collision.
@@ -392,7 +404,7 @@ func _root_ground(r: int) -> Array:
 		o += 3
 	var out := [verts, norms, cols]
 	if not _level.is_empty():   # only near the camera is it needed again and again
-		planet.kept.keep(key, out, size * 40)
+		planet.kept.keep(key, out, KeptPlaces.bytes_of_arrays(out))
 	return out
 
 
@@ -504,7 +516,7 @@ func finest_ground(fi: int) -> Array:
 	if known != null:
 		return known
 	var ff := fine_face(fi, _max_level)
-	planet.kept.keep(key, ff, (ff[0].size() + ff[1].size()) * 12)
+	planet.kept.keep(key, ff, KeptPlaces.bytes_of_arrays(ff))
 	return ff
 
 
@@ -658,7 +670,7 @@ func _face_picture(fi: int, lv: int, centre: Vector3) -> Array:
 	if river:
 		_river_water(fi, tris, wv, wn, wc, wu)
 	var out := [verts, norms, cols, wv, wn, wc, wu, Weather.highest_rise()]
-	planet.kept.keep(key, out, verts.size() * 40 + wv.size() * 48)
+	planet.kept.keep(key, out, KeptPlaces.bytes_of_arrays(out))
 	return out
 
 
