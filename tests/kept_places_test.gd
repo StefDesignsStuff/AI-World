@@ -113,6 +113,18 @@ func _run() -> void:
 	var edited := picture()
 	check(differences(before, edited) > 0, "an edit made while away is there")
 	check(differences(fresh(a), edited) == 0, "everything around the edit is right too")
+	# (An edit also moves the middle of a tile, which its untouched faces hang from.)
+	var off := 0
+	for k in 3:
+		var c := pl.surface_point(pl._verts[pl._faces[face * 3 + k]])
+		go(c)
+		go(-c)
+		pl.edit_height(c, 60.0, 8.0, "raise")
+		go(c)
+		var now := picture()
+		off += differences(fresh(c), now)
+	check(off == 0, "also beside edits at other corners (%d pieces off)" % off)
+	go(a)
 
 	# Another season (every quarter of the year, so at least one look is new here).
 	var sky := SkySystem.new()
