@@ -95,6 +95,10 @@ func refresh_faces(faces: PackedInt32Array) -> void:
 		_build_root(r)
 		_build_water(r)
 	for t in tiles:
+		# The whole tile: its middle, which every kept face hangs from, moved too.
+		for fi in range(t << TILE_SHIFT, (t + 1) << TILE_SHIFT):
+			for lv in range(1, _max_level + 1):
+				planet.kept.drop(Vector3i(KeptPlaces.FACE, fi, lv))
 		_build_tile(t)
 		if _col_tiles.has(t):
 			_build_col_tile(t)
