@@ -45,6 +45,8 @@ func _ready() -> void:
 		B.GRASS: [["tuft", 0.7 * k, green], ["flower", 0.03 * k, Color(1.0, 0.9, 0.3)]],
 		B.MEADOW: [["tuft", 0.9 * k, green], ["flower", 0.12 * k, Color(0.7, 0.5, 1.0)],
 				["flower", 0.06 * k, Color(1.0, 1.0, 0.95)], ["pebble", 0.04 * k, green]],
+		B.PLAINS: [["tuft", 1.0 * k, green], ["flower", 0.05 * k, Color(1.0, 0.9, 0.3)],
+				["flower", 0.03 * k, Color(1.0, 1.0, 0.95)]],
 		B.ICE: [["tuft", 0.45 * k, cold], ["moss_s", 0.35 * k, Color(0.9, 1.0, 0.8)],
 				["pebble", 0.08 * k, green]],
 		B.JUNGLE: [["fern_s", 0.35 * k, Color(0.8, 0.9, 0.8)], ["tuft", 0.1 * k, Color(0.7, 0.8, 0.7)]],

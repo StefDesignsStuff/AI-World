@@ -15,7 +15,7 @@ const TOOLS := ["Raise", "Lower", "Flatten", "Smooth", "Paint biome", "Plant", "
 const PAINTABLE := [Planet.Biome.GRASS, Planet.Biome.FOREST, Planet.Biome.COLD_FOREST,
 		Planet.Biome.JUNGLE, Planet.Biome.DESERT, Planet.Biome.ROCK, Planet.Biome.ICE,
 		Planet.Biome.CACTUS, Planet.Biome.FUNGI, Planet.Biome.MEADOW,
-		Planet.Biome.VOLCANO]
+		Planet.Biome.VOLCANO, Planet.Biome.PLAINS]
 
 var active := false
 var tool := 0

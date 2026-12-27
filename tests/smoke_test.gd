@@ -54,7 +54,11 @@ func _run() -> void:
 	var rest := 1.0 - Tuning.num("surface", "cactus_share_of_land", 0.08)
 	for k in want:
 		rest -= want[k][1]
-	want["rainforest"] = [s[B.JUNGLE], rest]
+	# The plains between forests are cut out of the forests, mostly the rainforest.
+	var green := (s[B.JUNGLE] + s[B.PLAINS]) / land
+	ok = _check(green > rest - 0.02 and green < rest + 0.04,
+			"rainforest + plains %.3f of land ~ %.2f and a little from the other forests" % [green, rest]) and ok
+	ok = _check(s[B.PLAINS] / land > 0.05 and s[B.PLAINS] / land < 0.18, "plains %.3f of land" % (s[B.PLAINS] / land)) and ok
 	for k in want:
 		var got: float = want[k][0] / land
 		ok = _check(absf(got - want[k][1]) < 0.02, "%s %.3f of land ~ %.2f" % [k, got, want[k][1]]) and ok
