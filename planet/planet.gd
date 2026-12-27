@@ -6,17 +6,17 @@ extends Node3D
 ## gravity and props. All the numbers come from res://tuning.cfg.
 
 ## ICE is the cool ice-free tundra of Hestia's poles (kept as ICE so old ids stay).
-enum Biome { OCEAN, FRESH_WATER, FOREST, COLD_FOREST, ROCK, GRASS, DESERT, ICE, JUNGLE, CACTUS, FUNGI, MEADOW, VOLCANO }
+enum Biome { OCEAN, FRESH_WATER, FOREST, COLD_FOREST, ROCK, GRASS, DESERT, ICE, JUNGLE, CACTUS, FUNGI, MEADOW, VOLCANO, PLAINS }
 
 const BIOME_NAMES := ["Sea (salty)", "Lakes (fresh)", "Temperate forest", "Mountain forest",
 		"Rock", "Coast + grass", "Desert", "Tundra", "Rainforest", "Cactus forest", "Fungi plateau",
-		"Alpine meadow", "Volcano"]
+		"Alpine meadow", "Volcano", "Plains"]
 
 ## Heat ladder (Stef): biomes that touch may differ by at most [climate]
 ## max_heat_step. -1 = water (no heat).
-const BIOME_HEAT := [-1, -1, 2, 1, 1, 3, 4, 0, 3, 4, 2, 1, 2]
+const BIOME_HEAT := [-1, -1, 2, 1, 1, 3, 4, 0, 3, 4, 2, 1, 2, 2]
 ## What a too-hot face becomes when it touches something too cold.
-const STEP_DOWN := [0, 1, 2, 3, 4, 2, 5, 7, 2, 5, 10, 11, 3]
+const STEP_DOWN := [0, 1, 2, 3, 4, 2, 5, 7, 2, 5, 10, 11, 3, 13]
 
 const GROUND_COLORS := [
 	Color(0.62, 0.59, 0.44),  # ocean floor
@@ -32,6 +32,7 @@ const GROUND_COLORS := [
 	Color(0.40, 0.26, 0.64),  # fungi plateau (rich purple, never mountain grey)
 	Color(0.46, 0.62, 0.30),  # alpine meadow
 	Color(0.30, 0.20, 0.18),  # volcano (basalt + red ash)
+	Color(0.44, 0.60, 0.27),  # plains (open grassland between forests)
 ]
 ## Rich volcanic soil around the volcano: ground darkens towards this.
 const RICH_SOIL := Color(0.22, 0.28, 0.12)
@@ -121,6 +122,8 @@ const SPECIES := {
 	"bush": [["berry_bush", 1]],   # (its leaf clumps sit under the berry spots, see BerryBushes)
 }
 const OASIS_PALMS := [["palm", 4], ["coconut_palm", 3], ["fat_palm", 2], ["banana", 1]]
+## What gets sparse towards the edge of a forest.
+const EDGE_THINNED := ["tree", "pine", "jungle", "emergent", "fern", "log", "spruce", "birch", "cactus", "fungus"]
 const RIVER_ONLY := ["mangrove"]   # stilt roots: only on river banks
 const PLANTS := [0, 1, 2, 3, 5, 6, 8, 9, 10, 12, 13, 14]   # get the dark Hestia tint + per-island colours
 var _prop_type := PackedByteArray()
@@ -138,6 +141,8 @@ var _v_faces := PackedInt32Array()
 var terrain: TerrainLOD      # the ground, built in pieces near the camera
 var props: PropStreamer      # trees and rocks, grown near the camera and agents
 var kept: KeptPlaces           # pictures of places everybody has left
+var _vforest_edge := PackedByteArray()   # per vertex: 1 = a forest ends here, 255 = not looked at yet
+var _vforest_depth := PackedByteArray()  # per vertex: rings into the forest (0 = at its edge), 255 = not yet
 var _prop_edits := {}        # macro face -> {"removed": PackedInt32Array, "add_t", "add_d"}
 var _meshes := {}
 var _collider_info := {}     # prop type (or plant name) -> {"kind": "cyl"/"box", ...} measured from its mesh
@@ -199,6 +204,8 @@ func generate(p_seed: int, radius_override := -1.0, subdiv_override := -1) -> vo
 	await _build_icosphere(levels)
 	_phase = "Linking neighbours"
 	await _build_adjacency()
+	_reset_river_data()   # nothing of the last planet may leak into this one
+	_prop_edits = {}
 	_phase = "Shaping land, water and climate"
 	await _classify_and_shape(p_seed)
 	_phase = "Carving rivers"
@@ -804,6 +811,8 @@ func _classify_and_shape(p_seed: int) -> void:
 	# Mountain zones by height (Alps): forest -> treeline -> alpine meadow ->
 	# bare rock and scree -> snow (snow is coloured, see _face_color).
 	_mountain_zones()
+	# Open plains wherever two kinds of forest would touch.
+	await _make_plains()
 	climate_share = PackedFloat32Array(); climate_share.resize(BIOME_NAMES.size())
 	for fi in nf:
 		climate_share[_face_biome[fi]] += area[fi] / total_area
@@ -983,6 +992,173 @@ func _mountain_zones() -> void:
 			_face_biome[fi] = Biome.MEADOW if flat[k] > steep_rock else Biome.ROCK
 		else:
 			_face_biome[fi] = Biome.ROCK
+
+
+## Which kind of forest grows on a face: 0 = none (open land), -1 = says nothing
+## (water, bare rock patches). Where two kinds meet, the higher number makes room
+## for the plains, so mountains keep their size and rainforest gives most.
+func _forest_kind(fi: int) -> int:
+	var b := int(_face_biome[fi])
+	if is_river_face(fi):
+		b = _face_bank[fi]
+	match b:
+		Biome.OCEAN, Biome.FRESH_WATER, Biome.ROCK:
+			return -1
+		Biome.COLD_FOREST:
+			return 1
+		Biome.FOREST:   # the cold ones are taiga, just like the mountain forest
+			return 1 if _face_temp[fi] < Tuning.num("climate", "pine_forest_below_temperature", 0.3) else 2
+		Biome.FUNGI:
+			return 3
+		Biome.CACTUS:
+			return 4
+		Biome.JUNGLE:
+			return 5
+	return 0
+
+
+## Two kinds of forest never touch (Stef): a strip of open plains lies between
+## them, with a wavy width. Faces edited by hand (their plants) are left alone.
+func _make_plains() -> void:
+	var widest := Tuning.num("plains", "max_width_m", 500.0)
+	if widest <= 0.0:
+		return
+	var nv := _verts.size()
+	var nf := _faces.size() / 3
+	var edge := (_verts[_faces[0]] * radius).distance_to(_verts[_faces[1]] * radius)
+	var lo := Tuning.num("plains", "min_width_m", 200.0) / edge
+	var hi := maxf(widest / edge, lo)
+	var kinds := PackedByteArray(); kinds.resize(nf)
+	for fi in nf:
+		if (fi & 4095) == 0 and Time.get_ticks_msec() - _last_yield > 40:
+			await _pause(fi, nf)
+		var b := int(_face_bank[fi]) if is_river_face(fi) else int(_face_biome[fi])
+		# the whole mountain counts here, also its meadows and rock
+		kinds[fi] = 1 if b == Biome.ROCK or b == Biome.MEADOW else maxi(_forest_kind(fi), 0)
+	# The kinds that make room at each vertex where kinds meet, as bits (all but
+	# the lowest one there).
+	var givers := PackedByteArray(); givers.resize(nv)
+	for v in nv:
+		if (v & 4095) == 0 and Time.get_ticks_msec() - _last_yield > 40:
+			await _pause(v, nv)
+		var here := 0
+		for j in range(_v_face_start[v], _v_face_start[v + 1]):
+			here |= 1 << kinds[_v_faces[j]]
+		here &= ~1   # open land
+		givers[v] = here & (here - 1)
+	var wave := _make_noise(seed_used + 41, radius / 900.0, 2)
+	for kind in range(2, 6):
+		var mark := PackedByteArray(); mark.resize(nv)
+		for v in nv:
+			mark[v] = (givers[v] >> kind) & 1
+		var rings := await _rings_from(mark, ceili(hi) + 1)
+		for fi in nf:
+			if kinds[fi] != kind or _prop_edits.has(fi):
+				continue
+			var a := _faces[fi * 3]
+			var b := _faces[fi * 3 + 1]
+			var c := _faces[fi * 3 + 2]
+			var away := (rings[a] + rings[b] + rings[c]) / 3.0
+			if away > hi:
+				continue
+			var n := clampf(wave.get_noise_3dv((_verts[a] + _verts[b] + _verts[c]) / 3.0) * 1.2 + 0.5, 0.0, 1.0)
+			if away <= lerpf(lo, hi, n):
+				if is_river_face(fi):
+					_face_bank[fi] = Biome.PLAINS
+				else:
+					_face_biome[fi] = Biome.PLAINS
+
+
+## Does a forest end at this vertex (open land or another forest beside it)?
+func _is_forest_edge(v: int) -> bool:
+	if _vforest_edge[v] == 255:
+		var first := -1
+		_vforest_edge[v] = 0
+		for j in range(_v_face_start[v], _v_face_start[v + 1]):
+			var k := _forest_kind(_v_faces[j])
+			if k < 0:
+				continue
+			if first >= 0 and k != first:
+				_vforest_edge[v] = 1
+				break
+			first = k
+	return _vforest_edge[v] == 1
+
+
+func _forest_fade_rings() -> int:
+	return clampi(roundi(Tuning.num("plains", "forest_fade_m", 300.0) / maxf(_macro_edge, 1.0)), 0, 8)
+
+
+## How far into the forest a vertex lies: 0 at the edge .. 1 = full forest.
+func _forest_depth(v: int) -> float:
+	var most := _forest_fade_rings()
+	if most == 0:
+		return 1.0
+	if _vforest_edge.size() != _verts.size():
+		_vforest_edge.resize(_verts.size())
+		_vforest_edge.fill(255)
+		_vforest_depth.resize(_verts.size())
+		_vforest_depth.fill(255)
+	if _vforest_depth[v] == 255:
+		_vforest_depth[v] = _count_forest_rings(v, most)
+	return float(_vforest_depth[v]) / most
+
+
+func _count_forest_rings(v: int, most: int) -> int:
+	if _is_forest_edge(v):
+		return 0
+	var seen := {v: true}
+	var front := PackedInt32Array([v])
+	for ring in range(1, most):
+		var nxt := PackedInt32Array()
+		for u in front:
+			for j in range(_v_face_start[u] * 2, _v_face_start[u + 1] * 2):
+				var nb := _v_adj[j]
+				if seen.has(nb):
+					continue
+				if _is_forest_edge(nb):
+					return ring
+				seen[nb] = true
+				nxt.append(nb)
+		front = nxt
+	return most
+
+
+## After land types changed on `faces`: finds the forest edges around them again
+## and returns the other faces whose trees get thicker or thinner by it.
+func _update_forest_edges(faces: PackedInt32Array) -> PackedInt32Array:
+	if _vforest_edge.size() != _verts.size():
+		return PackedInt32Array()
+	var seen := {}
+	var front := PackedInt32Array()
+	for fi in faces:
+		for k in 3:
+			var v := _faces[fi * 3 + k]
+			if not seen.has(v):
+				seen[v] = true
+				front.append(v)
+	for v in front:
+		_vforest_edge[v] = 255
+	for _ring in _forest_fade_rings():
+		var nxt := PackedInt32Array()
+		for u in front:
+			for j in range(_v_face_start[u] * 2, _v_face_start[u + 1] * 2):
+				var nb := _v_adj[j]
+				if not seen.has(nb):
+					seen[nb] = true
+					nxt.append(nb)
+		front = nxt
+	var out := {}
+	for v: int in seen:
+		var old := _vforest_depth[v]
+		if old == 255:
+			continue   # nobody has looked at the trees here yet
+		_vforest_depth[v] = 255
+		_forest_depth(v)
+		if _vforest_depth[v] != old:
+			for j in range(_v_face_start[v], _v_face_start[v + 1]):
+				out[_v_faces[j]] = true
+	return PackedInt32Array(out.keys())
 
 
 ## Vertex distance (in edges, capped at max_rings) to the nearest marked vertex.
@@ -1410,6 +1586,8 @@ func _apply_river_faces(is_river: PackedByteArray, wlev: PackedFloat32Array) -> 
 
 
 func _reset_river_data() -> void:
+	_vforest_edge = PackedByteArray()
+	_vforest_depth = PackedByteArray()
 	_face_oasis = PackedByteArray(); _face_oasis.resize(_faces.size() / 3)
 	_face_bank = PackedByteArray(); _face_bank.resize(_faces.size() / 3); _face_bank.fill(255)
 	_vriv = PackedByteArray(); _vriv.resize(_verts.size())
@@ -1839,6 +2017,10 @@ func _rules() -> Dictionary:
 		Biome.MEADOW: [["moss", Tuning.num("props", "meadow_moss", 0.12), false],
 				["bush", Tuning.num("props", "meadow_bushes", 0.04), true],
 				["rock", Tuning.num("props", "meadow_rocks", 0.07), false]],
+		# Open grassland between forests: no trees at all, only grass (see
+		# DetailScatter), a few berry bushes and stones.
+		Biome.PLAINS: [["bush", Tuning.num("props", "plains_bushes", 0.06), true],
+				["rock", Tuning.num("props", "plains_rocks", 0.02), false]],
 		Biome.ROCK: [["rock", Tuning.num("props", "rock_rocks", 0.3), false]],
 		Biome.GRASS: [["bush", Tuning.num("props", "coast_bushes", 0.25), true],
 				["jungle", Tuning.num("props", "coast_palms", 0.02), true],
@@ -2015,7 +2197,9 @@ func props_near(pos: Vector3, r: float, types: Array = []) -> Array:
 
 ## Grows the props of one macro face from its hash (the same every time), then
 ## applies the hand edits. far = only trees, thinned out, for the far view.
-func _grow_face_props(fi: int, far: bool) -> Array:
+## `thinned` = false: before the forest edge thins the trees out (removed props are
+## remembered by their place in that full list).
+func _grow_face_props(fi: int, far: bool, thinned := true) -> Array:
 	var keep_t := _prop_type
 	var keep_f := _prop_face
 	var keep_d := _prop_data
@@ -2031,21 +2215,56 @@ func _grow_face_props(fi: int, far: bool) -> Array:
 	_prop_type = keep_t
 	_prop_face = keep_f
 	_prop_data = keep_d
-	if not far and _prop_edits.has(fi):
-		var e: Dictionary = _prop_edits[fi]
-		var removed: PackedInt32Array = e.get("removed", PackedInt32Array())
-		if not removed.is_empty():
-			var t2 := PackedByteArray()
-			var d2 := PackedFloat32Array()
-			for k in types.size():
-				if not removed.has(k):
-					t2.append(types[k])
-					d2.append_array(data.slice(k * 8, k * 8 + 8))
-			types = t2
-			data = d2
+	var e: Dictionary = {} if far else _prop_edits.get(fi, {})
+	var gone: PackedInt32Array = e.get("removed", PackedInt32Array())
+	if thinned:
+		gone = gone + _thin_forest_edge(fi, types, data)
+	if not gone.is_empty():
+		var out := {}
+		for k in gone:
+			out[k] = true
+		var t2 := PackedByteArray()
+		var d2 := PackedFloat32Array()
+		for k in types.size():
+			if not out.has(k):
+				t2.append(types[k])
+				d2.append_array(data.slice(k * 8, k * 8 + 8))
+		types = t2
+		data = d2
+	if not e.is_empty():
 		types.append_array(e.get("add_t", PackedByteArray()))
 		data.append_array(e.get("add_d", PackedFloat32Array()))
 	return [types, data]
+
+
+## Forests stop gradually: near their edge fewer and fewer trees stand, in loose
+## clumps, and the last ones are smaller. Returns which props of the face are left
+## out and shrinks the others in `data`. Bushes (food) and stones stay.
+func _thin_forest_edge(fi: int, types: PackedByteArray, data: PackedFloat32Array) -> PackedInt32Array:
+	var gone := PackedInt32Array()
+	if types.is_empty() or _face_oasis[fi] > 0 or _forest_kind(fi) <= 0:
+		return gone
+	var ia := _faces[fi * 3]
+	var ib := _faces[fi * 3 + 1]
+	var ic := _faces[fi * 3 + 2]
+	var da := _forest_depth(ia)
+	var db := _forest_depth(ib)
+	var dc := _forest_depth(ic)
+	if minf(da, minf(db, dc)) >= 1.0:
+		return gone
+	for k in types.size():
+		if not EDGE_THINNED.has(PROP_TYPES[types[k]]):
+			continue
+		var u := data[k * 8]
+		var v := data[k * 8 + 1]
+		var deep := da * (1.0 - u - v) + db * u + dc * v
+		var x := (_verts[ia] * (1.0 - u - v) + _verts[ib] * u + _verts[ic] * v).normalized() * radius
+		var chance := deep + _dn.get_noise_3dv(x) * 2.0 * deep * (1.0 - deep)
+		if float(hash(fi * 4096 + k + seed_used * 13) & 1023) / 1024.0 >= chance:
+			gone.append(k)
+		else:
+			data[k * 8 + 4] *= lerpf(0.6, 1.0, smoothstep(0.0, 0.6, deep))
+	return gone
 
 
 ## For tools that want "all the props" (the phone export): fills the old flat
@@ -2248,7 +2467,7 @@ func save_world(path := WORLD_PATH) -> Error:
 		"gravity": surface_gravity,
 		"elev": _vert_elev, "biome": _face_biome, "temp": _face_temp,
 		"wlevel": _face_wlevel, "wkind": _face_wkind,
-		"bank": _face_bank, "vriv": _vriv, "vcarve": _vcarve, "oasis": _face_oasis,
+		"bank": _face_bank, "vriv": _vriv, "vcarve": _vcarve, "oasis": _face_oasis, "plains": true,
 		"prop_edits": _prop_edits,
 		"climate_share": climate_share, "river_share": river_share,
 		"desert_centre": _desert_centre, "mount_centre": _mount_centre,
@@ -2303,6 +2522,8 @@ func load_world(path := WORLD_PATH) -> bool:
 		_face_oasis = d.oasis
 	else:
 		_place_oases()   # saved before there were oases: they fit into the same world
+	if not d.has("plains"):
+		await _make_plains()   # saved before there were plains: the same strips
 	_mount_centre = d.get("mount_centre", Vector3.ZERO)
 	_volcano_dir = d.get("volcano_dir", Vector3.ZERO)
 	volcano_radius_m = d.get("volcano_radius", 130.0)
@@ -2397,7 +2618,7 @@ func paint_biome(center: Vector3, radius_m: float, biome: int) -> void:
 		return
 	for fi in changed:
 		_prop_edits.erase(fi)   # props grow again from the new biome
-	_after_edit(changed)
+	_after_edit(changed, true, true)
 
 
 ## Plants extra props (by biome rules) or removes all props near `center`.
@@ -2427,7 +2648,7 @@ func edit_props(center: Vector3, radius_m: float, add: bool) -> void:
 			# grown props: remember which ones are gone; added ones: drop them
 			var saved: Dictionary = _prop_edits.get(fi, {})
 			_prop_edits.erase(fi)
-			var raw := _grow_face_props(fi, false)
+			var raw := _grow_face_props(fi, false, false)
 			_prop_edits[fi] = saved
 			var rt: PackedByteArray = raw[0]
 			var rd: PackedFloat32Array = raw[1]
@@ -2489,7 +2710,7 @@ func add_river(center: Vector3) -> bool:
 func _remove_props_on_faces(faces: PackedInt32Array) -> void:
 	for fi in faces:
 		_prop_edits.erase(fi)
-		var raw := _grow_face_props(fi, false)
+		var raw := _grow_face_props(fi, false, false)
 		var all := PackedInt32Array()
 		for k in (raw[0] as PackedByteArray).size():
 			all.append(k)
@@ -2498,7 +2719,7 @@ func _remove_props_on_faces(faces: PackedInt32Array) -> void:
 
 ## After any edit: fix water on the touched faces, drop props that are now
 ## under water, rebuild the touched chunks.
-func _after_edit(faces: PackedInt32Array, fix_water := true) -> void:
+func _after_edit(faces: PackedInt32Array, fix_water := true, new_land := false) -> void:
 	if fix_water:
 		var drowned := PackedInt32Array()
 		for fi in faces:
@@ -2521,13 +2742,17 @@ func _after_edit(faces: PackedInt32Array, fix_water := true) -> void:
 				_face_wkind[fi] = 0
 				if _face_biome[fi] == Biome.OCEAN or _face_biome[fi] == Biome.FRESH_WATER:
 					_face_biome[fi] = Biome.GRASS
+					new_land = true
 		if not drowned.is_empty():
 			_remove_props_on_faces(drowned)
 	_update_tide_reach(faces)
 	if terrain:
 		terrain.refresh_faces(faces)
 	if props:
-		props.refresh_faces(faces)
+		var regrow := faces.duplicate()
+		if new_land:
+			regrow.append_array(_update_forest_edges(faces))
+		props.refresh_faces(regrow)
 	_measure_shares()
 	dirty = true
 	var cells := {}
@@ -2766,7 +2991,7 @@ var _snow_line := 92.0
 var _macro_edge := 7.0                # length of a macro edge (m)
 
 ## How bumpy each biome's ground is up close (m), before [fine] bump_scale.
-const BIOME_ROUGH := [0.3, 0.2, 1.4, 2.6, 4.5, 0.8, 0.7, 1.4, 1.4, 1.0, 1.0, 2.0, 3.0]
+const BIOME_ROUGH := [0.3, 0.2, 1.4, 2.6, 4.5, 0.8, 0.7, 1.4, 1.4, 1.0, 1.0, 2.0, 3.0, 0.8]
 
 
 func _setup_fine() -> void:

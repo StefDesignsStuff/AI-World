@@ -216,11 +216,11 @@ func move_body_to_new_spot() -> void:
 			var q := planet.surface_point((p + off * 3.0).normalized(), false)
 			bump = maxf(bump, absf(q.length() - p.length()))
 		var score := -bump - absf(h - 8.0 * Planet._height_k()) * 0.05 / Planet._height_k()
-		if score > best_score and _spot_is_clear(p):
+		if score > best_score and _spot_is_clear(p) and _has_trees_near(p):
 			best_score = score
 			best = p
 		# flat enough that a dropped stick does not roll away (~3 degrees)
-		if bump < 0.15 and attempt > 40:
+		if bump < 0.15 and attempt > 40 and best != Vector3.ZERO:
 			break
 	if best == Vector3.ZERO:
 		best = planet.surface_point(Vector3(0.3, 0.5, 0.8), true)
@@ -245,6 +245,11 @@ func _spot_is_clear(p: Vector3) -> bool:
 		if rel.length() < 2.5 or (ahead > 0.0 and ahead < 7.0 and aside < 1.2):
 			return false
 	return true
+
+
+## Wood and leaves within a short walk (not in the middle of the open plains).
+func _has_trees_near(p: Vector3) -> bool:
+	return not planet.props_near(p, 60.0, ["tree", "pine", "jungle", "spruce", "birch"]).is_empty()
 
 
 ## A little pile of stuff in front of you: fire-plough board, sticks, dry grass,
@@ -344,8 +349,8 @@ func _update_hud() -> void:
 	var sh := planet.biome_share
 	var mtn := sh[Planet.Biome.COLD_FOREST] + sh[Planet.Biome.ROCK] + sh[Planet.Biome.MEADOW]
 	var pct := func(b: int) -> float: return sh[b] / maxf(land, 0.001) * 100.0
-	lines.append("Land: rainforest %.0f%%  mountains %.0f%%  coast %.0f%%  cactus isl. %.0f%%  fungi plateaus %.0f%%  poles %.0f%%  desert %.0f%%   (%d islands)" % [
-			pct.call(Planet.Biome.JUNGLE), mtn / maxf(land, 0.001) * 100.0, pct.call(Planet.Biome.GRASS),
+	lines.append("Land: rainforest %.0f%%  plains %.0f%%  mountains %.0f%%  coast %.0f%%  cactus isl. %.0f%%  fungi plateaus %.0f%%  poles %.0f%%  desert %.0f%%   (%d islands)" % [
+			pct.call(Planet.Biome.JUNGLE), pct.call(Planet.Biome.PLAINS), mtn / maxf(land, 0.001) * 100.0, pct.call(Planet.Biome.GRASS),
 			pct.call(Planet.Biome.CACTUS), pct.call(Planet.Biome.FUNGI),
 			pct.call(Planet.Biome.FOREST) + pct.call(Planet.Biome.ICE), pct.call(Planet.Biome.DESERT),
 			planet.island_count])

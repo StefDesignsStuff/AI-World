@@ -201,7 +201,8 @@ Modelled on Hestia, the "superhabitable" planet from Kurzgesagt's video (our own
   landmasses), so no land is far from the sea. 60% water, mostly shallow sunlit sea
   (max 25 m deep) with coral and kelp. 6% of the water is fresh: lakes and lagoons,
   plus ~60 rivers with waterfalls.
-- **Land** (shares in `tuning.cfg`): dark tropical rainforest 43%, mountain ranges 15%
+- **Land** (shares in `tuning.cfg`): dark tropical rainforest 43% (before
+  the plains between forests are cut out of it), mountain ranges 15%
   (pine slopes, rock and snow peaks), coasts with beaches and grass 15%, cactus-forest
   islands 8%, fungi forests on flat high plateaus 8%, cool ice-free poles 7%
   (temperate forest + tundra), and ONE big flat desert (4%) in the middle of one
@@ -215,6 +216,10 @@ Modelled on Hestia, the "superhabitable" planet from Kurzgesagt's video (our own
   buttress roots and hanging lianas above the canopy, smaller trees, big ferns, fallen
   logs). Cold forests are taiga (narrow dark spruce, patches of pale birch, moss).
   Tundra is Iceland-style: treeless rolling moss and grass with rocks.
+- **Plains between forests:** two different kinds of forest never touch. A strip of open
+  grassland without trees (200-500 m wide, about 12% of the land, cut mostly out of the
+  rainforest) lies between them, and every forest thins out over its last 300 m
+  (`[plains]` in `tuning.cfg`).
 - **One volcano** in the rainforest, far from the desert and the great range: a cone
   with a crater, rich dark soil around it where plants grow thicker, and patches of
   sharp black obsidian on its slopes. No eruptions (yet).
