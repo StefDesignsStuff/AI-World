@@ -125,6 +125,9 @@ const OASIS_PALMS := [["palm", 4], ["coconut_palm", 3], ["fat_palm", 2], ["banan
 ## What gets sparse towards the edge of a forest.
 const EDGE_THINNED := ["tree", "pine", "jungle", "emergent", "fern", "log", "spruce", "birch", "cactus", "fungus"]
 const RIVER_ONLY := ["mangrove"]   # stilt roots: only on river banks
+const GROVE_SHARE := 0.55      # this share of the trees follows the groves, the rest is mixed everywhere
+const GROVE_CONTRAST := 5.0    # higher = purer groves with narrower blends between them
+const MOST_GROVE_MIXES := 20000
 const PLANTS := [0, 1, 2, 3, 5, 6, 8, 9, 10, 12, 13, 14]   # get the dark Hestia tint + per-island colours
 var _prop_type := PackedByteArray()
 var _prop_face := PackedInt32Array()
@@ -2384,35 +2387,61 @@ func _plants_on() -> bool:
 	return _use_plants == 1
 
 
-## The Blender plant standing for prop k of face fi (type ti), or "" for the
-## built-in model. The same every time: picked from a hash, and plants of one
-## kind grow in groves (neighbouring faces share a favourite).
-func prop_species(fi: int, k: int, ti: int) -> String:
+## The Blender plant standing for prop k of face fi (type ti, `data` = the face's
+## prop list), or "" for the built-in model. The same every time: picked from a
+## hash. Plants of one kind grow in groves that fade into each other: each corner
+## of a face has its own mix of plants, and a prop follows a near corner more often.
+func prop_species(fi: int, k: int, ti: int, data: PackedFloat32Array) -> String:
 	if not _plants_on():
 		return ""
-	var list: Array = SPECIES.get(PROP_TYPES[ti], [])
+	var oasis: bool = _face_oasis[fi] > 0 and PROP_TYPES[ti] == "jungle"
+	var list: Array = OASIS_PALMS if oasis else SPECIES.get(PROP_TYPES[ti], [])
 	if list.is_empty():
 		return ""
-	if _face_oasis[fi] > 0 and PROP_TYPES[ti] == "jungle":
-		list = OASIS_PALMS
 	if list.size() == 1:
 		return list[0][0]
 	var h := hash(fi * 4096 + k + seed_used * 7)
+	var at := float(h & 1023) / 1024.0
+	var u := data[k * 8]
+	var corner := 1 if at < u else (2 if at < u + data[k * 8 + 1] else 0)
+	var mix := _grove_mix(_faces[fi * 3 + corner], ti, list, oasis)
 	var river := is_river_face(fi)
-	var grove := hash((fi >> 6) * 31 + ti + seed_used)
-	var pick := grove if (h & 1023) < 560 else (h >> 10)   # 55% of a grove is its favourite
-	var total := 0
-	for e in list:
-		if river or not RIVER_ONLY.has(e[0]):
-			total += int(e[1])
-	var r := posmod(pick, total)
-	for e in list:
-		if not river and RIVER_ONLY.has(e[0]):
+	var total := 0.0
+	for i in list.size():
+		if river or not RIVER_ONLY.has(list[i][0]):
+			total += mix[i]
+	var r := float((h >> 10) & 0xFFFF) / 65536.0 * total
+	for i in list.size():
+		if not river and RIVER_ONLY.has(list[i][0]):
 			continue
-		r -= int(e[1])
-		if r < 0:
-			return e[0]
+		r -= mix[i]
+		if r < 0.0:
+			return list[i][0]
 	return list[0][0]
+
+
+## How common each plant of `list` is around a vertex: partly the same everywhere,
+## partly set by the groves (smooth noise, one per plant, so there are no borders).
+func _grove_mix(v: int, ti: int, list: Array, oasis: bool) -> PackedFloat32Array:
+	var key := (v * PROP_TYPES.size() + ti) * 2 + int(oasis)
+	if _grove_cache.has(key):
+		return _grove_cache[key]
+	if _grove_cache.size() >= MOST_GROVE_MIXES:
+		_grove_cache.clear()
+	var x := _verts[v].normalized() * radius
+	var common := 0.0
+	var liked := 0.0
+	var mix := PackedFloat32Array()
+	for i in list.size():
+		# (every plant looks at its own far-off part of the same noise)
+		var n := _grove_noise.get_noise_3dv(x + Vector3(1.0, 0.37, -0.71) * 100000.0 * (ti * 8 + i + 1))
+		mix.append(float(list[i][1]) * exp(GROVE_CONTRAST * n))
+		common += float(list[i][1])
+		liked += mix[i]
+	for i in list.size():
+		mix[i] = lerpf(float(list[i][1]) / common, mix[i] / liked, GROVE_SHARE)
+	_grove_cache[key] = mix
+	return mix
 
 
 ## Season look of the plants at a direction: spring / summer / autumn / winter /
@@ -3005,6 +3034,8 @@ var _vrock := PackedFloat32Array()    # vertex -> share of rock around it
 var _vcol := PackedColorArray()       # vertex -> ground colour (average of its faces)
 var _dn: FastNoiseLite                # rolling bumps
 var _dr: FastNoiseLite                # sharp rock ridges
+var _grove_noise: FastNoiseLite       # where which kind of tree is common
+var _grove_cache := {}                # vertex + prop type -> share of each plant there
 var _phong := 0.55
 var _snow_line := 92.0
 var _macro_edge := 7.0                # length of a macro edge (m)
@@ -3020,6 +3051,12 @@ func _setup_fine() -> void:
 	_vrough = PackedFloat32Array(); _vrough.resize(nv)
 	_vrock = PackedFloat32Array(); _vrock.resize(nv)
 	_vcol = PackedColorArray(); _vcol.resize(nv)
+	_grove_cache.clear()
+	_grove_noise = FastNoiseLite.new()
+	_grove_noise.seed = seed_used + 911
+	_grove_noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	_grove_noise.fractal_type = FastNoiseLite.FRACTAL_NONE
+	_grove_noise.frequency = 1.0 / maxf(Tuning.num("props", "grove_size_m", 1400.0), 1.0)
 	_dn = FastNoiseLite.new()
 	_dn.seed = seed_used + 501
 	_dn.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH

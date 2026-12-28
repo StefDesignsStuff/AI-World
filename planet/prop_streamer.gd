@@ -291,7 +291,7 @@ func _build_tile(t: int, st: int) -> void:
 				continue   # died, growing back (PlantLife)
 			var ti := int(types[k])
 			var pname: String = Planet.PROP_TYPES[ti]
-			var sp := planet.prop_species(fi, k, ti)
+			var sp := planet.prop_species(fi, k, ti, data)
 			if sp != "":
 				var key := planet.plant_mesh_key(sp, look, false)
 				if key != "":
@@ -385,7 +385,7 @@ func _build_col_tile(t: int) -> void:
 			var xf := planet._face_prop_xf(fi, data, k, ti, tree_scale)
 			if centre == Vector3.INF:
 				centre = xf.origin
-			var shp := planet._prop_shape(ti, xf, planet.prop_species(fi, k, ti))
+			var shp := planet._prop_shape(ti, xf, planet.prop_species(fi, k, ti, data))
 			if shp.is_empty():
 				continue
 			var so := body.create_shape_owner(body)
@@ -438,7 +438,7 @@ func _placed_props(fi: int, tree_scale: float) -> Dictionary:
 			continue
 		var pname: String = Planet.PROP_TYPES[tp[k]]
 		var xf := planet._face_prop_xf(fi, data, k, int(tp[k]), tree_scale)
-		var sp := planet.prop_species(fi, k, int(tp[k]))
+		var sp := planet.prop_species(fi, k, int(tp[k]), data)
 		var mesh: Mesh = planet._meshes[pname]
 		if sp != "":
 			var key := planet.plant_mesh_key(sp, look, false)
