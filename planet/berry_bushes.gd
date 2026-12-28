@@ -14,6 +14,7 @@ extends Node3D
 const SPOTS := [Vector3(0.36, 0.66, 0.15), Vector3(-0.15, 0.74, 0.36),
 		Vector3(-0.36, 0.62, -0.15), Vector3(0.15, 0.70, -0.36)]
 const KIND := "berry_bunch"
+const YOUNG_COLOR := Color(0.55, 0.68, 0.25)   ## berries that are not ripe yet
 
 var source: Object                  ## the planet
 var world: PhysicsSandboxWorld
@@ -25,6 +26,9 @@ var _squares := {}                 ## square of land (SQUARE wide) -> keys of th
 var _found_by := {}                ## watcher id -> bushes it found at its last search
 var draw := true                   ## off without a screen
 var _picked := {}                   ## key -> [day each spot is ripe again]
+var _grow_days := {}                ## same, how many days that takes in all
+var _plants := -1                   ## PlantLife.version at the last search
+var _young_wait := 0.0
 var _live := {}                     ## [key, spot] -> SandboxObject still hanging
 var _loose: Array = []              ## [picked SandboxObject, day it rots]
 var _prop_count := -1
@@ -40,12 +44,23 @@ func _ready() -> void:
 	_pictures.name = "Bunches"
 	_pictures.multimesh = MultiMesh.new()
 	_pictures.multimesh.transform_format = MultiMesh.TRANSFORM_3D
-	_pictures.multimesh.mesh = PlanetProps.berry_bunch()
+	_pictures.multimesh.use_colors = true
+	_pictures.multimesh.mesh = _uncoloured(PlanetProps.berry_bunch())
 	var m := StandardMaterial3D.new()
-	m.albedo_color = SandboxPhysics.material("berry").color
+	m.vertex_color_use_as_albedo = true
+	m.vertex_color_is_srgb = true
 	m.roughness = 0.6
 	_pictures.material_override = m
 	add_child(_pictures)
+
+
+## The same shape without its own colours (the pictures bring theirs).
+static func _uncoloured(mesh: Mesh) -> ArrayMesh:
+	var a := mesh.surface_get_arrays(0)
+	a[Mesh.ARRAY_COLOR] = null
+	var out := ArrayMesh.new()
+	out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a)
+	return out
 
 
 ## Forget everything (new planet). All bushes are full again.
@@ -57,6 +72,7 @@ func clear() -> void:
 	_squares.clear()
 	_found_by.clear()
 	_picked.clear()
+	_grow_days.clear()
 	_live.clear()
 	_loose.clear()
 	_seen_from.clear()
@@ -72,6 +88,27 @@ func bunches_near(at: Vector3, r: float) -> PackedVector3Array:
 			if is_ripe(key, k) and (b["spots"][k] as Vector3).distance_to(at) <= r:
 				out.append(b["spots"][k])
 	return out
+
+
+## Bunches still growing within r metres: [place, size 0.3 .. 0.9 of a ripe one]. Small and
+## green, not to be picked yet.
+func young_near(at: Vector3, r: float) -> Array:
+	var out := []
+	if not _picked.is_empty():
+		for key in _bushes_near(at, r + 2.0):
+			_young_on(key, out)
+	return out.filter(func(e): return (e[0] as Vector3).distance_to(at) <= r)
+
+
+func _young_on(key: Vector3i, out: Array) -> void:
+	if not _picked.has(key):
+		return
+	for k in SPOTS.size():
+		var left: float = _picked[key][k] - sky.time_days
+		if left > 0.0:
+			var share := 1.0 - left / maxf(_grow_days[key][k], 0.001)
+			if share > 0.35:   # (before that: bare, then too small to see)
+				out.append([_bushes[key]["spots"][k], snappedf(lerpf(0.3, 0.9, (share - 0.35) / 0.65), 0.1)])
 
 
 ## The bushes (their keys) within r of a point. Looks only in the squares around it.
@@ -140,7 +177,12 @@ func _check_picked() -> void:
 				none.resize(SPOTS.size())
 				none.fill(-INF)
 				_picked[key] = none
-			_picked[key][id[1]] = sky.time_days + Tuning.num("food", "berry_regrow_days", 2.0)
+				_grow_days[key] = none.duplicate()
+			var days := Tuning.num("food", "berry_regrow_days", 2.0)
+			if PlantLife.now:
+				days /= PlantLife.now.harvest(o.global_position)   # slower on tired soil
+			_picked[key][id[1]] = sky.time_days + days
+			_grow_days[key][id[1]] = days
 			_loose.append([o, sky.time_days + Tuning.num("food", "berry_rot_days", 1.0)])
 
 
@@ -149,6 +191,8 @@ func _rot() -> void:
 		if not is_instance_valid(e[0]):
 			_loose.erase(e)
 		elif sky.time_days >= e[1] and e[0].hands_holding == 0:
+			if PlantLife.now:
+				PlantLife.now.fruit_rotted(e[0].global_position)
 			e[0].queue_free()
 			_loose.erase(e)
 
@@ -168,6 +212,9 @@ func _find_bushes() -> void:
 	if source.prop_count != _prop_count:   # bushes were planted
 		_prop_count = source.prop_count
 		_seen_from.clear()
+	if PlantLife.now and PlantLife.now.version != _plants:   # a bush grew up or died
+		_plants = PlantLife.now.version
+		_seen_from.clear()
 	var moved: bool = _seen_from.size() != eyes.size()
 	for n in eyes:
 		if not _seen_from.has(n.get_instance_id()) or (_seen_from[n.get_instance_id()] as Vector3).distance_to(n.global_position) > 5.0:
@@ -183,6 +230,10 @@ func _find_bushes() -> void:
 				_redraw = true
 		if not waiting:
 			_picked.erase(key)
+			_grow_days.erase(key)
+		elif _bushes.has(key) and _young_wait <= 0.0:
+			_redraw = true   # the young ones swell
+	_young_wait = 20.0 if _young_wait <= 0.0 else _young_wait - 1.0
 	if not moved:
 		return
 	var found := {}
@@ -202,6 +253,8 @@ func _find_bushes() -> void:
 		if n is Camera3D and at.length() > Planet.radius + 400.0:
 			continue   # looking at the whole planet
 		for p in source.props_near(at, r + 5.0, ["bush"]):
+			if p.get("growth", 1.0) < 1.0:
+				continue   # too young for berries
 			var xf: Transform3D = p["xf"]
 			# Named by where it stands: prop numbers change when the world is edited.
 			var key := Vector3i((xf.origin * 20.0).round())
@@ -263,15 +316,23 @@ func _draw_pictures() -> void:
 	if not draw:
 		return
 	var at := PackedVector3Array()
+	var young := []
 	for key in _bushes:
+		_young_on(key, young)
 		for k in SPOTS.size():
 			if is_ripe(key, k) and not _live.has([key, k]):
 				at.append(_bushes[key]["spots"][k])
 	var mm := _pictures.multimesh
-	mm.instance_count = at.size()
-	if at.is_empty():
+	mm.instance_count = at.size() + young.size()
+	if mm.instance_count == 0:
 		return
-	_pictures.global_position = at[0]
+	var first: Vector3 = young[0][0] if at.is_empty() else at[0]
+	_pictures.global_position = first
 	_pictures.reset_physics_interpolation()
 	for i in at.size():
-		mm.set_instance_transform(i, Transform3D(Basis.IDENTITY, at[i] - at[0]))
+		mm.set_instance_transform(i, Transform3D(Basis.IDENTITY, at[i] - first))
+		mm.set_instance_color(i, SandboxPhysics.material("berry").color)
+	for i in young.size():
+		var size: float = young[i][1]
+		mm.set_instance_transform(at.size() + i, Transform3D(Basis.from_scale(Vector3.ONE * size), young[i][0] - first))
+		mm.set_instance_color(at.size() + i, YOUNG_COLOR)

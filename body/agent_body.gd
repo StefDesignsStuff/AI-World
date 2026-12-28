@@ -50,6 +50,7 @@ var _water_face := -1
 var crouching := false
 var kcal_eaten := 0.0
 var germs_eaten := 0.0
+var gut := {}                      ## eaten and not out yet: {"day", "fruit_kg"} (PlantLife empties it)
 var walk_phase := 0.0
 var pain := {"head": 0.0, "torso": 0.0, "left_hand": 0.0, "right_hand": 0.0, "feet": 0.0}
 
@@ -527,6 +528,11 @@ func _bite(i: int, o: SandboxObject) -> void:
 	var kcal := eaten * o.food_kcal_per_kg()
 	kcal_eaten += kcal
 	ate.emit(kcal, o.mat.name)
+	if PlantLife.now:
+		if gut.is_empty():
+			gut = {"day": PlantLife.now.today(), "fruit_kg": 0.0}
+		if o.mat.name == PlantLife.FRUIT:
+			gut["fruit_kg"] += eaten
 	if o.food_germs() > 0.0:
 		germs_eaten += eaten * o.food_germs()
 		ate_germs.emit(eaten * o.food_germs())
