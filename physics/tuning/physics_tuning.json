@@ -286,6 +286,14 @@
         "char": {"to": "charcoal", "above": 150.0, "per": 50.0, "dose": 40.0}
       }
     },
+    "dung": {
+      "_comment": "Poop. Turns into soil after a while, with the seeds of what was eaten in it. Dry dung burns.",
+      "color": [0.30, 0.20, 0.10], "density": 900.0, "hardness": 0.2, "friction": 0.9,
+      "flexibility": 0.0, "max_bend_deg": 0.0, "tensile_strength": 0.0,
+      "toughness": 0.4, "brittleness": 0.0,
+      "flammability": 0.3, "ignition_temp": 380.0, "burn_temp": 600.0, "burn_rate": 0.01,
+      "specific_heat": 2000.0, "absorbency": 0.6, "stickiness": 0.1
+    },
     "charcoal": {
       "_comment": "Burnt food (or wood). Light, crumbly, black; lights easily and burns hot and slow.",
       "color": [0.08, 0.07, 0.07], "density": 300.0, "hardness": 0.8, "friction": 0.6,

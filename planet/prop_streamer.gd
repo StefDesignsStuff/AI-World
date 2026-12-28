@@ -223,6 +223,18 @@ func refresh_faces(faces: PackedInt32Array) -> void:
 			_build_col_tile(t)
 
 
+## A plant of this face died or came back (the ground stays as it is).
+func refresh_props(fi: int) -> void:
+	_cache.erase(fi)
+	_placed.erase(fi)
+	var t := fi >> TILE_SHIFT
+	planet.kept.drop(Vector3i(KeptPlaces.PLANTS, t, 2))
+	if _tiles.has(t) and _tiles[t][0] == 2:
+		_build_tile(t, 2)
+	if _col_tiles.has(t):
+		_build_col_tile(t)
+
+
 func _tile_look(t: int) -> String:
 	var fi := t << TILE_SHIFT
 	return planet.plant_look(planet._vpos(planet._faces[fi * 3]))
@@ -275,6 +287,8 @@ func _build_tile(t: int, st: int) -> void:
 		var types: PackedByteArray = fp[0]
 		var data: PackedFloat32Array = fp[1]
 		for k in types.size():
+			if data[k * 8 + 4] <= 0.0:
+				continue   # died, growing back (PlantLife)
 			var ti := int(types[k])
 			var pname: String = Planet.PROP_TYPES[ti]
 			var sp := planet.prop_species(fi, k, ti)
@@ -365,6 +379,8 @@ func _build_col_tile(t: int) -> void:
 		var types: PackedByteArray = fp[0]
 		var data: PackedFloat32Array = fp[1]
 		for k in types.size():
+			if data[k * 8 + 4] <= 0.0:
+				continue   # died, growing back (PlantLife)
 			var ti := int(types[k])
 			var xf := planet._face_prop_xf(fi, data, k, ti, tree_scale)
 			if centre == Vector3.INF:
@@ -418,6 +434,8 @@ func _placed_props(fi: int, tree_scale: float) -> Dictionary:
 	var data: PackedFloat32Array = fp[1]
 	var by_type := {}
 	for k in tp.size():
+		if data[k * 8 + 4] <= 0.0:
+			continue
 		var pname: String = Planet.PROP_TYPES[tp[k]]
 		var xf := planet._face_prop_xf(fi, data, k, int(tp[k]), tree_scale)
 		var sp := planet.prop_species(fi, k, int(tp[k]))

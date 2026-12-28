@@ -144,6 +144,9 @@ var kept: KeptPlaces           # pictures of places everybody has left
 var _vforest_edge := PackedByteArray()   # per vertex: 1 = a forest ends here, 255 = not looked at yet
 var _vforest_depth := PackedByteArray()  # per vertex: rings into the forest (0 = at its edge), 255 = not yet
 var _prop_edits := {}        # macro face -> {"removed": PackedInt32Array, "add_t", "add_d"}
+var _gaps := {}              # macro face -> PackedInt32Array: plants that died and are growing back (PlantLife)
+var life: PlantLife           # new plants, tired soil
+var saved_life := {}          # PlantLife's part of the loaded world file
 var _meshes := {}
 var _collider_info := {}     # prop type (or plant name) -> {"kind": "cyl"/"box", ...} measured from its mesh
 var _use_plants := -1        # Blender plants on (1) / off (0); -1 = not read yet
@@ -206,6 +209,8 @@ func generate(p_seed: int, radius_override := -1.0, subdiv_override := -1) -> vo
 	await _build_adjacency()
 	_reset_river_data()   # nothing of the last planet may leak into this one
 	_prop_edits = {}
+	_gaps = {}
+	saved_life = {}
 	_phase = "Shaping land, water and climate"
 	await _classify_and_shape(p_seed)
 	_phase = "Carving rivers"
@@ -215,6 +220,8 @@ func generate(p_seed: int, radius_override := -1.0, subdiv_override := -1) -> vo
 	_place_oases()
 	_clear_props_data()
 	_prop_edits = {}
+	_gaps = {}
+	saved_life = {}
 	from_file = false
 	dirty = true
 	await _build_visuals()
@@ -2192,7 +2199,10 @@ func _prop_transform(i: int, tree_scale: float) -> Transform3D:
 func props_near(pos: Vector3, r: float, types: Array = []) -> Array:
 	if building or props == null:
 		return []
-	return props.props_near(pos, r, types)
+	var out := props.props_near(pos, r, types)
+	if life and not life.plants.is_empty():
+		out.append_array(life.near(pos, r, types))
+	return out
 
 
 ## Grows the props of one macro face from its hash (the same every time), then
@@ -2234,6 +2244,11 @@ func _grow_face_props(fi: int, far: bool, thinned := true) -> Array:
 	if not e.is_empty():
 		types.append_array(e.get("add_t", PackedByteArray()))
 		data.append_array(e.get("add_d", PackedFloat32Array()))
+	# Plants that died keep their number (the species of the others follow from it), with size 0.
+	if thinned and not far and _gaps.has(fi):
+		for k in _gaps[fi]:
+			if k < types.size():
+				data[k * 8 + 4] = 0.0
 	return [types, data]
 
 
@@ -2468,7 +2483,7 @@ func save_world(path := WORLD_PATH) -> Error:
 		"elev": _vert_elev, "biome": _face_biome, "temp": _face_temp,
 		"wlevel": _face_wlevel, "wkind": _face_wkind,
 		"bank": _face_bank, "vriv": _vriv, "vcarve": _vcarve, "oasis": _face_oasis, "plains": true,
-		"prop_edits": _prop_edits,
+		"prop_edits": _prop_edits, "gaps": _gaps, "life": life.to_save() if life else saved_life,
 		"climate_share": climate_share, "river_share": river_share,
 		"desert_centre": _desert_centre, "mount_centre": _mount_centre,
 		"volcano_dir": _volcano_dir, "volcano_radius": volcano_radius_m,
@@ -2515,6 +2530,8 @@ func load_world(path := WORLD_PATH) -> bool:
 		_vcarve = d.vcarve
 	_clear_props_data()
 	_prop_edits = d.get("prop_edits", {})
+	_gaps = d.get("gaps", {})
+	saved_life = d.get("life", {})
 	climate_share = d.get("climate_share", PackedFloat32Array())
 	river_share = d.get("river_share", 0.0)
 	_desert_centre = d.get("desert_centre", Vector3.ZERO)
@@ -2748,6 +2765,8 @@ func _after_edit(faces: PackedInt32Array, fix_water := true, new_land := false) 
 	_update_tide_reach(faces)
 	if terrain:
 		terrain.refresh_faces(faces)
+	if life:
+		life.land_changed(faces)
 	if props:
 		var regrow := faces.duplicate()
 		if new_land:

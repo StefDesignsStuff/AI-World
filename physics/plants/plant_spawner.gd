@@ -66,6 +66,8 @@ func update_near(points: Array) -> void:
 		var trees_in := _trees_around(points, r_in, types)
 		for p in points:
 			for prop in trees_in[_cell_of(p)]:
+				if prop.has("growth"):
+					continue   # a young tree has nothing to grab yet
 				var d := (p as Vector3).distance_squared_to((prop["xf"] as Transform3D).origin)
 				if d <= r_in * r_in and not _live.has(prop["index"]):
 					todo.append([d, prop])

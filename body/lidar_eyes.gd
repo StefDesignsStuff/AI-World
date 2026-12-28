@@ -397,6 +397,8 @@ func _collect_moving(s: AgentSenses, from: Vector3, sight: float) -> void:
 		var red := SandboxPhysics.material("berry").color
 		for at in s.berries.bunches_near(from, sight):
 			_lines.append_array(_line(PackedVector3Array([at]), BERRY_RADIUS, red, 0.09))
+		for e in s.berries.young_near(from, sight):
+			_lines.append_array(_line(PackedVector3Array([e[0]]), BERRY_RADIUS * e[1], BerryBushes.YOUNG_COLOR, 0.09 * e[1]))
 	for c: Vector3i in _squares_near(from, sight + LEEWAY + _longest):
 		for e: Array in _ropes.get(c, []):
 			if not is_instance_valid(e[0]):

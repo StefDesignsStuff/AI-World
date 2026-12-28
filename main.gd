@@ -38,6 +38,7 @@ var _spot_rng := RandomNumberGenerator.new()
 var _watch_timer := 0.0
 var detail: DetailScatter
 var berries: BerryBushes
+var life: PlantLife
 var dot_view: DotView
 
 
@@ -72,6 +73,15 @@ func _ready() -> void:
 	berries.world = physics_world
 	berries.sky = sky
 	add_child(berries)
+	life = PlantLife.new()
+	life.name = "PlantLife"
+	life.planet = planet
+	life.world = physics_world
+	life.sky = sky
+	life.berries = berries
+	planet.life = life
+	add_child(life)
+	weather.lightning.connect(life.struck)
 	dot_view = DotView.new()
 	dot_view.name = "DotView"
 	add_child(dot_view)
@@ -110,6 +120,7 @@ func load_or_generate(path := Planet.WORLD_PATH) -> void:
 	_clear_boulders()
 	detail.clear()
 	berries.clear()
+	life.clear()
 	var ok := false
 	if Tuning.integer("world", "use_saved_world", 1) == 1:
 		ok = await planet.load_world(path)
@@ -124,6 +135,7 @@ func regenerate(p_seed: int) -> void:
 	_clear_boulders()
 	detail.clear()
 	berries.clear()
+	life.clear()
 	await planet.generate(p_seed)
 	_after_planet_built()
 
@@ -143,6 +155,7 @@ func _after_planet_built() -> void:
 	var p_seed := planet.seed_used
 	detail.clear()
 	berries.clear()
+	life.clear()
 	detail.world_seed = p_seed
 	sky.fit_planet()
 	camera.fit_planet()
@@ -163,6 +176,8 @@ func _after_planet_built() -> void:
 	sky.set_time_of_day(body.global_position, Tuning.num("sky", "start_time_of_day", 0.35))
 	weather.fit_planet(p_seed)
 	weather_view.fit_planet()
+	life.restore(planet.saved_life)   # (last: the clock is set now)
+	planet.saved_life = {}
 
 
 # ---------------------------------------------------------------- the body (step 2)
@@ -296,6 +311,7 @@ func enter_body() -> void:
 func no_screen() -> void:
 	AgentBody.draw_bodies = false
 	berries.draw = false
+	life.draw = false
 	for n: Node in [detail, player_hud, weather_view, dot_view, player, planet.props]:
 		n.set_process(false)
 	for n: Node in [player, dot_view]:

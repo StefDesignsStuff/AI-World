@@ -199,6 +199,8 @@ func _things_per_slice(eye: Transform3D, sight: float, n: int, fov: float, tall:
 		var berry := SandboxPhysics.material("berry").color
 		for at in berries.bunches_near(eye.origin, sight):
 			add.call(at, berry, size_of(0.09), 0.0, "berries")
+		for e in berries.young_near(eye.origin, sight):
+			add.call(e[0], BerryBushes.YOUNG_COLOR, size_of(0.09 * e[1]), 0.0, "young berries")
 	for fb in SandboxPhysics.flex_bodies:
 		if not is_instance_valid(fb) or fb.pos.is_empty() or fb.center().distance_to(eye.origin) > sight:
 			continue
