@@ -35,3 +35,9 @@ static func get_list(section: String, key: String, default: Array) -> Array:
 		_load()
 	var v = _cfg.get_value(section, key, default)
 	return v if v is Array else default
+
+
+static func text(section: String, key: String, default: String) -> String:
+	if _cfg == null:
+		_load()
+	return str(_cfg.get_value(section, key, default))

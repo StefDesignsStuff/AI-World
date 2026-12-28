@@ -39,7 +39,7 @@ class _Brain(C.Structure):
     _fields_ = ([(n, C.c_int64) for n in ("N", "D", "H", "M", "A", "P")]
                 + [("min_log_std", C.c_float), ("max_log_std", C.c_float)]
                 + [(n, C.c_void_p) for n in ("params", "adam_m", "adam_v", "birth", "adam_t",
-                                             "in_mask", "h_mask", "m_mask", "surprise")])
+                                             "in_mask", "h_mask", "m_mask", "surprise", "stakes")])
 
 
 class _Exp(C.Structure):
@@ -50,7 +50,8 @@ class _Exp(C.Structure):
 
 class _Hyper(C.Structure):
     _fields_ = [(n, C.c_float) for n in ("gamma", "lam", "value_coef", "forward_coef",
-                                         "entropy_coef", "grad_clip", "surprising_move")]
+                                         "entropy_coef", "grad_clip", "surprising_move",
+                                         "quiet", "stakes_fade", "reach", "seeing_rate")]
 
 
 # ---------------------------------------------------------------------- building
@@ -150,12 +151,12 @@ def _brain(b) -> _Brain:
         a = getattr(b, name)
         if a.dtype != np.float32 or a.shape != (b.N, b.P) or not a.flags.c_contiguous:
             setattr(b, name, _f32(a).reshape(b.N, b.P))
-    for name in ("in_mask", "h_mask", "m_mask", "surprise"):
+    for name in ("in_mask", "h_mask", "m_mask", "surprise", "stakes"):
         setattr(b, name, _f32(getattr(b, name)))
     b.adam_t = np.ascontiguousarray(b.adam_t, dtype=np.int64)
     return _Brain(b.N, b.D, b.H, b.M, b.A, b.P, b.min_log_std, b.max_log_std,
                   *(getattr(b, n).ctypes.data for n in ("params", "adam_m", "adam_v", "birth", "adam_t",
-                                                        "in_mask", "h_mask", "m_mask", "surprise")))
+                                                        "in_mask", "h_mask", "m_mask", "surprise", "stakes")))
 
 
 def act(b, x, rng, noise_scale=None, override=None, override_mask=None, who=None):
@@ -184,8 +185,8 @@ def act(b, x, rng, noise_scale=None, override=None, override_mask=None, who=None
 def _run_learn(b, who, row, exp, T, hyper, lr_scale):
     lr = _f32(b.lr[who] * (1.0 if lr_scale is None else np.asarray(lr_scale)[who]))
     stats = np.zeros((who.size, 4), np.float32)
-    from .brain import SURPRISING_MOVE
-    B, H = _brain(b), _Hyper(*hyper, SURPRISING_MOVE)
+    from .brain import QUIET, REACH, STAKES_FADE, SURPRISING_MOVE
+    B, H = _brain(b), _Hyper(*hyper, SURPRISING_MOVE, QUIET, STAKES_FADE, REACH, b.seeing_rate)
     row = np.ascontiguousarray(row, dtype=np.int64)
     with _learning:
         err = _lib.fb_learn(C.byref(B), who.size, who.ctypes.data, row.ctypes.data, C.byref(exp), T, C.byref(H),

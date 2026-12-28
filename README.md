@@ -1,8 +1,8 @@
 # AI-World
 A low-poly 3D planet where 100 blank-brained AI agents live, evolve and build a civilization from scratch.
 
-**Status: build step 2 — the human test player.** You walk around the planet in the same
-body (two hands, same actions) the agents will get. No AI yet.
+**Status: build step 3, the first AI.** One newborn with its own learning brain lives on the
+planet (press **I**). You can walk around in the same kind of body yourself. Next: 100 of them.
 
 ![The test player in a jungle, next to the starter pile](docs/player.jpg)
 
@@ -17,6 +17,27 @@ body (two hands, same actions) the agents will get. No AI yet.
 3. Open Godot → **Import** → pick `ai-world/project.godot` → **Import & Edit**.
 4. Press **F5** (or the ▶ play button top right). The planet takes a few seconds to build,
    then you're standing on it next to a small pile of sticks, stones, vines and berries.
+
+## The AI (press I)
+
+Once, in Konsole: `sudo apt install python3-numpy gcc` (the brain is a small Python + C program).
+
+**I** brings a newborn to life and follows it. The panel shows its needs, what it feels, what it
+does and how much it finds to eat. **I** again goes back to the planet, **Enter** into your own
+body; the AI lives on. Wheel = zoom, drag = look around it, **F2** = see what it sees.
+
+- It is born between berry bushes near fresh water. Nothing is put there for it.
+- Its brain starts blank, with inborn reflexes like a baby's: grab what touches the hand, put it in
+  the mouth, spit out what isn't food, look toward red things among green, hold the head level,
+  swallow when the mouth is wet. They are genes (`ai/aiworld/species.py`), so evolution can change
+  them later. When to do what, it has to learn.
+- Berries are mostly juice, so eating them also helps against thirst.
+- It learns while awake and dreams about its day while asleep.
+- It is saved when you stop the game and every ten minutes, and goes on where it was next time
+  (`~/.local/share/godot/app_userdata/AI World/ai/life.pkl`). Delete that file for a new one.
+- If it dies, the panel says of what. **I** then starts a new life with a blank brain: what one AI
+  learned isn't inherited.
+- F4 (benchmark) and R (new planet) save it and send it away first.
 
 ## Body controls (you start in the body)
 
@@ -292,19 +313,26 @@ body/lidar_eyes.gd         the AI's 1,000 lidar dots: where they point, what is 
 native/                    the fast part of the eyes in C (built files included; build.sh)
 body/body_controls.gd      what a body can be told each tick (keyboard now, brain later)
 player/human_player.gd     keyboard + mouse -> BodyControls, third-person/eyes camera, spawning
+body/ai_life.gd            the AI in the world: its body, and the talking with its brain program
+body/brain_link.gd         a brain's actions -> BodyControls, what happened -> its feelings
+player/ai_panel.gd         the panel about the AI you watch
 player/player_hud.gd       help text, what you look at / feel, event log (fire, knots)
 debug/benchmark.gd         the F4 benchmark
 tests/smoke_test.gd        automatic check (see below)
 ```
 
-## Known gaps (step 2)
+## Known gaps
 
+- **Learning on the planet is not shown yet.** In the flat test field (`ai/aiworld/stubworld.py`)
+  newborns without the pull to red find about half more berries after two hours of learning
+  (with it, about a tenth more). On the planet, 12 newborns that
+  learned for 3 hours ate no better than the same ones with learning off. What feeds them today is
+  mostly their inborn reflexes. Compare for yourself: `ai/README.md`, `--no-learning`.
+- You can't step into the AI's body yet, only into your own.
 - Tying a stone *onto* a stick by hand (two things in one wrap) is untested: both hands are
   busy, so the stone has to lie on the stick on the ground while you wind.
-- Rubbing (R) and winding (K) are helper paths; you can also do both yourself by holding a mouse button. The agent action list in
-  `ai/aiworld/interface.py` still needs hand-position actions so brains can move each hand.
-- No drinking yet (needs fresh vs salt water lookup), no hunger/thirst on the body yet
-  (those live in the AI core and get connected in step 3).
+- Rubbing (R) and winding (K) are helper paths; you can also do both yourself by holding a mouse button.
+- Your own body never gets hungry or thirsty; the AI's does.
 
 ## Automatic check
 

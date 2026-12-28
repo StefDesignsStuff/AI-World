@@ -14,7 +14,8 @@ N, D, H, M, A, T = 7, 83, 20, 10, 9, 16
 def pair(seed=0):
     """The same agents twice: numpy and C. Mixed brain sizes, some inputs switched off."""
     rng = np.random.default_rng(seed)
-    both = [BrainBatch(N, D, H, M, A, fast=False), BrainBatch(N, D, H, M, A, fast=True)]
+    both = [BrainBatch(N, D, H, M, A, fast=False, seeing_rate=0.3),
+            BrainBatch(N, D, H, M, A, fast=True, seeing_rate=0.3)]
     for i in range(N):
         w = both[0].random_wiring(rng)
         a, b_, _ = both[0].offsets["R"]
@@ -40,8 +41,8 @@ def window(rng):
 
 def exact_copy(b):
     """The numpy brains again, with 64-bit numbers: the closest thing to the true answer."""
-    e = BrainBatch(N, D, H, M, A, dtype=np.float64)
-    for k in ("params", "birth", "lr", "in_mask", "h_mask", "m_mask", "surprise"):
+    e = BrainBatch(N, D, H, M, A, dtype=np.float64, seeing_rate=b.seeing_rate)
+    for k in ("params", "birth", "lr", "in_mask", "h_mask", "m_mask", "surprise", "stakes"):
         setattr(e, k, getattr(b, k).astype(np.float64))
     return e
 

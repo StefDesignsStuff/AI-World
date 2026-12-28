@@ -102,11 +102,17 @@ class Drives:
         self.habituation[done] += h * (1.0 - self.habituation[done])
 
     # ------------------------------------------------------------------ sleep
-    def update_sleep(self, dt, time_of_day, ph, alive, want_sleep, startled, pain, temp):
+    def update_sleep(self, dt, time_of_day, ph, alive, want_sleep, startled, pain, temp,
+                     water=None, starving=None):
         d = self.t.drives
         sleepy = self.sleepiness(time_of_day, ph)
         # nearly cold or hot enough to get hurt: nobody chooses to sleep through that
         danger = (temp < d.cold_damage_temp + d.wake_temp_margin) | (temp > d.hot_damage_temp - d.wake_temp_margin)
+        # nor through being parched or starved
+        if water is not None:
+            danger |= water < d.wake_water
+        if starving is not None:
+            danger |= starving
         awake = alive & ~self.asleep
         self.sleep_pressure += (awake * d.sleep_pressure_per_sec * ph.sleep_need * dt).astype(np.float32)
         self.sleep_pressure -= (self.asleep * d.sleep_recovery_per_sec * dt).astype(np.float32)

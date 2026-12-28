@@ -86,6 +86,7 @@ func block() -> PackedFloat32Array:
 	var t := out.size() + SOUND_DIM
 	out.resize(t + 5 * 4)
 	var scale_c := Tuning.num("senses", "temperature_scale_c", 40.0)
+	body.mouth_wet = mouth_at_water()
 	var felt := body.touch()
 	for part in AgentBody.PARTS:
 		var f: Array = felt[part]
@@ -240,6 +241,17 @@ func _plants_per_slice(eye: Transform3D, sight: float, n: int, fov: float) -> Ar
 		for i in range(from, to + 1):
 			out[i].append(p)
 	return out
+
+
+## Can it drink right now?
+func mouth_at_water() -> bool:
+	return fresh_water_above(body.mouth_position()) > -Tuning.num("senses", "drink_reach_m", 0.25)
+
+
+## Feeling your own body (OWN_FEATURES in ai/aiworld/interface.py). The two tastes are
+## added by BrainLink, which knows what was bitten.
+func own() -> Array:
+	return [body.pitch / 1.45, 1.0 if body.crouching else 0.0]
 
 
 ## Fresh water at a point: how far its surface is above the point (m, negative =

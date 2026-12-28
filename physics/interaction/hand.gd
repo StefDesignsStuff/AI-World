@@ -36,6 +36,15 @@ func set_ignore(rids: Array) -> void:
 	_ignore = rids
 
 
+## What it held may have ceased to be: burnt up, or eaten out of the other hand.
+func forget_gone() -> void:
+	if not is_instance_valid(held_object):
+		held_object = null
+	if not is_instance_valid(held_flex):
+		held_flex = null
+		held_index = -1
+
+
 func is_holding() -> bool:
 	return held_object != null or held_flex != null
 

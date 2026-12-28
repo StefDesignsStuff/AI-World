@@ -7,7 +7,7 @@ stands in for the world so everything can be tested.
 ```
 pip install numpy pytest
 cd ai
-python -m pytest            # 63 tests, ~14 s
+python -m pytest            # ~70 tests, ~15 s
 python scripts/berry_demo.py --ticks 6000   # blank brains in the stub world
 ```
 
@@ -26,6 +26,7 @@ python scripts/berry_demo.py --ticks 6000   # blank brains in the stub world
 | `aiworld/population.py` | Slots, founders (3 seed species), mating, 25-day pregnancy, births, deaths, learning windows, sleep replay, possession, inspector data, event log. |
 | `aiworld/replay.py` | The current learning window and each agent's stored "day" for sleep replay. |
 | `aiworld/species.py` | Seed species profiles and the starter instincts. |
+| `aiworld/life.py` | The one AI of the game: a population of one, its hourly diary, saving and going on. |
 | `aiworld/interface.py` | The plug: sensor layout (slices, lidar dots, sounds, touch, room for later senses, body feelings), action layout, world events. |
 | `aiworld/stubworld.py` | Flat test world with berries, a pond and other agents. |
 
@@ -37,6 +38,8 @@ python scripts/berry_demo.py --ticks 6000   # blank brains in the stub world
 * **Eye nerve**: neighbouring dots go together in 64 patches (`[senses] nerve_wide`, `nerve_focus`). Each patch passes on its average distance and colour, plus the one dot that stands out most and how it differs, made louder. It is fixed, not learned, and has no names for things. Checked on 420 bushes of the real planet: small networks told "berries" from "no berries" 87% of the time through the nerve and 56% from the raw dots.
 * **Shorter lives**: `[time] life_speed = 10` makes growing up, pregnancy, nursing and ageing 10 times faster than the calendar, so evolution gets more generations. Days, hunger and sleep stay normal. 1 = full-length lives.
 * **Better or worse than usual**: lessons use reward minus the agent's own usual level (`UsualReward` in `replay.py`, speed `usual_reward_rate`). Without it, agents with a mostly nice life could not learn to use their memory at all.
+* **Lessons**: how big a lesson is, is measured against the biggest ones of that agent's last hour or so, so dull moments teach little. The first layer and the memory learn 20 times slower than the rest (`seeing_rate`): when they change quickly, everything the agent could do was learned for a brain that no longer sees that way. Feelings saturate (`strongest_feeling`), so one fall doesn't drown out a hundred berries.
+* **Big moments are relived**: each agent keeps the 24 most eventful moments of its day and goes through a few of them again while awake (`[replay] think_back`) and more in its sleep.
 * **Sleep is chosen**: the `sleep` action lies down; you only fall asleep if sleepy (pressure + darkness, gene-shifted body clock). Wakes on its own inside a gene-set 100 sim-minute window, or from pain/a startle. While asleep the brain replays stored windows (importance-clipped) and tidies/repairs its wiring.
 * **Possession**: `tick(..., forced_actions={slot: actions})`. The agent records those actions as its own choice and learns from them. It still gets tired: it falls asleep when it lies down tired, and wakes when you move it. Moves the brain would almost never pick itself teach at a limited speed, so long possessions do not wreck it.
 * **Anti reward hacking**: rest fades if you just lie there, social reward is capped, empathy only reacts to real suffering, boredom grows if nothing new happens, mating has a cool-down (the very first demo run found the "mate forever" loop, now patched).
@@ -46,7 +49,9 @@ python scripts/berry_demo.py --ticks 6000   # blank brains in the stub world
 Each brain tick the world fills `SensorFrame.values` (`[capacity, SENSOR_DIM]`: slices, lidar dots, sounds, touch) and a `WorldEvents` (what was eaten, damage, neighbours, kills, imitations...), calls `Population.tick`, and applies the returned `ActionFrame`. Births/deaths come back in the event log so the world can spawn or remove bodies. A first link for one agent exists:
 
 ```
-godot --headless --fixed-fps 60 --script res://tools/brain_link_server.gd -- --no-plants     # the world
+godot --headless --fixed-fps 60 --script res://tools/brain_link_server.gd -- --home --no-plants --bare     # the world
+python3 scripts/live_ai.py --hours 4 --save my_ai.pkl                     # one life in it, about 10x real time
+python3 scripts/live_ai.py --hours 4 --no-learning                        # the same newborn that never learns, to compare
 ```
 
 and in Python `GodotLink` (`aiworld/godot_link.py`): `frame, events = link.step(actions, rays, eyesight)`, then `Population.tick(frame, events)`. The world waits while the brain thinks. The eyes have two parts. The corner of the eye is a fan of 6-24 slices; each reports the one thing that stands out most in it and how high it is. The lidar (`body/lidar_eyes.gd`) is 1,000 tiny dots over the whole view (`[senses] dots` in `tuning.toml`), each giving distance and colour. To focus, the brain borrows up to 80 % of them from all over the view and packs them where it wants to look; the rest stay put. Actions: `aim_side`, `aim_up`, `borrow`, `focus_size`. The rays are shot by `native/lidar_core.c`, which is already built for Linux and Windows. Inputs for smell, wind, injuries, moods and illness are reserved in `interface.py` (`NOT_YET`) and ignored until they work. On the Godot side `body/agent_senses.gd` makes the senses and `body/brain_link.gd` turns actions into `BodyControls`. Hearing is still empty because nothing in the world makes sound. Check: `godot --headless --fixed-fps 60 --script res://tests/senses_test.gd`.

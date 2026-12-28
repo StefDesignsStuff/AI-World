@@ -19,12 +19,19 @@ var senses: AgentSenses
 var _a := {}
 var _kcal := 0.0
 var _hurt := 0.0
+var _juice := 0.0               ## water in the fruit it ate, share of a full body
+var _taste := [0.0, 0.0]        ## good, bad: the last bite of this tick
 
 
 func _init(p_body: AgentBody, p_senses: AgentSenses) -> void:
 	body = p_body
 	senses = p_senses
-	body.ate.connect(func(kcal: float, _m: String) -> void: _kcal += kcal)
+	body.ate.connect(func(kcal: float, m: String) -> void:
+		_kcal += kcal
+		if m == PlantLife.FRUIT:
+			var kg := kcal / maxf(SandboxPhysics.material(m).food_kcal_per_kg, 1.0)
+			_juice += kg * Tuning.num("food", "fruit_water_share", 0.85) / Tuning.num("food", "full_water_kg", 2.5))
+	body.tasted.connect(func(good: bool) -> void: _taste = [1.0, 0.0] if good else [0.0, 1.0])
 	body.hurt.connect(func(_part: String, p: float) -> void: _hurt = maxf(_hurt, p))
 
 
@@ -65,17 +72,24 @@ func drive(delta: float, tick_seconds: float) -> void:
 	body.controls.look = 0.0 if still else _a["look"] * LOOK_PER_TICK * delta / tick_seconds
 
 
+## Feeling its own body: head tilt, kneeling, and the taste of the last bite.
+func own() -> Array:
+	var out := senses.own() + _taste
+	_taste = [0.0, 0.0]
+	return out
+
+
 ## What the tick did to the body (WorldEvents in the AI core).
 func events(sky: SkySystem) -> Dictionary:
 	var at := body.global_position
 	var drank := 0.0
 	if _a.get("eat", 0.0) > TRIGGER:
-		var above := senses.fresh_water_above(body.mouth_position())
-		if above > -Tuning.num("senses", "drink_reach_m", 0.25):
+		if senses.mouth_at_water():
 			drank = Tuning.num("senses", "drink_per_tick", 0.1)
 	var out := {
 		"ate_kcal": _kcal / Tuning.num("senses", "full_stomach_kcal", 800.0),
-		"drank": drank,
+		"drank": drank + _juice,
+		"juice": _juice,
 		"hurt": _hurt,
 		"ambient_temp": body.condition.felt_temp,
 		"body_temp": body.condition.temperature,
@@ -86,5 +100,6 @@ func events(sky: SkySystem) -> Dictionary:
 		"day_fraction": sky.day_fraction_at(at),
 	}
 	_kcal = 0.0
+	_juice = 0.0
 	_hurt = 0.0
 	return out

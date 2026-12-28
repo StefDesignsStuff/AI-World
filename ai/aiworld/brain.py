@@ -54,16 +54,31 @@ def brain_layout(D: int, H: int, M: int, A: int) -> list[tuple[str, tuple[int, .
 
 
 NOT_LEARNED = ("R",)
+SEEING = ("W1", "b1", "Wz", "bz", "Wr", "br", "Wc", "bc")     # the encoder and the memory
 SURPRISING_MOVE = 3.0   # an action this many spreads from what the brain wanted isn't its own idea
+
+# How big a lesson is, is measured against the biggest ones of this agent's last hour or so.
+# (It used to be measured against the same eight seconds of all agents together. For an agent
+# living alone that turned every dull moment into a big lesson about nothing: its habits
+# wandered off at random and it forgot how to eat.)
+STAKES_FADE = 0.003     # how fast big moments are forgotten, per lesson
+QUIET = 0.02            # smaller differences than this never count as a full lesson
+REACH = 1.0             # pull back on wishes beyond -1..1: muscles can't do more, so nothing
+                        # else would ever stop them from growing
 
 
 class BrainBatch:
     def __init__(self, capacity: int, D: int, H: int, M: int, A: int, *, dtype=np.float32,
-                 min_log_std: float = -2.5, max_log_std: float = 0.5, fast: bool | None = None):
+                 min_log_std: float = -2.5, max_log_std: float = 0.5, fast: bool | None = None,
+                 seeing_rate: float = 1.0):
         self.N, self.D, self.H, self.M, self.A = capacity, D, H, M, A
         self.F = H + M
         self.dtype = dtype
         self.min_log_std, self.max_log_std = min_log_std, max_log_std
+        # The encoder and memory may learn slower than the rest (1 = as fast). When they change
+        # quickly, everything the agent already knew how to do was learned for a brain that
+        # doesn't see that way any more, and it forgets faster than it learns.
+        self.seeing_rate = seeing_rate
         self.layout = brain_layout(D, H, M, A)
         self.offsets = {}
         off = 0
@@ -82,11 +97,13 @@ class BrainBatch:
         self.h_mask = np.ones((capacity, H), dtype=dtype)
         self.m_mask = np.ones((capacity, M), dtype=dtype)
         self.memory = np.zeros((capacity, M), dtype=dtype)
+        self.stakes = np.zeros(capacity, dtype=dtype)    # how big this agent's lessons usually are, squared
         self.surprise = np.ones(D, dtype=dtype)    # how much a wrong guess of each input counts
         self.learnable = np.ones(self.P, dtype=dtype)
         for name in NOT_LEARNED:
             a, b, _ = self.offsets[name]
             self.learnable[a:b] = 0.0
+        self.see_end = self.offsets[SEEING[-1]][1]     # (they come first in the layout)
         # fast=None: use C if it works here. The C code is float32 only.
         self.fast = dtype == np.float32 and fast is not False and fastbrain.available()
         if fast and not self.fast:
@@ -110,6 +127,7 @@ class BrainBatch:
         self.adam_v[slot] = 0.0
         self.adam_t[slot] = 0
         self.lr[slot] = lr
+        self.stakes[slot] = 0.0
         self.h_mask[slot] = 0.0
         self.h_mask[slot, :hidden] = 1.0
         self.m_mask[slot] = 0.0
@@ -313,7 +331,16 @@ class BrainBatch:
         rho = np.ones((T, n), dtype=dt)
         if behaviour_logp is not None:
             rho = np.minimum(1.0, np.exp(np.clip(logp - behaviour_logp, -20, 20)))
-        a_norm = adv / (adv[active > 0].std() + 1e-6) if (active > 0).any() else adv
+        seen = (active > 0).sum(axis=0)
+        now = np.where(active > 0, adv * adv, 0.0).sum(axis=0) / np.maximum(seen, 1)
+        fine = np.isfinite(now)
+        now = np.where(fine, now, 0.0)
+        usual = self.stakes[sel]
+        if behaviour_logp is None:
+            faded = np.maximum(usual + STAKES_FADE * (now - usual), now)
+            usual = np.where(fine & (seen > 0), faded, usual)
+            self.stakes[sel] = usual
+        a_norm = adv / np.sqrt(np.maximum(np.maximum(usual, now), QUIET ** 2))
         w = (rho * a_norm * active).astype(dt)
         n_act = np.maximum(active.sum(axis=0), 1.0)              # [n]
         # Possession makes moves the brain would (almost) never pick itself. If one went well,
@@ -322,7 +349,8 @@ class BrainBatch:
         z = diff / std[None]
         odd = np.abs(z) > SURPRISING_MOVE
         w_mu = np.where(odd, np.maximum(w[..., None], 0.0), w[..., None])
-        dmu = (-w_mu * np.clip(z, -SURPRISING_MOVE, SURPRISING_MOVE) / std[None]) / n_act[None, :, None]
+        dmu = (-w_mu * np.clip(z, -SURPRISING_MOVE, SURPRISING_MOVE) / std[None]
+               + REACH * (MU - np.clip(MU, -1.0, 1.0)) * active[..., None]) / n_act[None, :, None]
         dlogstd = (-(np.where(odd, 0.0, w[..., None]) * (z ** 2 - 1.0)).sum(axis=0)
                    - entropy_coef * active.sum(axis=0)[:, None]) / n_act[:, None]
         dv = np.zeros((T + 1, n), dtype=dt)
@@ -359,6 +387,7 @@ class BrainBatch:
         c2 = (1.0 / (1 - b2**t)).astype(self.dtype)[:, None]
         step = c1 * m / (np.sqrt(v * c2) + eps)
         step *= self.learnable[None, :]
+        step[:, : self.see_end] *= self.seeing_rate
         self.params[sel] -= step
 
     # ------------------------------------------------------------------ sleep tidy-up

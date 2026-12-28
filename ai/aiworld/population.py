@@ -18,7 +18,7 @@ from .genome import SEX_X, SEX_Y, Genome, GenomeSpec, fertility_between, genetic
 from .interface import (ACTION_DIM, MAX_RAYS, ActionFrame, input_mask,
                         SensorFrame, WorldEvents, action_index)
 from .replay import ReplayBuffer, UsualReward, Window
-from .species import SEED_SPECIES, starter_instincts
+from .species import SEED_SPECIES, birth_habits, eye_instincts, starter_instincts
 from .traits import Phenotypes
 
 STIR = 0.3   # a possessed sleeper wakes when told to do anything stronger than this
@@ -33,7 +33,8 @@ class Population:
         self.nerve = eye_nerve(self.t)
         self.D, self.A = self.nerve.dim, ACTION_DIM     # what the brain sees: the senses after the eye nerve
         self.brain = BrainBatch(cap, self.D, b.max_hidden, b.max_memory, self.A,
-                                min_log_std=b.min_log_std, max_log_std=b.max_log_std)
+                                min_log_std=b.min_log_std, max_log_std=b.max_log_std,
+                                seeing_rate=b.seeing_rate)
         self.brain.surprise[:] = self.nerve.surprise_weight()
         self.spec = GenomeSpec.from_tuning(self.t, self.brain.layout)
         self.ph = Phenotypes(cap, self.spec, self.t)
@@ -99,6 +100,10 @@ class Population:
         n_species = n_species or self.t.population.seed_species
         profiles = [SEED_SPECIES[i % len(SEED_SPECIES)] for i in range(n_species)]
         self.species_base = [self.brain.random_wiring(self.rng, self.t.brain.init_weight_scale) for _ in profiles]
+        for w in self.species_base:
+            for name, values in birth_habits().items():
+                lo, hi, _ = self.brain.offsets[name]
+                w[lo:hi] = values
         a, b_, shape = self.brain.offsets["R"]
         for i in range(n):
             s = i % n_species
@@ -109,7 +114,7 @@ class Population:
                                base_wiring=self.species_base[s])
             # instincts depend on how many rays this body has
             rays = self._rays_for(g)
-            g.wiring[:, a:b_] = self.nerve.around(starter_instincts(rays), 0.0).ravel()[None, :]
+            g.wiring[:, a:b_] = (self.nerve.around(starter_instincts(rays), 0.0) + eye_instincts(self.nerve)).ravel()[None, :]
             slot = self.free_slot()
             self._place(slot, g, species=s, adult=True)
             self._log("founder", slot)
@@ -180,7 +185,9 @@ class Population:
         self.drives.settle_startle(dt, self.body.pain)
         prev_actions = self.window.A[self.window.k - 1] if self.window.k > 0 else np.zeros((self.capacity, self.A), np.float32)
         want_sleep = prev_actions[:, action_index("sleep")] > 0.5
-        sleepy = self.drives.update_sleep(dt, time_of_day, self.ph, alive, want_sleep, startled, self.body.pain, self.body.temp)
+        sleepy = self.drives.update_sleep(dt, time_of_day, self.ph, alive, want_sleep, startled, self.body.pain, self.body.temp,
+                                          water=self.body.water,
+                                          starving=(self.body.stomach <= 0.01) & (self.body.fat < t.drives.wake_fat))
         # a sleeper who is moved by whoever possesses it wakes up
         stir = np.abs(np.delete(forced, action_index("sleep"), axis=1)).max(axis=1) > STIR
         self.drives.wake(possessed & stir & (sleepy < COLLAPSE))
@@ -245,6 +252,10 @@ class Population:
         agents = (w.active.sum(axis=0) > 0)
         if not agents.any():
             return
+        # Feelings saturate: a bad fall hurts more than a berry pleases, but not 15 times as much.
+        # Without this one tumble drowned out the lessons of the next hundred bites.
+        most = b.strongest_feeling
+        w.R[:] = most * np.tanh(w.R / most)
         w.R[:] = self.usual.subtract(w.R, w.active, w.reset, agents)    # dreams replay this too
         lr_scale, _ = self.drives.deprivation_effects()
         self.brain.learn(w.X, w.A, w.R, w.m0, reset=w.reset, active=w.active,
@@ -252,17 +263,26 @@ class Population:
                          forward_coef=b.forward_coef, entropy_coef=b.entropy_coef,
                          grad_clip=b.grad_clip, lr_scale=lr_scale, agents=agents.astype(np.float32))
         self.replay.store(w, agents)
+        # thinking back to the day's big moments, also while awake
+        awake = agents & self.alive & ~self.drives.asleep
+        for _ in range(self.t.replay.think_back):
+            self._relive(awake)
+
+    def _relive(self, who: np.ndarray):
+        b = self.t.brain
+        # (no entropy bonus: old moments are for learning from, not for trying new things)
+        self.replay.replay_into(self.brain, who, self.rng,
+                                gamma=b.gamma, lam=b.gae_lambda, value_coef=b.value_coef,
+                                forward_coef=b.forward_coef, entropy_coef=0.0,
+                                grad_clip=b.grad_clip)
 
     def _sleep_replay(self):
         sleepers = self.alive & self.drives.asleep & (self.replay.count > 0)
         if not sleepers.any():
             return 0
-        b, r = self.t.brain, self.t.replay
+        r = self.t.replay
         for _ in range(r.replay_batch):
-            self.replay.replay_into(self.brain, sleepers, self.rng,
-                                    gamma=b.gamma, lam=b.gae_lambda, value_coef=b.value_coef,
-                                    forward_coef=b.forward_coef, entropy_coef=b.entropy_coef,
-                                    grad_clip=b.grad_clip)
+            self._relive(sleepers)
         repaired = self.brain.tidy(sleepers, r.cleanup_decay)
         if repaired:
             self._log("brain_repair", -1, weights=repaired)
