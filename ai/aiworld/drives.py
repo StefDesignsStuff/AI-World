@@ -32,6 +32,8 @@ class Drives:
         self.lying = np.zeros(n, bool)
         self.rest_fresh = f(1.0)
         self.wake_timer = f(-1.0)       # seconds until gene-set wake-up once rested
+        self.chill = f(np.nan)          # how cold and how hot it was a tick ago (nan = just born)
+        self.swelter = f(np.nan)
         # curiosity
         self.err_fast = f()
         self.err_slow = f()
@@ -58,6 +60,7 @@ class Drives:
         self.asleep[slot] = False
         self.lying[slot] = False
         self.rest_fresh[slot] = 1.0
+        self.chill[slot] = self.swelter[slot] = np.nan
         self.wake_timer[slot] = -1.0
         self.familiarity[slot, :] = 0.0
         self.familiarity[:, slot] = 0.0
@@ -204,8 +207,13 @@ class Drives:
         F["hunger"] = -w.hunger * ph.food_drive * hunger**2 * k
         F["thirst"] = -w.thirst * ph.thirst_drive * thirst**2 * k
         F["pain"] = -w.pain * body.pain
-        F["cold"] = -w.cold * ph.warmth_drive * cold * k * 5
-        F["heat"] = -w.cold * ph.warmth_drive * heat * k * 5
+        # Being cold is unpleasant, but the body takes an hour to warm up: by then nobody knows what
+        # helped. So, like a hot bath on a cold day, *getting* warmer feels good at once when you are
+        # cold, getting colder feels bad, and the same for heat.
+        easing = d.easing * w.cold * ph.warmth_drive
+        F["cold"] = -w.cold * ph.warmth_drive * cold * k * 5 + easing * np.nan_to_num(self.chill - cold)
+        F["heat"] = -w.cold * ph.warmth_drive * heat * k * 5 + easing * np.nan_to_num(self.swelter - heat)
+        self.chill, self.swelter = cold.astype(np.float32), heat.astype(np.float32)
         tired = np.clip(sleepy - d.sleepy_threshold, 0.0, None)
         F["rest"] = w.rest * ph.rest_drive * (self.lying & awake) * tired * self.rest_fresh * k * 10
         F["rest"] += w.rest * ph.rest_drive * self.asleep * np.minimum(sleepy, 1.0) * k * 2

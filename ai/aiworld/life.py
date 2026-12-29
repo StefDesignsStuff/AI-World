@@ -13,6 +13,8 @@ from .drives import FEELINGS
 from .godot_link import GodotLink
 from .interface import ACTION_DIM, ACTIONS, SENSOR_DIM, TRIGGER_THRESHOLD, VISION_SLICE
 from .population import Population
+from .replay import ReplayBuffer, Window
+from .tuning import load as load_tuning
 
 SAVE_VERSION = 1      # raise it when old lives can't go on: they are kept aside, not thrown away
 NAMES = ("Ama", "Bo", "Cleo", "Dov", "Eno", "Fia", "Gus", "Hana", "Ivo", "Juna", "Kip", "Lio",
@@ -136,6 +138,8 @@ class OneLife:
             fits = (d["version"], d["senses"], d["actions"]) == (SAVE_VERSION, SENSOR_DIM, ACTION_DIM)
             life = d["life"] if fits else None
             fits = fits and life.pop.D == Population(capacity=1).D
+            if fits:
+                catch_up(life.pop)
         except Exception as e:      # a file from an older version of the code can fail in any way
             print("could not read the saved life:", repr(e), flush=True)
             fits = False
@@ -145,3 +149,21 @@ class OneLife:
         if life.world != world:
             life.pos, life.world = None, world      # another planet: find a new home there
         return life
+
+
+def catch_up(pop: Population) -> None:
+    """A life saved by an older version goes on with today's code. It keeps its brain and body,
+    but if its memories of the day were written down differently, it starts a fresh day."""
+    now = load_tuning()
+    for name, section in now.items():
+        for key, value in section.items():
+            pop.t[name].setdefault(key, value)
+    pop.brain.lr *= now.brain.base_lr / pop.t.brain.base_lr      # lessons are as big as today's
+    pop.t["brain"]["base_lr"] = now.brain.base_lr
+    d, w, r = pop.drives, pop.window, pop.replay
+    if not hasattr(d, "chill"):
+        d.chill, d.swelter = (np.full(pop.capacity, np.nan, np.float32) for _ in range(2))
+    if w.logp.shape != w.A.shape:
+        pop.window = Window(w.T, pop.capacity, pop.D, pop.A, w.m0.shape[1])
+        pop.window.m0[:] = pop.brain.memory
+        pop.replay = ReplayBuffer(r.K, r.T, pop.capacity, pop.D, pop.A, w.m0.shape[1])

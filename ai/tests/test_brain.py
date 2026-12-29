@@ -135,3 +135,24 @@ def test_a_dull_life_teaches_little_and_wishes_stay_in_reach():
             acts[t], _ = b.act(X[t], rng)
         b.learn(X, acts, np.zeros((16, 1), np.float32), np.zeros((1, 6), np.float32))
     assert b.step(X[0], np.zeros((1, 6), np.float32))["mu"][0, 0] < 2.0
+
+
+def test_a_memory_is_not_drummed_in_forever():
+    """Reliving one good moment again and again teaches it once: the moves get likelier, but the
+    agent keeps trying things. It used to end up certain about every chance twitch of that moment."""
+    from aiworld.brain import ENOUGH
+    b = BrainBatch(1, 5, 6, 3, 2)
+    rng = np.random.default_rng(0)
+    b.set_agent(0, b.random_wiring(rng), hidden=6, memory=3, input_mask=np.ones(5, np.float32), lr=0.003)
+    T, X = 8, rng.normal(size=(9, 1, 5)).astype(np.float32)
+    acts, logp = np.zeros((T, 1, 2), np.float32), np.zeros((T, 1, 2), np.float32)
+    for t in range(T):
+        acts[t], info = b.act(X[t], rng)
+        logp[t] = info["logp"]
+    spread = b.view("logstd").copy()
+    R = np.zeros((T, 1), np.float32)
+    R[-1] = 0.4
+    for _ in range(1000):
+        b.learn(X, acts, R, np.zeros((1, 3), np.float32), behaviour_logp=logp, entropy_coef=0.0)
+    assert (b.view("logstd") - spread > -0.35).all()
+    assert ENOUGH < 1

@@ -51,7 +51,7 @@ class _Exp(C.Structure):
 class _Hyper(C.Structure):
     _fields_ = [(n, C.c_float) for n in ("gamma", "lam", "value_coef", "forward_coef",
                                          "entropy_coef", "grad_clip", "surprising_move",
-                                         "quiet", "stakes_fade", "reach", "seeing_rate")]
+                                         "quiet", "stakes_fade", "reach", "seeing_rate", "enough")]
 
 
 # ---------------------------------------------------------------------- building
@@ -172,7 +172,7 @@ def act(b, x, rng, noise_scale=None, override=None, override_mask=None, who=None
     memory = np.zeros((N, b.M), np.float32)
     memory[who] = b.memory[who]
     a, mu = np.zeros((N, A), np.float32), np.zeros((N, A), np.float32)
-    logp, value = np.zeros(N, np.float32), np.zeros(N, np.float32)
+    logp, value = np.zeros((N, A), np.float32), np.zeros(N, np.float32)
     pred = np.zeros((N, b.D), np.float32)
     B = _brain(b)
     _lib.fb_act(C.byref(B), who.size, who.ctypes.data, x.ctypes.data, noise.ctypes.data, scale.ctypes.data,
@@ -185,8 +185,8 @@ def act(b, x, rng, noise_scale=None, override=None, override_mask=None, who=None
 def _run_learn(b, who, row, exp, T, hyper, lr_scale):
     lr = _f32(b.lr[who] * (1.0 if lr_scale is None else np.asarray(lr_scale)[who]))
     stats = np.zeros((who.size, 4), np.float32)
-    from .brain import QUIET, REACH, STAKES_FADE, SURPRISING_MOVE
-    B, H = _brain(b), _Hyper(*hyper, SURPRISING_MOVE, QUIET, STAKES_FADE, REACH, b.seeing_rate)
+    from .brain import ENOUGH, QUIET, REACH, STAKES_FADE, SURPRISING_MOVE
+    B, H = _brain(b), _Hyper(*hyper, SURPRISING_MOVE, QUIET, STAKES_FADE, REACH, b.seeing_rate, ENOUGH)
     row = np.ascontiguousarray(row, dtype=np.int64)
     with _learning:
         err = _lib.fb_learn(C.byref(B), who.size, who.ctypes.data, row.ctypes.data, C.byref(exp), T, C.byref(H),
@@ -207,9 +207,9 @@ def learn(b, X, Acts, R, m0, *, reset, active, behaviour_logp, gamma, lam, value
     X, Acts, R, m0 = _f32(X), _f32(Acts), _f32(R), _f32(m0)
     reset = np.zeros((T + 1, N), np.float32) if reset is None else _f32(reset)
     active = np.ones((T, N), np.float32) if active is None else _f32(active)
-    logp = active if behaviour_logp is None else _f32(behaviour_logp)   # `active` = placeholder
+    logp = Acts if behaviour_logp is None else _f32(behaviour_logp)   # `Acts` = placeholder
     assert X.shape == (T + 1, N, b.D) and Acts.shape == (T, N, b.A) and m0.shape == (N, b.M)
-    assert R.shape == active.shape == logp.shape == (T, N) and reset.shape == (T + 1, N)
+    assert R.shape == active.shape == (T, N) and logp.shape == Acts.shape and reset.shape == (T + 1, N)
     exp = _Exp(X.ctypes.data, Acts.ctypes.data, R.ctypes.data, reset.ctypes.data, active.ctypes.data,
                logp.ctypes.data, m0.ctypes.data, N * b.D, b.D, N * b.A, b.A, N, 1, 1, b.M,
                0, behaviour_logp is not None)

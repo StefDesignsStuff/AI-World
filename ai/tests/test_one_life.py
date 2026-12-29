@@ -104,3 +104,21 @@ def test_keeps_the_big_moments_not_the_last_ones():
         w.R[2, 0] = felt
         buf.store(w, np.array([True]))
     assert sorted(buf.R[0, :, 2].tolist()) == pytest.approx([-0.8, 0.5, 0.9])
+
+
+def test_a_life_from_before_the_new_memories_goes_on(tmp_path):
+    a, world = OneLife(5), QuietWorld()
+    for _ in range(40):
+        a.tick(world)
+    w, d = a.pop.window, a.pop.drives      # make it look like an old save
+    w.logp = w.logp.sum(axis=2)
+    del d.chill, d.swelter, a.pop.t["drives"]["easing"]
+    a.pop.t["brain"]["base_lr"] = 0.003
+    lr = a.pop.brain.lr[0]
+    a.save(tmp_path / "life.pkl")
+    b = OneLife.load(tmp_path / "life.pkl")
+    assert b.ticks == 40 and b.pop.brain.lr[0] < 0.5 * lr
+    np.testing.assert_array_equal(a.pop.brain.params[0], b.pop.brain.params[0])
+    for _ in range(40):
+        b.tick(world)
+    assert np.isfinite(b.pop.brain.params).all()

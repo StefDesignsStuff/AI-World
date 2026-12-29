@@ -51,7 +51,7 @@ typedef struct {
     int64_t half, use_logp;
 } Exp;
 
-typedef struct { float gamma, lam, value_coef, forward_coef, entropy_coef, grad_clip, surprising_move, quiet, stakes_fade, reach, seeing_rate; } Hyper;
+typedef struct { float gamma, lam, value_coef, forward_coef, entropy_coef, grad_clip, surprising_move, quiet, stakes_fade, reach, seeing_rate, enough; } Hyper;
 
 typedef struct {
     int64_t W1, b1, Wz, bz, Wr, br, Wc, bc, Wp, bp, wv, bv, Wf, bf, logstd, R, end;
@@ -422,7 +422,7 @@ void fb_act(const Brain *B, int64_t n, const int64_t *who, const float *x_all, c
             gru(B, &o, p, B->m_mask + i * M, mc, h, h2, z, r, c, g + H);
             memcpy(memory + i * M, g + H, M * 4);
             mul(p + o.Wp, F, A, g, F, 1, F, u, A);
-            float v = p[o.bv], lp = 0;
+            float v = p[o.bv];
             mul(p + o.wv, F, 1, g, F, 1, F, &v, 1);
             value[i] = v;
             for (int k = 0; k < A; k++) {
@@ -431,10 +431,9 @@ void fb_act(const Brain *B, int64_t n, const int64_t *who, const float *x_all, c
                 float std = expf_fast(ls) * noise_scale[i], a = u[k] + std * noise[i * A + k];
                 if (forced[i] != 0.0f) a = override[i * A + k];
                 float dd = (a - u[k]) / std;
-                lp += dd * dd + 2.0f * logf(std) + LOG2PI;
+                logp[i * A + k] = -0.5f * (dd * dd + 2.0f * logf(std) + LOG2PI);
                 act[i * A + k] = g[F + k] = a;
             }
-            logp[i] = -0.5f * lp;
             float *pr = pred + i * D;
             for (int s = 0; s < in.n; s++) {
                 int a = in.a[s], len = in.b[s] - a;
@@ -476,7 +475,7 @@ int fb_learn(const Brain *B, int64_t n, const int64_t *who, const int64_t *row, 
     const int64_t s_xm = 0, s_h = s_xm + (int64_t)T1 * D, s_h2 = s_h + (int64_t)T1 * F, s_g = s_h2 + (int64_t)T1 * F,
                   s_e = s_g + (int64_t)T1 * FA, s_z = s_e + (int64_t)T1 * H, s_r = s_z + (int64_t)T1 * M,
                   s_c = s_r + (int64_t)T1 * M, s_err = s_c + (int64_t)T1 * M, s_mu = s_err + (int64_t)T * D,
-                  s_V = s_mu + (int64_t)T * A, s_adv = s_V + T1, s_rho = s_adv + T, s_end = s_rho + T;
+                  s_V = s_mu + (int64_t)T * A, s_adv = s_V + T1, s_rho = s_adv + T, s_end = s_rho + (int64_t)T * A;
     const int64_t room = (s_end + 31) / 16 * 16;
     static float *mem = NULL;
     static int64_t mem_size = 0;
@@ -498,7 +497,6 @@ int fb_learn(const Brain *B, int64_t n, const int64_t *who, const int64_t *row, 
             float *S = mem + q * room, *xm = S + s_xm, *h = S + s_h, *g = S + s_g, *er = S + s_e;
             float *V = S + s_V, *mu = S + s_mu, *err = S + s_err, *adv = S + s_adv, *rho = S + s_rho;
             const float *R = E->R + rw * E->r_n, *act = E->active + rw * E->r_n, *res = E->reset + rw * E->reset_n;
-            const float *blp = E->logp + rw * E->r_n;
             const int hu = last_on(hm, H), mc = last_on(mm, M);
             Runs in;
             find_runs(im, D, &in);
@@ -554,17 +552,19 @@ int fb_learn(const Brain *B, int64_t n, const int64_t *who, const int64_t *row, 
                 adv[t] = last;
                 vloss += 0.5f * last * last;
                 madv += last;
-                rho[t] = 1.0f;
+                for (int k = 0; k < A; k++) rho[t * A + k] = 1.0f;
                 if (E->use_logp) {
-                    float lp = 0;
+                    /* a memory: each part of the move counts until its lesson has been learned, see brain.py */
+                    const float *blp = E->logp + t * E->A_t + rw * E->A_n;
                     for (int k = 0; k < A; k++) {
                         float ls = p[o.logstd + k];
                         ls = ls < B->min_log_std ? B->min_log_std : ls > B->max_log_std ? B->max_log_std : ls;
                         float dd = (g[t * FA + F + k] - mu[t * A + k]) * expf_fast(-ls);
-                        lp += dd * dd + 2.0f * ls + LOG2PI;
+                        float df = -0.5f * (dd * dd + 2.0f * ls + LOG2PI) - blp[k];
+                        float likelier = expf_fast(df < -20 ? -20.0f : df > 20 ? 20.0f : df);
+                        const int learned = last > 0 ? likelier > 1.0f + hy->enough : likelier < 1.0f - hy->enough;
+                        rho[t * A + k] = learned ? 0.0f : likelier < 1.0f ? likelier : 1.0f;
                     }
-                    float df = -0.5f * lp - blp[t * E->s_t];
-                    rho[t] = df >= 0 ? 1.0f : expf_fast(df < -20 ? -20.0f : df);
                 }
             }
             stats[q * 4] = vloss / T;
@@ -607,8 +607,8 @@ int fb_learn(const Brain *B, int64_t n, const int64_t *who, const int64_t *row, 
                 dls[k] = -hy->entropy_coef * n_act;
             }
             for (int t = 0; t < T; t++) {
-                float wt = rho[t] * (adv[t] * yard) * act[t * E->s_t];
                 for (int k = 0; k < A; k++) {
+                    float wt = rho[t * A + k] * (adv[t] * yard) * act[t * E->s_t];
                     float dd = (g[t * FA + F + k] - mu[t * A + k]) * istd[k];
                     /* moves the brain would never pick itself (possession): learn gently, see brain.py */
                     const float lim = hy->surprising_move, near = dd > lim ? lim : dd < -lim ? -lim : dd;

@@ -32,7 +32,7 @@ strongest_feeling = 0.4       # lessons can't count more than this (a berry when
 usual_reward_rate = 0.01      # how fast an agent gets used to its usual mood, per window (0 = off)
 forward_coef = 1.0            # world-model (prediction) loss weight -> feeds curiosity
 entropy_coef = 0.002
-base_lr = 0.003
+base_lr = 0.001 
 seeing_rate = 0.05            # how fast the first layer and the memory learn, compared to the rest. Too fast
                               # and an agent forgets what it could do, because it sees everything differently
 grad_clip = 1.0
@@ -83,6 +83,7 @@ hot_damage_temp = 40.0
 wake_water = 0.12        # and when their body has less water left than this (1 = full)
 wake_fat = 0.05          # or an empty stomach and less fat than this
 wake_temp_margin = 0.5   # sleepers wake this many degrees before cold or heat hurts them
+easing = 40.0            # how good it feels to get 3 degrees less cold (or less hot), and how bad the other way
 curiosity_fast = 0.05
 curiosity_slow = 0.005
 curiosity_novelty = 0.15      # small raw-surprise part (capped)

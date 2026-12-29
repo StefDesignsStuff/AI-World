@@ -63,6 +63,10 @@ SURPRISING_MOVE = 3.0   # an action this many spreads from what the brain wanted
 # wandered off at random and it forgot how to eat.)
 STAKES_FADE = 0.003     # how fast big moments are forgotten, per lesson
 QUIET = 0.02            # smaller differences than this never count as a full lesson
+ENOUGH = 0.2            # a memory has nothing left to teach about a part of a move once that part has
+                        # become this much likelier (if it went well) or less likely (if it went badly).
+                        # (Without this every memory was drummed in dozens of times, with all the
+                        # chance twitches of that moment, until the agent stopped trying anything new.)
 REACH = 1.0             # pull back on wishes beyond -1..1: muscles can't do more, so nothing
                         # else would ever stop them from growing
 
@@ -199,7 +203,7 @@ class BrainBatch:
         if override_mask is not None:
             a = np.where(override_mask[:, None], override, a)
         # behaviour log-prob (under the noise actually used)
-        logp = -0.5 * (((a - out["mu"]) / std) ** 2 + 2 * np.log(std) + LOG2PI).sum(axis=1)
+        logp = -0.5 * (((a - out["mu"]) / std) ** 2 + 2 * np.log(std) + LOG2PI)      # [N, A]
         P = self.views()
         pred = _mv(P["Wf"], np.concatenate([out["f"], a], axis=1)) + P["bf"]
         self.memory = out["memory"]
@@ -318,7 +322,7 @@ class BrainBatch:
         logstd = caches[0]["logstd"]                            # [n, A]
         std = np.exp(logstd)
         diff = Acts - MU
-        logp = -0.5 * ((diff / std) ** 2 + 2 * logstd + LOG2PI).sum(axis=2)  # [T, n]
+        logp = -0.5 * ((diff / std) ** 2 + 2 * logstd + LOG2PI)      # [T, n, A]
         # advantages (GAE); a reset at t+1 means that life ended / a new one started
         adv = np.zeros((T, n), dtype=dt)
         last = np.zeros(n, dtype=dt)
@@ -328,9 +332,11 @@ class BrainBatch:
             last = delta + gamma * lam * cont * last
             adv[t] = last
         ret = adv + V[:T]
-        rho = np.ones((T, n), dtype=dt)
+        rho = np.ones((T, n, 1), dtype=dt)
         if behaviour_logp is not None:
-            rho = np.minimum(1.0, np.exp(np.clip(logp - behaviour_logp, -20, 20)))
+            likelier = np.exp(np.clip(logp - behaviour_logp, -20, 20))
+            learned = np.where(adv[..., None] > 0, likelier > 1.0 + ENOUGH, likelier < 1.0 - ENOUGH)
+            rho = np.where(learned, 0.0, np.minimum(1.0, likelier))
         seen = (active > 0).sum(axis=0)
         now = np.where(active > 0, adv * adv, 0.0).sum(axis=0) / np.maximum(seen, 1)
         fine = np.isfinite(now)
@@ -341,17 +347,17 @@ class BrainBatch:
             usual = np.where(fine & (seen > 0), faded, usual)
             self.stakes[sel] = usual
         a_norm = adv / np.sqrt(np.maximum(np.maximum(usual, now), QUIET ** 2))
-        w = (rho * a_norm * active).astype(dt)
+        w = (rho * (a_norm * active)[..., None]).astype(dt)      # [T, n, A or 1]
         n_act = np.maximum(active.sum(axis=0), 1.0)              # [n]
         # Possession makes moves the brain would (almost) never pick itself. If one went well,
         # pull towards it at a limited speed. If it went badly there is nothing to unlearn:
         # pushing away from it anyway sent the brain's own wishes off to infinity.
         z = diff / std[None]
         odd = np.abs(z) > SURPRISING_MOVE
-        w_mu = np.where(odd, np.maximum(w[..., None], 0.0), w[..., None])
+        w_mu = np.where(odd, np.maximum(w, 0.0), w)
         dmu = (-w_mu * np.clip(z, -SURPRISING_MOVE, SURPRISING_MOVE) / std[None]
                + REACH * (MU - np.clip(MU, -1.0, 1.0)) * active[..., None]) / n_act[None, :, None]
-        dlogstd = (-(np.where(odd, 0.0, w[..., None]) * (z ** 2 - 1.0)).sum(axis=0)
+        dlogstd = (-(np.where(odd, 0.0, w) * (z ** 2 - 1.0)).sum(axis=0)
                    - entropy_coef * active.sum(axis=0)[:, None]) / n_act[:, None]
         dv = np.zeros((T + 1, n), dtype=dt)
         dv[:T] = value_coef * (V[:T] - ret) / T

@@ -92,7 +92,7 @@ def test_learning_matches(asleep, clip):
     for _ in range(10):
         X, Acts, R, reset, active = window(rng)
         m0 = (rng.normal(0, 0.3, (N, M)) * slow.m_mask).astype(np.float32)
-        logp = rng.normal(-12, 4, (T, N)).astype(np.float32) if asleep else None
+        logp = rng.normal(-1, 0.5, (T, N, A)).astype(np.float32) if asleep else None
         lr_scale = rng.random(N).astype(np.float32)
         s, f = (b.learn(X, Acts, R, m0, reset=reset, active=active, behaviour_logp=logp, grad_clip=clip,
                         lr_scale=lr_scale, agents=agents) for b in (slow, fast))
@@ -108,7 +108,7 @@ def test_long_learning_drifts_no_more_than_numpy():
     for n in range(100):
         X, Acts, R, reset, active = window(rng)
         m0 = (rng.normal(0, 0.3, (N, M)) * slow.m_mask).astype(np.float32)
-        logp = rng.normal(-12, 4, (T, N)).astype(np.float32) if n % 2 else None
+        logp = rng.normal(-1, 0.5, (T, N, A)).astype(np.float32) if n % 2 else None
         for b in (slow, fast, exact):
             b.learn(X, Acts, R, m0, reset=reset, active=active, behaviour_logp=logp)
     off_slow, off_fast = (np.abs(b.params - exact.params).mean() for b in (slow, fast))
@@ -134,7 +134,7 @@ def test_sleep_replay_matches():
     w = Window(T, N, D, A, M)
     for _ in range(4):
         w.X, w.A, w.R, w.reset, w.active = window(rng)
-        w.logp = rng.normal(-12, 4, (T, N)).astype(np.float32)
+        w.logp = rng.normal(-1, 0.5, (T, N, A)).astype(np.float32)
         w.m0 = (rng.normal(0, 0.3, (N, M)) * slow.m_mask).astype(np.float32)
         buf.store(w, np.arange(N) != 5)
     sleepers = np.array([1, 0, 1, 1, 1, 1, 1], bool)     # agent 5 has no memories to relive
