@@ -319,6 +319,39 @@ func find_home(n := 0) -> Vector3:
 	return best
 
 
+## Places for a whole tribe to be born, around the n-th home: next to every eighth berry bush or
+## so, walking outwards. Closer together they'd have eaten everything within the hour.
+func find_homes(n: int, count: int) -> Array:
+	var home := find_home(n)
+	var each := Tuning.integer("ai", "bushes_each", 8)
+	var bushes := []
+	for r: float in [80.0, 160.0, 320.0, 640.0]:
+		bushes = planet.props_near(home, r, ["bush"])
+		if bushes.size() >= count * each:
+			break
+	bushes.sort_custom(func(a, b): return a.xf.origin.distance_squared_to(home) < b.xf.origin.distance_squared_to(home))
+	var rng := RandomNumberGenerator.new()
+	rng.seed = planet.seed_used + 5000 + n
+	var out: Array = []
+	for i in bushes.size():
+		if out.size() >= count:
+			break
+		if i % each != 0 and bushes.size() - i > (count - out.size()) * each:
+			continue
+		var at: Vector3 = bushes[i].xf.origin
+		var up := Planet.up_at(at)
+		var side := up.cross(Vector3.RIGHT if absf(up.x) < 0.9 else Vector3.FORWARD).normalized()
+		for k in 8:
+			var p := planet.surface_point((at + side.rotated(up, rng.randf() * TAU) * rng.randf_range(1.5, 5.0)).normalized(), false)
+			if planet.water_at(p)["depth"] < -0.4 and _spot_is_clear(p) \
+					and out.all(func(q): return q.distance_to(p) > 1.5):
+				out.append(p)
+				break
+	if out.is_empty():
+		out.append(home)
+	return out
+
+
 ## No trunk or rock right around a spawn spot, nor in the way straight ahead
 ## (the way the body will face), so you can always walk off.
 func _spot_is_clear(p: Vector3) -> bool:
@@ -393,13 +426,14 @@ func no_screen() -> void:
 	hud.visible = false
 
 
-# ---------------------------------------------------------------- the AI (step 3)
+# ---------------------------------------------------------------- the AIs (step 3)
 
-## Key I: nobody lives here yet (or it died) = a brain moves in, or goes on where it was.
+## Key I: nobody lives here yet (or everybody died) = the brains move in, or go on where they
+## were. How many: tuning.cfg [ai] agents. With 1 it is the single AI, which has its own save.
 func _ai_key() -> void:
 	if ai == null or ai.ended:
 		stop_ai()
-		ai = AiLife.new()
+		ai = AiTribe.new() if Tuning.integer("ai", "agents", 100) > 1 else AiLife.new()
 		ai.name = "AiLife"
 		ai_panel.life = ai
 		ai.news.connect(ai_panel.add_news)
@@ -549,6 +583,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_I:
 				if not planet.building and not _benchmark_busy():
 					_ai_key()
+			KEY_LEFT, KEY_RIGHT:
+				if watching and ai is AiTribe:
+					ai.watch_next(1 if event.physical_keycode == KEY_RIGHT else -1)
 			KEY_TAB:
 				if watching:
 					leave_body()     # (edit mode needs the planet camera)

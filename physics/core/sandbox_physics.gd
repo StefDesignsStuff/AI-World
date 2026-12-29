@@ -112,3 +112,46 @@ static func reset_registries() -> void:
 	objects.clear()
 	flex_bodies.clear()
 	bonds.clear()
+
+
+# ---------------------------------------------------------------- what lies near a point
+
+const SQUARE := 2.0
+const BIG := 1.0                      ## things longer than this are few: always looked at
+static var _squares := {}             ## square (SQUARE wide) -> small things in it
+static var _big: Array = []
+static var _sorted_at := -1
+static var _sorted_count := -1
+
+
+## The loose things whose surface could be within `reach` (up to 0.3 m) of p, maybe a few more.
+## A hundred pairs of hands feeling through every thing in the world was half of all the work.
+static func things_near(p: Vector3, reach: float) -> Array:
+	var now := Engine.get_physics_frames()
+	if now != _sorted_at or objects.size() != _sorted_count:
+		_sorted_at = now
+		_sorted_count = objects.size()
+		_squares.clear()
+		_big.clear()
+		for o in objects:
+			if not is_instance_valid(o):
+				continue
+			if o.max_dimension() > BIG:
+				_big.append(o)
+				continue
+			var c := Vector3i((o.global_position / SQUARE).floor())
+			if _squares.has(c):
+				_squares[c].append(o)
+			else:
+				_squares[c] = [o]
+	var out := _big.duplicate()
+	var r := Vector3.ONE * minf(reach + BIG * 0.5 + 0.1, SQUARE)
+	var a := Vector3i(((p - r) / SQUARE).floor())
+	var b := Vector3i(((p + r) / SQUARE).floor())
+	for x in range(a.x, b.x + 1):
+		for y in range(a.y, b.y + 1):
+			for z in range(a.z, b.z + 1):
+				var c := Vector3i(x, y, z)
+				if _squares.has(c):
+					out.append_array(_squares[c])
+	return out

@@ -27,6 +27,7 @@ func _run() -> void:
 	while main.body == null or main.planet.building:
 		await process_frame
 	await seconds(1.0)
+	Tuning._cfg.set_value("ai", "agents", 1)
 	main._ai_key()
 	await seconds(30.0, func(): return main.ai.ended or main.ai.show.has("full"))
 	check(main.ai.show.has("full"), "the brain starts and moves in %s" % (main.ai.trouble() if main.ai.ended else ""))
@@ -61,5 +62,43 @@ func _run() -> void:
 		check(main.ai.body.global_position.distance_to(at) < 5.0, "where it was (%.1f m off)" % main.ai.body.global_position.distance_to(at))
 	main.stop_ai()
 	await seconds(1.0)
+	await _tribe(main)
 	print("ALL PASS" if ok else "SOME CHECKS FAILED")
 	quit(0 if ok else 1)
+
+
+## Many of them: the same key, one program for all their brains.
+func _tribe(main: Node3D) -> void:
+	Tuning._cfg.set_value("ai", "agents", 12)
+	main._ai_key()
+	await seconds(40.0, func(): return main.ai.ended or main.ai.show.has("full"))
+	check(main.ai is AiTribe and main.ai.show.get("alive", 0) == 12, "a tribe of 12 moves in %s" % (main.ai.trouble() if main.ai.ended else ""))
+	if main.ai.ended:
+		return
+	var tribe: AiTribe = main.ai
+	var from := {}
+	for s in tribe.people:
+		from[s] = tribe.people[s]["body"].global_position
+	await seconds(15.0)
+	var walked := tribe.people.keys().filter(func(s): return tribe.people[s]["body"].global_position.distance_to(from[s]) > 0.5).size()
+	check(walked >= 8, "%d of 12 walked off by themselves" % walked)
+	var first := tribe.body
+	tribe.watch_next(1)
+	check(tribe.body != first, "arrow key: watching another one")
+	await seconds(3.0, func(): return tribe.show.has("full"))
+	check(tribe.show.has("full"), "and seeing how it feels")
+	var mum: int = tribe.people.keys()[0]
+	tribe._one_born({"slot": 90, "name": "Test", "colour": [0.5, 0.5, 0.5], "mum": mum})
+	check(tribe.people[90]["body"].global_position.distance_to(tribe.people[mum]["body"].global_position) < 2.0, "a baby arrives next to its mother")
+	tribe._watch(90)
+	tribe._one_died(90, "test")
+	check(not tribe.people.has(90) and tribe.watched != 90, "one that dies is let go, somebody else is watched")
+	var bodies := tribe.people.values().map(func(p): return p["body"])
+	main.stop_ai()
+	await seconds(4.0)
+	check(bodies.all(func(b): return not is_instance_valid(b)), "stopped, all bodies are gone")
+	main._ai_key()
+	await seconds(40.0, func(): return main.ai.ended or main.ai.show.has("full"))
+	check(main.ai.show.get("alive", 0) == 12 and main.ai.show.get("hours", 0.0) > 0.003, "the same tribe goes on")
+	main.stop_ai()
+	await seconds(1.0)

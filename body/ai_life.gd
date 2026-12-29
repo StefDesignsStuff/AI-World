@@ -56,10 +56,23 @@ func start_brain() -> bool:
 	DirAccess.make_dir_recursive_absolute(dir)
 	_log_path = dir.path_join("ai.log")
 	var python := Tuning.text("ai", "python", "python3")
-	_pid = OS.create_process(python, [ProjectSettings.globalize_path("res://ai/scripts/live_ai.py"),
-			"--port=%d" % port, "--save=" + dir.path_join("life.pkl"), "--log=" + _log_path,
-			"--world=%d" % main.planet.seed_used])
+	_pid = OS.create_process(python, [ProjectSettings.globalize_path("res://ai/scripts/" + _script_name()),
+			"--port=%d" % port, "--save=" + dir.path_join(_save_name()), "--log=" + _log_path,
+			"--world=%d" % main.planet.seed_used] + _program_args())
 	return _pid > 0
+
+
+# (AiTribe, many AIs together, has its own program and save.)
+func _script_name() -> String:
+	return "live_ai.py"
+
+
+func _program_args() -> Array:
+	return []
+
+
+func _save_name() -> String:
+	return "life.pkl"
 
 
 ## Why the brain program stopped, in words for the player.
@@ -158,6 +171,8 @@ func _next_message() -> Dictionary:
 			if msg.has("hello"):
 				_hello(msg["hello"])
 				continue
+			if msg.has("bytes"):
+				msg["blob"] = _read_bytes(int(msg["bytes"]))
 			return msg
 		if _peer.get_status() != StreamPeerTCP.STATUS_CONNECTED:
 			_peer = null
@@ -175,7 +190,7 @@ func _next_message() -> Dictionary:
 func _read_line() -> String:
 	_peer.poll()
 	var end := _buf.find(10)
-	var n := _peer.get_available_bytes()
+	var n := _peer.get_available_bytes() if _peer.get_status() == StreamPeerTCP.STATUS_CONNECTED else 0
 	if end < 0 and n > 0:
 		_buf.append_array(_peer.get_data(n)[1])
 		end = _buf.find(10)
@@ -184,6 +199,20 @@ func _read_line() -> String:
 	var line := _buf.slice(0, end).get_string_from_utf8()
 	_buf = _buf.slice(end + 1)
 	return line
+
+
+## The rest of a message. It was sent together with its first line, so this waits for it.
+func _read_bytes(n: int) -> PackedByteArray:
+	while _buf.size() < n and _peer.get_status() == StreamPeerTCP.STATUS_CONNECTED:
+		_peer.poll()
+		var more := _peer.get_available_bytes()
+		if more > 0:
+			_buf.append_array(_peer.get_data(more)[1])
+		else:
+			OS.delay_usec(50)
+	var out := _buf.slice(0, n)
+	_buf = _buf.slice(n)
+	return out
 
 
 func _send(out: Dictionary) -> void:

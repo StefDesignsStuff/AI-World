@@ -6,6 +6,7 @@ extends SceneTree
 ## Options after `--`:  --port=8765 --spot=0 (which landing spot)
 ##   --home (start between berry bushes and fresh water, like the AI in the game)
 ##   --bare (no starter pile)
+##   --tribe (many AIs in one program, ai/scripts/live_tribe.py; they pick their own home)
 ##   --no-plants (no grabbable branches and vines: much faster in forests)
 
 var main: Node3D
@@ -13,6 +14,7 @@ var spot := 0
 var port := 8765
 var plants := true
 var home := false
+var tribe := false
 
 
 func _initialize() -> void:
@@ -23,6 +25,8 @@ func _initialize() -> void:
 			spot = int(a.substr(7))
 		elif a == "--home":
 			home = true
+		elif a == "--tribe":
+			tribe = true
 		elif a == "--no-plants":
 			plants = false
 		elif a == "--bare":
@@ -48,12 +52,15 @@ func _run() -> void:
 		main.body.place_at(main.find_home(spot))
 	for i in 60:
 		await physics_frame
-	var life := AiLife.new()
+	var life: AiLife = AiTribe.new() if tribe else AiLife.new()
 	life.wait_for_brain = true
 	if not life.listen(main, port):
 		printerr("Port %d is taken" % port)
 		quit(1)
 		return
-	life.live_in(main.body)
+	if tribe:
+		life.spare_body = main.body
+	else:
+		life.live_in(main.body)
 	print("READY on port %d" % port)
 	root.add_child(life)

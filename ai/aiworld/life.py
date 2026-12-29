@@ -97,22 +97,9 @@ class OneLife:
 
     # ------------------------------------------------------------------ for the screen
     def show(self) -> dict:
-        p, b = self.pop, self.pop.body
-        a = self.action
-        asleep = bool(p.drives.asleep[0])
-        doing = ["sleeping"] if asleep else [
-            word for name, word in TRIGGERS.items() if a[ACTIONS.index(name)] > TRIGGER_THRESHOLD]
-        if not asleep and abs(a[0]) > 0.15:
-            doing.insert(0, "walking" if a[0] > 0 else "backing off")
-        order = np.argsort(-np.abs(self._mood))[:3]
-        return {"name": self.name, "sex": "boy" if p.ph.male[0] else "girl", "hours": self.age_hours,
-                "full": float(np.clip(b.stomach[0], 0, 1)), "fat": float(b.fat[0]), "water": float(b.water[0]),
-                "temp": float(b.temp[0]), "health": float(b.vital_health()[0]),
-                "tired": float(np.clip(p.drives.sleep_pressure[0], 0, 1)), "asleep": asleep, "doing": doing,
-                "feels": [[FEELINGS[k], float(self._mood[k])] for k in order if abs(self._mood[k]) > 1e-4],
-                "kcal": self.kcal, "kcal_hour": self.hour["kcal"],
-                "kcal_before": self.hours[-1]["kcal"] if self.hours else -1.0, "gulps": int(self.gulps),
-                "lessons": int(p.brain.adam_t[0])}
+        return about(self.pop, 0, self.action, self._mood) | {
+            "name": self.name, "hours": self.age_hours, "kcal": self.kcal, "kcal_hour": self.hour["kcal"],
+            "kcal_before": self.hours[-1]["kcal"] if self.hours else -1.0, "gulps": int(self.gulps)}
 
     # ------------------------------------------------------------------ saving
     def save(self, path: str | Path) -> None:
@@ -151,6 +138,23 @@ class OneLife:
         return life
 
 
+def about(p: Population, s: int, a: np.ndarray, mood: np.ndarray) -> dict:
+    """What the screen says about the agent in slot s."""
+    b = p.body
+    asleep = bool(p.drives.asleep[s])
+    doing = ["sleeping"] if asleep else [
+        word for name, word in TRIGGERS.items() if a[ACTIONS.index(name)] > TRIGGER_THRESHOLD]
+    if not asleep and abs(a[0]) > 0.15:
+        doing.insert(0, "walking" if a[0] > 0 else "backing off")
+    order = np.argsort(-np.abs(mood))[:3]
+    return {"sex": "boy" if p.ph.male[s] else "girl",
+            "full": float(np.clip(b.stomach[s], 0, 1)), "fat": float(b.fat[s]), "water": float(b.water[s]),
+            "temp": float(b.temp[s]), "health": float(b.vital_health()[s]),
+            "tired": float(np.clip(p.drives.sleep_pressure[s], 0, 1)), "asleep": asleep, "doing": doing,
+            "feels": [[FEELINGS[k], float(mood[k])] for k in order if abs(mood[k]) > 1e-4],
+            "lessons": int(p.brain.adam_t[s])}
+
+
 def catch_up(pop: Population) -> None:
     """A life saved by an older version goes on with today's code. It keeps its brain and body,
     but if its memories of the day were written down differently, it starts a fresh day."""
@@ -163,6 +167,8 @@ def catch_up(pop: Population) -> None:
     d, w, r = pop.drives, pop.window, pop.replay
     if not hasattr(d, "chill"):
         d.chill, d.swelter = (np.full(pop.capacity, np.nan, np.float32) for _ in range(2))
+    if not hasattr(pop, "learns"):
+        pop.learns = np.ones(pop.capacity, bool)
     if w.logp.shape != w.A.shape:
         pop.window = Window(w.T, pop.capacity, pop.D, pop.A, w.m0.shape[1])
         pop.window.m0[:] = pop.brain.memory

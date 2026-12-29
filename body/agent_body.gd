@@ -561,7 +561,7 @@ func _thing_at_hand(h: Hand, within: float) -> Node3D:
 	var p := h.global_position
 	var best: Node3D = null
 	var best_d := within
-	for o in SandboxPhysics.objects:
+	for o in SandboxPhysics.things_near(p, within):
 		if not is_instance_valid(o) or o == h.held_object or o.dormant:
 			continue
 		if o.global_position.distance_to(p) > o.max_dimension() + within + 0.1:

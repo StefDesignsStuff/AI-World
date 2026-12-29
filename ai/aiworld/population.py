@@ -45,6 +45,7 @@ class Population:
         r = self.t.replay
         self.replay = ReplayBuffer(r.windows_per_agent, b.window, cap, self.D, self.A, b.max_memory)
         self.alive = np.zeros(cap, bool)
+        self.learns = np.ones(cap, bool)       # False = nothing it lives through changes its brain (tests)
         self.genomes: list[Genome | None] = [None] * cap
         self.agent_id = np.full(cap, -1, np.int64)
         self.mum_id = np.full(cap, -1, np.int64)
@@ -78,6 +79,7 @@ class Population:
         self.mum_id[slot], self.dad_id[slot] = mum, dad
         self.species[slot] = species
         self.generation[slot] = gen
+        self.learns[slot] = True
         self.pregnant[slot] = False
         self.preg_child[slot] = None
         self.mate_cooldown[slot] = 0.0
@@ -249,7 +251,7 @@ class Population:
     # ================================================================== learning
     def _learn_window(self):
         w, b = self.window, self.t.brain
-        agents = (w.active.sum(axis=0) > 0)
+        agents = (w.active.sum(axis=0) > 0) & self.learns
         if not agents.any():
             return
         # Feelings saturate: a bad fall hurts more than a berry pleases, but not 15 times as much.
@@ -277,7 +279,7 @@ class Population:
                                 grad_clip=b.grad_clip)
 
     def _sleep_replay(self):
-        sleepers = self.alive & self.drives.asleep & (self.replay.count > 0)
+        sleepers = self.alive & self.learns & self.drives.asleep & (self.replay.count > 0)
         if not sleepers.any():
             return 0
         r = self.t.replay
