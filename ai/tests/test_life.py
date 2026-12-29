@@ -271,7 +271,7 @@ def test_possession_counts_as_own_choice(pop):
     assert acts.values[0, action_index("move")] == 1.0
     k = pop.window.k - 1
     assert pop.window.active[k, 0] == 1.0             # it will learn from it
-    assert np.isfinite(pop.window.logp[k, 0])
+    assert np.isfinite(pop.window.logp[k, 0]).all()
 
 
 def test_learning_and_sleep_replay_change_the_brain(pop):
@@ -439,3 +439,17 @@ def test_days_are_as_long_as_on_the_planet():
     cfg = (Path(__file__).resolve().parents[2] / "tuning.cfg").read_text()
     planet = next(float(x.split("=")[1]) for x in cfg.splitlines() if x.startswith("day_hours="))
     assert T.time.day_hours == planet
+
+
+def test_warming_up_feels_good_at_once():
+    """Core heat changes too slowly to learn from, so the direction must be felt right away."""
+    pop = Population(seed=0, capacity=2)
+    pop.seed(2)
+    feels = []
+    for temps in ((36.0, 36.0), (36.0, 36.0), (35.99, 36.01), (36.01, 35.99)):
+        pop.tick(SensorFrame.empty(2), WorldEvents(body_temp=np.array(temps, np.float32)), 3600.0)
+        feels.append(pop.drives.last["cold"] / pop.ph.warmth_drive)
+    steady, up_down, back = feels[1], feels[2], feels[3]
+    assert (steady < 0).all()
+    assert up_down[0] < steady[0] and up_down[1] > steady[1]
+    assert back[0] > 0 > back[1]            # getting warmer beats still being a bit cold

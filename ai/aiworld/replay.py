@@ -17,7 +17,7 @@ class Window:
         self.R = np.zeros((T, capacity), np.float32)
         self.reset = np.zeros((T + 1, capacity), np.float32)
         self.active = np.zeros((T, capacity), np.float32)
-        self.logp = np.zeros((T, capacity), np.float32)
+        self.logp = np.zeros((T, capacity, A), np.float32)     # how likely each part of the move was
         self.m0 = np.zeros((capacity, M), np.float32)
         self.k = 0          # how many actions are stored so far
 
@@ -80,7 +80,7 @@ class ReplayBuffer:
         self.R = np.zeros((capacity, K, T), np.float32)
         self.reset = np.zeros((capacity, K, T + 1), np.float32)
         self.active = np.zeros((capacity, K, T), np.float32)
-        self.logp = np.zeros((capacity, K, T), np.float32)
+        self.logp = np.zeros((capacity, K, T, A), np.float32)
         self.m0 = np.zeros((capacity, K, M), np.float32)
         self.count = np.zeros(capacity, np.int32)
         self.score = np.zeros((capacity, K), np.float32)    # how eventful: the biggest feeling in it
@@ -122,7 +122,7 @@ class ReplayBuffer:
         R = self.R[ar, idx].T
         reset = self.reset[ar, idx].T
         active = self.active[ar, idx].T * ok[None, :]
-        logp = self.logp[ar, idx].T
+        logp = self.logp[ar, idx].transpose(1, 0, 2)
         m0 = self.m0[ar, idx]
         return ok, X, A, R, reset, active, logp, m0
 
