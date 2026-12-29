@@ -74,7 +74,7 @@ func grab(point: Vector3 = Vector3.INF) -> bool:
 	var best_d := 0.15
 	var best: Node3D = null
 	var best_i := -1
-	for o in SandboxPhysics.objects:
+	for o in SandboxPhysics.things_near(p, best_d):
 		if not is_instance_valid(o) or o.dormant:
 			continue
 		var d := _distance_to_object(o, p)

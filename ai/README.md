@@ -27,6 +27,7 @@ python scripts/berry_demo.py --ticks 6000   # blank brains in the stub world
 | `aiworld/replay.py` | The current learning window and each agent's stored "day" for sleep replay. |
 | `aiworld/species.py` | Seed species profiles and the starter instincts. |
 | `aiworld/life.py` | The one AI of the game: a population of one, its hourly diary, saving and going on. |
+| `aiworld/tribe.py` | The hundred: one population, one message for everybody, births and deaths for the world, saving. |
 | `aiworld/interface.py` | The plug: sensor layout (slices, lidar dots, sounds, touch, room for later senses, body feelings), action layout, world events. |
 | `aiworld/stubworld.py` | Flat test world with berries, a pond and other agents. |
 
@@ -57,7 +58,9 @@ python3 scripts/live_ai.py --hours 4 --save my_ai.pkl                     # one 
 python3 scripts/live_ai.py --hours 4 --no-learning                        # the same newborn that never learns, to compare
 ```
 
-and in Python `GodotLink` (`aiworld/godot_link.py`): `frame, events = link.step(actions, rays, eyesight)`, then `Population.tick(frame, events)`. The world waits while the brain thinks. The eyes have two parts. The corner of the eye is a fan of 6-24 slices; each reports the one thing that stands out most in it and how high it is. The lidar (`body/lidar_eyes.gd`) is 1,000 tiny dots over the whole view (`[senses] dots` in `tuning.toml`), each giving distance and colour. To focus, the brain borrows up to 80 % of them from all over the view and packs them where it wants to look; the rest stay put. Actions: `aim_side`, `aim_up`, `borrow`, `focus_size`. The rays are shot by `native/lidar_core.c`, which is already built for Linux and Windows. Inputs for smell, wind, injuries, moods and illness are reserved in `interface.py` (`NOT_YET`) and ignored until they work. On the Godot side `body/agent_senses.gd` makes the senses and `body/brain_link.gd` turns actions into `BodyControls`. Hearing is still empty because nothing in the world makes sound. Check: `godot --headless --fixed-fps 60 --script res://tests/senses_test.gd`.
+Many together: start the world with `-- --tribe --no-plants --bare` and run `scripts/live_tribe.py --agents 100` (in the game: key I, `[ai] agents` in `tuning.cfg`). Does learning help them? `scripts/learning_test.py` lets twins live in the same world, one of each pair can't learn; the difference between them is what learning brings.
+
+And in Python `GodotLink` (`aiworld/godot_link.py`): `frame, events = link.step(actions, rays, eyesight)`, then `Population.tick(frame, events)`. The world waits while the brain thinks. The eyes have two parts. The corner of the eye is a fan of 6-24 slices; each reports the one thing that stands out most in it and how high it is. The lidar (`body/lidar_eyes.gd`) is 1,000 tiny dots over the whole view (`[senses] dots` in `tuning.toml`), each giving distance and colour. To focus, the brain borrows up to 80 % of them from all over the view and packs them where it wants to look; the rest stay put. Actions: `aim_side`, `aim_up`, `borrow`, `focus_size`. The rays are shot by `native/lidar_core.c`, which is already built for Linux and Windows. Inputs for smell, wind, injuries, moods and illness are reserved in `interface.py` (`NOT_YET`) and ignored until they work. On the Godot side `body/agent_senses.gd` makes the senses and `body/brain_link.gd` turns actions into `BodyControls`. Hearing is still empty because nothing in the world makes sound. Check: `godot --headless --fixed-fps 60 --script res://tests/senses_test.gd`.
 
 ## Speed (honest numbers)
 

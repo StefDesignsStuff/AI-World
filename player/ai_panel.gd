@@ -6,6 +6,7 @@ extends CanvasLayer
 const BARS := [["full", "Food", Color(0.85, 0.35, 0.3)], ["water", "Water", Color(0.3, 0.6, 0.95)],
 		["fat", "Fat", Color(0.9, 0.75, 0.35)], ["rested", "Rested", Color(0.65, 0.5, 0.9)],
 		["health", "Health", Color(0.4, 0.8, 0.45)]]
+const HELP := "Wheel zoom · drag to look around · F2 see through its eyes\nI back to the planet · Enter into your own body"
 const WORDS := {"food": "yummy", "drink": "refreshed", "hunger": "hungry", "thirst": "thirsty", "pain": "in pain",
 		"cold": "cold", "heat": "too hot", "rest": "comfy", "exhaustion": "exhausted", "curiosity": "curious",
 		"boredom": "bored", "loneliness": "lonely", "sleep_deprivation": "short of sleep"}
@@ -14,6 +15,7 @@ var life: AiLife
 var _title: Label
 var _text: Label
 var _log: Label
+var _help: Label
 var _bars := {}
 var _news: Array = []
 
@@ -60,7 +62,7 @@ func _ready() -> void:
 	_log = _label(list, 13)
 	_log.add_theme_color_override("font_color", Color(1, 0.85, 0.4))
 	var help := _label(list, 12)
-	help.text = "Wheel zoom · drag to look around · F2 see through its eyes\nI back to the planet · Enter into your own body"
+	_help = help
 	help.add_theme_color_override("font_color", Color(1, 1, 1, 0.6))
 
 
@@ -87,6 +89,7 @@ func _process(_delta: float) -> void:
 	if not visible or not is_instance_valid(life):
 		return
 	var s := life.show
+	_help.text = HELP + ("\nLeft and right arrow: watch another one" if life is AiTribe else "")
 	if not s.has("full"):
 		_title.text = "Waking up the brain..." if not life.ended else "No brain"
 		return
@@ -106,5 +109,7 @@ func _process(_delta: float) -> void:
 	lines.append("Body %.1f °C" % s["temp"])
 	lines.append("Eaten %.0f kcal: %.0f this hour%s" % [s["kcal"], s["kcal_hour"],
 			", %.0f the hour before" % s["kcal_before"] if float(s["kcal_before"]) >= 0.0 else ""])
+	if s.has("alive"):
+		lines.append("Alive: %d · born here: %d · died: %d" % [s["alive"], s["births"], s["deaths"]])
 	lines.append("Drank %d gulps · learned from %d moments" % [s["gulps"], s["lessons"]])
 	_text.text = "\n".join(PackedStringArray(lines))
