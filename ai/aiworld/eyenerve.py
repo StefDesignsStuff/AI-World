@@ -50,6 +50,7 @@ class EyeNerve:
     def __init__(self, wide: int, focus: int):
         """`wide` / `focus` = how many patches. Both 0 = no nerve, every dot goes straight in."""
         self.on = wide > 0 and focus > 0
+        self.wide = wide
         self.patches = wide + focus if self.on else 0
         self.dots_dim = self.patches * PATCH_DIM if self.on else DOTS * DOT_DIM
         self.dots = slice(DOTS_SLICE.start, DOTS_SLICE.start + self.dots_dim)   # in brain inputs

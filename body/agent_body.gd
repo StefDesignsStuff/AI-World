@@ -18,6 +18,7 @@ signal ate(kcal: float, material_name: String)
 ## Germs swallowed with a bite (raw meat has them, cooking kills them). For the
 ## body's sickness later; nothing uses it yet.
 signal ate_germs(amount: float)
+signal tasted(good: bool)                     ## every bite: food, or something that isn't
 signal hurt(part: String, pain: float)
 
 const BODY_LAYER := 4        ## physics layer 3 (bit value 4): bodies
@@ -40,6 +41,7 @@ var arm_length := 0.7
 var hand_speed := 6.0
 var strength := 350.0
 var crouch_drop := 0.65
+var cloth_color := Color(0.32, 0.42, 0.55)   ## set before the body enters the world
 
 # State.
 var heading := Vector3.FORWARD     ## facing direction, flat on the ground
@@ -261,6 +263,8 @@ func _physics_process(delta: float) -> void:
 	pitch = clampf(pitch + c.look, -1.45, 1.45)
 	_orient(up)
 
+	for h: Hand in hands:
+		h.forget_gone()
 	_update_stance(delta)
 	_move_body(delta, up)
 	_push_things_we_walk_into()
@@ -522,12 +526,14 @@ func _bite(i: int, o: SandboxObject) -> void:
 		return
 	if o.food_kcal_per_kg() <= 0.0 or o.burning:
 		event.emit("Bit the %s. Not food." % o.mat.name)
+		tasted.emit(false)
 		return
 	var bite_kg := Tuning.num("body", "bite_kg", 0.03)
 	var eaten := minf(bite_kg, o.mass)
 	var kcal := eaten * o.food_kcal_per_kg()
 	kcal_eaten += kcal
 	ate.emit(kcal, o.mat.name)
+	tasted.emit(true)
 	if PlantLife.now:
 		if gut.is_empty():
 			gut = {"day": PlantLife.now.today(), "fruit_kg": 0.0}
@@ -538,7 +544,9 @@ func _bite(i: int, o: SandboxObject) -> void:
 		ate_germs.emit(eaten * o.food_germs())
 	event.emit("Ate %s (%.0f kcal)" % [o.mat.name, kcal])
 	if o.mass - eaten < 0.002:
-		hands[i].release()
+		for h: Hand in hands:    # both may hold it
+			if h.held_object == o:
+				h.release()
 		o.queue_free()
 	else:
 		o.mass -= eaten
@@ -682,21 +690,26 @@ func _add_pain(part: String, amount: float, hand_i := -1) -> void:
 	hurt.emit(part, pain[part])
 
 
+## Set by AgentSenses: the mouth is at fresh water.
+var mouth_wet := false
+
+
 ## What each body part feels right now: [contact, pressure, temperature C, pain 0..1]
 ## per part, same order as ai/aiworld/interface.py BODY_PARTS / TOUCH_FEATURES.
 func touch() -> Dictionary:
 	var out := {}
 	var air := condition.felt_temp   # skin feels wind, wet, sun and fire, not just the air
 	var g := Planet.gravity_at(global_position).length()
-	out["head"] = [0.0, 0.0, air, pain["head"]]
+	out["head"] = [1.0 if mouth_wet else 0.0, 0.0, air, pain["head"]]
 	out["torso"] = [1.0 if get_slide_collision_count() > 0 and not is_on_floor() else 0.0, 0.0, air, pain["torso"]]
 	for i in 2:
 		var h: Hand = hands[i]
-		var holding := 1.0 if h.is_holding() else 0.0
+		# Touching something it could close on counts as contact, so a grab that misses feels different.
+		var contact := 1.0 if h.is_holding() or (not resting and thing_at_hand(i) != null) else 0.0
 		var pressure := 0.0
 		if h.held_object and is_instance_valid(h.held_object):
 			pressure = clampf(h.held_object.mass * g / maxf(strength, 1.0), 0.0, 1.0)
-		out[PARTS[2 + i]] = [holding, pressure, h.felt_temperature() if h.is_holding() else air, pain[PARTS[2 + i]]]
+		out[PARTS[2 + i]] = [contact, pressure, h.felt_temperature() if h.is_holding() else air, pain[PARTS[2 + i]]]
 	out["feet"] = [1.0 if is_on_floor() else 0.0, 1.0 if is_on_floor() else 0.0, air, pain["feet"]]
 	return out
 
@@ -708,7 +721,7 @@ func _build_visual() -> void:
 	_vis.name = "Visual"
 	add_child(_vis)
 	var skin := _mat(Color(0.86, 0.66, 0.5))
-	var cloth := _mat(Color(0.32, 0.42, 0.55))
+	var cloth := _mat(cloth_color)
 	var dark := _mat(Color(0.08, 0.06, 0.05))
 
 	_torso = MeshInstance3D.new()

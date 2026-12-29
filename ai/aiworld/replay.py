@@ -1,5 +1,5 @@
-"""Short-term experience (the current learning window) and the day's memories that get
-replayed during sleep."""
+"""Short-term experience (the current learning window) and the day's memories that are
+relived now and then while awake, and during sleep."""
 from __future__ import annotations
 
 import numpy as np
@@ -66,7 +66,12 @@ class UsualReward:
 
 
 class ReplayBuffer:
-    """Per-agent ring of stored windows ("the day"), replayed while asleep."""
+    """Per agent the most eventful windows of its day: the best and the worst moments. A new
+    window takes the place of the dullest one, if it is less dull. Older ones slowly fade.
+
+    (It used to keep the last ones. That was only three minutes of a day, mostly of nothing.)"""
+
+    FADE = 0.998      # per window that comes along
 
     def __init__(self, K: int, T: int, capacity: int, D: int, A: int, M: int):
         self.K, self.T = K, T
@@ -78,15 +83,26 @@ class ReplayBuffer:
         self.logp = np.zeros((capacity, K, T), np.float32)
         self.m0 = np.zeros((capacity, K, M), np.float32)
         self.count = np.zeros(capacity, np.int32)
-        self.ptr = np.zeros(capacity, np.int32)
+        self.score = np.zeros((capacity, K), np.float32)    # how eventful: the biggest feeling in it
 
     def clear(self, slot: int):
         self.count[slot] = 0
-        self.ptr[slot] = 0
+        self.score[slot] = 0.0
 
     def store(self, w: Window, agents: np.ndarray):
         for n in np.flatnonzero(agents):
-            p = self.ptr[n]
+            self.score[n] *= self.FADE
+            felt = np.where(w.active[:, n] > 0, np.abs(w.R[:, n]), 0.0).max()
+            if not np.isfinite(felt):
+                continue
+            p = self.count[n]
+            if p == self.K:
+                p = int(self.score[n].argmin())
+                if felt < self.score[n, p]:
+                    continue
+            else:
+                self.count[n] += 1
+            self.score[n, p] = felt
             self.X[n, p] = w.X[:, n]
             self.A[n, p] = w.A[:, n]
             self.R[n, p] = w.R[:, n]
@@ -94,8 +110,6 @@ class ReplayBuffer:
             self.active[n, p] = w.active[:, n]
             self.logp[n, p] = w.logp[:, n]
             self.m0[n, p] = w.m0[n]
-            self.ptr[n] = (p + 1) % self.K
-            self.count[n] = min(self.K, self.count[n] + 1)
 
     def sample(self, agents: np.ndarray, rng: np.random.Generator):
         """One random stored window per selected agent, batched as [T, N, ...]."""

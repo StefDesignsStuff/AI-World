@@ -12,6 +12,7 @@ extends Node3D
 ##   , . / . sky time slower / faster / normal, O orbit lines (see sky/sky_system.gd)
 ##   J .... try the weather: real / clear / rain / storm / fog (see sky/weather.gd)
 ##   U .... puffy 3D clouds from space on / off (see sky/weather_view.gd)
+##   I .... bring the AI to life / watch it / back to the planet (see body/ai_life.gd)
 ##   F4 ... run the PC benchmark (physics objects + bigger planets)
 
 var planet: Planet
@@ -40,6 +41,11 @@ var detail: DetailScatter
 var berries: BerryBushes
 var life: PlantLife
 var dot_view: DotView
+var dot_view_body_eyes: AgentSenses    # your own body's
+var ai: AiLife                 # the one AI living here, null = nobody yet
+var ai_panel: AiPanel
+var ai_camera: FollowCamera
+var watching := false          # looking at the AI
 
 
 func _ready() -> void:
@@ -102,6 +108,13 @@ func _ready() -> void:
 	player_hud.visible = false
 	add_child(player_hud)
 	player.message.connect(player_hud.log_event)
+	ai_camera = FollowCamera.new()
+	ai_camera.name = "AiCamera"
+	ai_camera.planet = planet
+	add_child(ai_camera)
+	ai_panel = AiPanel.new()
+	ai_panel.visible = false
+	add_child(ai_panel)
 	_build_hud()
 	editor = WorldEditor.new()
 	editor.name = "WorldEditor"
@@ -141,6 +154,7 @@ func regenerate(p_seed: int) -> void:
 
 
 func _clear_boulders() -> void:
+	stop_ai()
 	_clear_sandbox()
 	if body:
 		body.queue_free()
@@ -202,6 +216,7 @@ func _spawn_body(p_seed: int) -> void:
 	var senses := AgentSenses.new(body, planet)
 	senses.berries = berries
 	dot_view.clear()
+	dot_view_body_eyes = senses
 	dot_view.show_eyes_of(senses)
 	add_child(body)
 	body.event.connect(player_hud.log_event)
@@ -244,6 +259,64 @@ func move_body_to_new_spot() -> void:
 	body.place_at(best, up2.cross(Vector3.UP if absf(up2.y) < 0.9 else Vector3.RIGHT))
 	if Tuning.integer("player", "starter_items", 1) == 1:
 		_lay_out_starter_items()
+
+
+## A place to be born: flat dry land with berry bushes around and fresh water a short walk
+## away, not cold. Nothing is put there, it only looks for one. `n` = the n-th such place.
+func find_home(n := 0) -> Vector3:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = planet.seed_used + 1000 + n
+	var best := Vector3.ZERO
+	var best_score := -INF
+	var looked_at := 0
+	var fresh := PackedInt32Array()
+	for fi in planet._face_wkind.size():
+		if planet._face_wkind[fi] == 2 and planet._face_wlevel[fi] > 2.0:
+			fresh.append(fi)
+	while looked_at < 60 and not fresh.is_empty():
+		looked_at += 1
+		var fi := fresh[rng.randi() % fresh.size()]
+		var a := rng.randf()
+		var b := rng.randf() * (1.0 - a)
+		var around := (planet._verts[planet._faces[fi * 3]] * a + planet._verts[planet._faces[fi * 3 + 1]] * b
+				+ planet._verts[planet._faces[fi * 3 + 2]] * (1.0 - a - b)).normalized()
+		var mid := planet.surface_point(around, false)
+		if planet.is_in_desert(mid) or Climate.air_temp_at(mid) < 20.0:
+			continue
+		var bushes := planet.props_near(mid, 70.0, ["bush"])
+		if bushes.size() < 6:
+			continue
+		var up := Planet.up_at(mid)
+		var side := up.cross(Vector3.RIGHT if absf(up.x) < 0.9 else Vector3.FORWARD).normalized()
+		for k in 40:
+			var p := planet.surface_point((mid + side.rotated(up, rng.randf() * TAU) * rng.randf_range(5.0, 55.0)).normalized(), false)
+			if planet.water_at(p)["depth"] > -0.4 or not _spot_is_clear(p):
+				continue
+			var water := INF
+			for ring in [6.0, 12.0, 18.0, 25.0, 35.0]:
+				for t in 12:
+					var q := planet.surface_point((p + side.rotated(up, t * TAU / 12.0) * ring).normalized(), false)
+					var w := planet.water_at(q)
+					if w["fresh"] and w["depth"] > 0.1:
+						water = ring
+						break
+				if water < INF:
+					break
+			var food := 0.0
+			for e in bushes:
+				var d: float = (e.xf.origin as Vector3).distance_to(p)
+				food += clampf(1.5 - d / 20.0, 0.0, 1.0)
+			var bump := 0.0
+			for t in 4:
+				var q := planet.surface_point((p + side.rotated(up, t * TAU / 4.0) * 5.0).normalized(), false)
+				bump = maxf(bump, absf(q.length() - p.length()))
+			var score := minf(food, 6.0) - minf(water, 60.0) / 12.0 - bump * 1.5
+			if score > best_score:
+				best_score = score
+				best = p
+	if best == Vector3.ZERO:
+		best = body.global_position
+	return best
 
 
 ## No trunk or rock right around a spawn spot, nor in the way straight ahead
@@ -300,6 +373,7 @@ func enter_body() -> void:
 	if editor and editor.active:
 		editor.active = false
 		editor._ring.visible = false
+	stop_watching()
 	in_body = true
 	player.set_active(true)
 	player_hud.visible = true
@@ -319,13 +393,72 @@ func no_screen() -> void:
 	hud.visible = false
 
 
+# ---------------------------------------------------------------- the AI (step 3)
+
+## Key I: nobody lives here yet (or it died) = a brain moves in, or goes on where it was.
+func _ai_key() -> void:
+	if ai == null or ai.ended:
+		stop_ai()
+		ai = AiLife.new()
+		ai.name = "AiLife"
+		ai_panel.life = ai
+		ai.news.connect(ai_panel.add_news)
+		if not ai.listen(self) or not ai.start_brain():
+			ai_panel.add_news("Could not start %s for the brain" % Tuning.text("ai", "python", "python3"))
+			ai.ended = true
+		add_child(ai)
+		watch_ai()
+	elif watching:
+		leave_body()
+	else:
+		watch_ai()
+
+
+func watch_ai() -> void:
+	if in_body:
+		leave_body()
+	watching = true
+	ai_panel.visible = true
+	hud.visible = false
+	camera.set_process(false)
+	camera.set_process_unhandled_input(false)
+
+
+func stop_watching() -> void:
+	if not watching:
+		return
+	watching = false
+	ai_panel.visible = false
+	ai_camera.let_go()
+	camera.set_process(true)
+	camera.set_process_unhandled_input(true)
+	dot_view.clear()
+	if dot_view_body_eyes:
+		dot_view.show_eyes_of(dot_view_body_eyes)
+
+
+## The brain is saved and its body leaves. I brings it back.
+func stop_ai() -> void:
+	if ai == null:
+		return
+	if watching:
+		leave_body()
+	ai.stop()
+	ai.queue_free()
+	ai = null
+
+
 func leave_body() -> void:
+	var was_watching := watching
+	stop_watching()
 	in_body = false
 	player.set_active(false)
 	player_hud.visible = false
 	hud.visible = true
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-	if body:
+	if was_watching and is_instance_valid(ai) and is_instance_valid(ai.body):
+		camera.look_at_dir(ai.body.global_position.normalized(), 25.0)
+	elif body:
 		camera.look_at_dir(body.global_position.normalized(), 25.0)
 	camera.make_current()
 
@@ -373,7 +506,7 @@ func _update_hud() -> void:
 	lines.append("")
 	lines.append("Wheel zoom | Left drag move | Right drag turn+tilt | WASD move (Shift fast) | Q/E turn")
 	lines.append(", / . sky time slower / faster | / normal speed | O orbit lines (zoom far out to see the moons)")
-	lines.append("Enter go into the body | Tab edit mode | Ctrl+S save world | R new random planet | B boulder | H hide | F4 benchmark")
+	lines.append("Enter go into the body | Tab edit mode | Ctrl+S save world | R new random planet | B boulder | I the AI | H hide | F4 benchmark")
 	if editor and editor.active:
 		lines.append("")
 		lines.append_array(editor.help_lines())
@@ -413,27 +546,38 @@ func _unhandled_input(event: InputEvent) -> void:
 					drop_boulder(player.aim_point.normalized(), 12.0)
 				else:
 					drop_boulder()
+			KEY_I:
+				if not planet.building and not _benchmark_busy():
+					_ai_key()
+			KEY_TAB:
+				if watching:
+					leave_body()     # (edit mode needs the planet camera)
 			KEY_H:
-				if in_body:
+				if watching:
+					ai_panel.visible = not ai_panel.visible
+				elif in_body:
 					player_hud.visible = not player_hud.visible
 				else:
 					hud.visible = not hud.visible
-				sky.label.visible = player_hud.visible if in_body else hud.visible
+				sky.label.visible = ai_panel.visible if watching else (player_hud.visible if in_body else hud.visible)
 			KEY_F1:
 				player_hud.help_label.visible = not player_hud.help_label.visible
 			KEY_F2:   # not F8, that stops the game when run from the Godot editor
 				var now := dot_view.next_mode()
-				if in_body:
+				if watching:
+					ai_panel.add_news(now)
+				elif in_body:
 					player_hud.log_event(now + (" (] focus more, [ focus less)" if dot_view.mode != DotView.OFF else ""))
 				else:
 					show_note(now, 4.0)
 			KEY_BRACKETLEFT, KEY_BRACKETRIGHT:
-				if dot_view.mode != DotView.OFF and dot_view.eyes and not editor.active:
+				if dot_view.mode != DotView.OFF and dot_view.eyes and not watching and not editor.active:
 					dot_view.focus_more(event.physical_keycode == KEY_BRACKETRIGHT)
 			KEY_F4:  # not F9, that freezes the game when run from the Godot editor
 				# One key: start the benchmark, or close its results when it's done.
 				if _benchmark_busy() or planet.building:
 					return
+				stop_ai()
 				if in_body:
 					leave_body()
 				if is_instance_valid(benchmark):
@@ -453,6 +597,11 @@ func _benchmark_busy() -> bool:
 
 
 func _process(delta: float) -> void:
+	# Its body arrives when the brain program has started: then follow it.
+	if watching and ai and ai.born and is_instance_valid(ai.body) and ai_camera.target != ai.body:
+		ai_camera.follow(ai.body)
+		dot_view.clear()
+		dot_view.show_eyes_of(ai.senses)
 	# Hook new objects and ropes into the event log (fire, breaking, knots).
 	_watch_timer += delta
 	if _watch_timer > 0.5 and player_hud:

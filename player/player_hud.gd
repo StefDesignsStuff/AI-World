@@ -18,6 +18,7 @@ R (hold) rub held thing back and forth · K (hold) wind left hand around right h
 0 board  - berry  = bone        (spawn = god power)
 N new spot on the planet, healed · B drop boulder · [debug] F6 set fire, F7 soak · Esc free mouse
 F2 see what an AI sees (dots in the world, only dots, off) · ] focus more  [ focus less
+I the AI: bring it to life, or watch it
 , / . sky time slower / faster · / normal speed"""
 
 var player: HumanPlayer

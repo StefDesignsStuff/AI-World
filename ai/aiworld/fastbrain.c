@@ -40,6 +40,7 @@ typedef struct {
     int64_t *adam_t;                           /* [N] */
     float *in_mask, *h_mask, *m_mask;          /* [N, D], [N, H], [N, M] */
     float *surprise;                           /* [D] how much a wrong guess of each input counts */
+    float *stakes;                             /* [N] how big its lessons usually are, squared */
 } Brain;
 
 /* One window of experience: element [t, row] of X starts at X + t*X_t + row*X_n. */
@@ -50,7 +51,7 @@ typedef struct {
     int64_t half, use_logp;
 } Exp;
 
-typedef struct { float gamma, lam, value_coef, forward_coef, entropy_coef, grad_clip, surprising_move; } Hyper;
+typedef struct { float gamma, lam, value_coef, forward_coef, entropy_coef, grad_clip, surprising_move, quiet, stakes_fade, reach, seeing_rate; } Hyper;
 
 typedef struct {
     int64_t W1, b1, Wz, bz, Wr, br, Wc, bc, Wp, bp, wv, bv, Wf, bf, logstd, R, end;
@@ -334,7 +335,7 @@ static void layer_update(Wts w, int64_t W, int64_t wst, int64_t b, int rows, con
  * then clip and step, exactly like the numpy version. */
 static double broken_update(const Brain *B, Wts w, const Off *o, int T, const float *const d[7],
                             const int64_t dst[7], const float *const x[7], const int64_t xst[7],
-                            const float *dls, float clip, Adam a) {
+                            const float *dls, float clip, Adam a, float seeing_rate) {
     int64_t F = B->H + B->M;
     const int64_t W[7] = {o->W1, o->Wz, o->Wr, o->Wc, o->wv, o->Wp, o->Wf};
     const int64_t b[7] = {o->b1, o->bz, o->br, o->bc, o->bv, o->bp, o->bf};
@@ -358,7 +359,11 @@ static double broken_update(const Brain *B, Wts w, const Off *o, int T, const fl
     }
     double norm = sqrt(n2);
     a.scale = (float)fmin(1.0, clip / (norm + 1e-8));
-    adam_span(w.p, w.m, w.v, g, (int)o->R, a);
+    Adam slow = a;
+    slow.c1 *= seeing_rate;
+    const int see = (int)o->Wp;      /* W1 .. bc come before Wp */
+    adam_span(w.p, w.m, w.v, g, see, slow);
+    adam_span(w.p + see, w.m + see, w.v + see, g + see, (int)o->R - see, a);
     free(g);
     return norm;
 }
@@ -481,13 +486,11 @@ int fb_learn(const Brain *B, int64_t n, const int64_t *who, const int64_t *row, 
         mem_size = mem ? room * n : 0;
         if (!mem) return 1;
     }
-    double sum = 0, sum2 = 0;
-    int64_t cnt = 0;
 #pragma omp parallel num_threads(threads)
     {
         unsigned csr = flush_tiny_on();
         /* ---- first half: replay the window forwards, how good did it turn out? */
-#pragma omp for schedule(dynamic, 1) reduction(+ : sum, cnt)
+#pragma omp for schedule(dynamic, 1)
         for (int64_t q = 0; q < n; q++) {
             const int64_t i = who[q], rw = row[q];
             const float *p = B->params + i * B->P, *im = B->in_mask + i * D, *hm = B->h_mask + i * H;
@@ -551,7 +554,6 @@ int fb_learn(const Brain *B, int64_t n, const int64_t *who, const int64_t *row, 
                 adv[t] = last;
                 vloss += 0.5f * last * last;
                 madv += last;
-                if (act[t * E->s_t] > 0) { sum += last; cnt++; }
                 rho[t] = 1.0f;
                 if (E->use_logp) {
                     float lp = 0;
@@ -569,13 +571,6 @@ int fb_learn(const Brain *B, int64_t n, const int64_t *who, const int64_t *row, 
             stats[q * 4 + 1] = 0.5f * floss / T / d_eff;
             stats[q * 4 + 2] = madv / T;
         }
-        /* everyone's advantages share one yardstick (as in brain.py) */
-#pragma omp for schedule(static) reduction(+ : sum2)
-        for (int64_t q = 0; q < n; q++) {
-            const float *adv = mem + q * room + s_adv, *act = E->active + row[q] * E->r_n;
-            double mean = cnt ? sum / cnt : 0;
-            for (int t = 0; t < T; t++) if (act[t * E->s_t] > 0) sum2 += (adv[t] - mean) * (adv[t] - mean);
-        }
         /* ---- second half: backwards through time, then change the weights */
         float *w_ = aligned_alloc(64, ((size_t)(T * (H + 3 * M + 1 + A + F) + 2 * A + 13 * T * T) * 4 + 127) / 64 * 64);
         float *DA1 = w_, *DAZ = DA1 + T * H, *DAR = DAZ + T * M, *DAC = DAR + T * M, *DV = DAC + T * M,
@@ -589,7 +584,17 @@ int fb_learn(const Brain *B, int64_t n, const int64_t *who, const int64_t *row, 
             float *mu = S + s_mu, *err = S + s_err, *adv = S + s_adv, *rho = S + s_rho;
             const float *act = E->active + rw * E->r_n, *res = E->reset + rw * E->reset_n;
             const int hu = last_on(hm, H), mc = last_on(mm, M);
-            float yard = cnt ? 1.0f / ((float)sqrt(sum2 / cnt) + 1e-6f) : 1.0f;
+            /* how big is this lesson next to its usual ones? (see brain.py) */
+            float now = 0, seen = 0, usual = B->stakes[i];
+            for (int t = 0; t < T; t++) if (act[t * E->s_t] > 0) { now += adv[t] * adv[t]; seen++; }
+            now /= seen < 1 ? 1 : seen;
+            if (!isfinite(now)) now = 0;
+            else if (!E->use_logp && seen > 0) {
+                usual += hy->stakes_fade * (now - usual);
+                B->stakes[i] = usual = usual > now ? usual : now;
+            }
+            float most = usual > now ? usual : now, floor2 = hy->quiet * hy->quiet;
+            const float yard = 1.0f / sqrtf(most > floor2 ? most : floor2);
             float n_act = 0, d_eff = 0;
             for (int t = 0; t < T; t++) n_act += act[t * E->s_t];
             for (int j = 0; j < D; j++) d_eff += im[j] * B->surprise[j];
@@ -608,7 +613,9 @@ int fb_learn(const Brain *B, int64_t n, const int64_t *who, const int64_t *row, 
                     /* moves the brain would never pick itself (possession): learn gently, see brain.py */
                     const float lim = hy->surprising_move, near = dd > lim ? lim : dd < -lim ? -lim : dd;
                     const int odd = dd > lim || dd < -lim;
-                    DMU[t * A + k] = -(odd && wt < 0 ? 0.0f : wt) * near * istd[k] * per;
+                    const float m = mu[t * A + k], over = m > 1.0f ? m - 1.0f : m < -1.0f ? m + 1.0f : 0.0f;
+                    DMU[t * A + k] = (hy->reach * over * act[t * E->s_t]
+                                      - (odd && wt < 0 ? 0.0f : wt) * near * istd[k]) * per;
                     if (!odd) dls[k] -= wt * (dd * dd - 1.0f);
                 }
                 DV[t] = -hy->value_coef * adv[t] / T;
@@ -684,14 +691,16 @@ int fb_learn(const Brain *B, int64_t n, const int64_t *who, const int64_t *row, 
                 const float *const ds[7] = {DA1, DAZ, DAR, DAC, DV, DMU, err};
                 const float *const xs[7] = {xm, h, h, h2, g, g, g};
                 const int64_t dst[7] = {H, M, M, M, 1, A, D}, xst[7] = {D, F, F, F, FA, FA, FA};
-                norm = broken_update(B, w, &o, T, ds, dst, xs, xst, dls, hy->grad_clip, a);
+                norm = broken_update(B, w, &o, T, ds, dst, xs, xst, dls, hy->grad_clip, a, hy->seeing_rate);
             } else {
                 norm = sqrt(n2 > 0 ? n2 : 0);
                 a.scale = (float)fmin(1.0, hy->grad_clip / (norm + 1e-8));
-                layer_update(w, o.W1, D, o.b1, hu, DA1, H, xm, D, T, &in, a);
-                layer_update(w, o.Wz, F, o.bz, mc, DAZ, M, h, F, T, &all_f, a);
-                layer_update(w, o.Wr, F, o.br, M, DAR, M, h, F, T, &all_f, a);
-                layer_update(w, o.Wc, F, o.bc, mc, DAC, M, h2, F, T, &all_f, a);
+                Adam slow = a;      /* seeing and remembering change slower than acting, see brain.py */
+                slow.c1 *= hy->seeing_rate;
+                layer_update(w, o.W1, D, o.b1, hu, DA1, H, xm, D, T, &in, slow);
+                layer_update(w, o.Wz, F, o.bz, mc, DAZ, M, h, F, T, &all_f, slow);
+                layer_update(w, o.Wr, F, o.br, M, DAR, M, h, F, T, &all_f, slow);
+                layer_update(w, o.Wc, F, o.bc, mc, DAC, M, h2, F, T, &all_f, slow);
                 layer_update(w, o.Wp, F, o.bp, A, DMU, A, g, FA, T, &all_f, a);
                 layer_update(w, o.wv, F, o.bv, 1, DV, 1, g, FA, T, &all_f, a);
                 for (int s = 0; s < in.n; s++)

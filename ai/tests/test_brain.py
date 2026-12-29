@@ -107,3 +107,31 @@ def test_learning_improves_a_simple_choice():
     after = np.mean([run(False) for _ in range(20)])
     assert before < 0.65
     assert after > 0.8, (before, after)
+
+
+def test_a_dull_life_teaches_little_and_wishes_stay_in_reach():
+    """One agent alone with rewards that mean nothing: after something big has happened once,
+    small random ups and downs must not push its habits around (they used to: a lone agent's
+    dull moments counted as much as its best ones)."""
+    rng = np.random.default_rng(0)
+    b = BrainBatch(1, 30, 12, 6, 5)
+    b.set_agent(0, b.random_wiring(rng), hidden=12, memory=6, input_mask=np.ones(30), lr=0.003)
+    X = rng.normal(0, 0.5, (17, 1, 30)).astype(np.float32)
+    before = b.step(X[0], np.zeros((1, 6), np.float32))["mu"].copy()
+    for n in range(400):
+        acts = np.zeros((16, 1, 5), np.float32)
+        for t in range(16):
+            acts[t], _ = b.act(X[t], rng)
+        R = rng.normal(0, 0.001, (16, 1)).astype(np.float32)
+        if n == 0:
+            R[8] = 1.0
+        b.learn(X, acts, R, np.zeros((1, 6), np.float32))
+    after = b.step(X[0], np.zeros((1, 6), np.float32))["mu"]
+    assert np.abs(after - before).max() < 0.5
+    # and a wish far out of reach is pulled back
+    b.view("bp")[0, 0] += 4.0
+    for _ in range(400):
+        for t in range(16):
+            acts[t], _ = b.act(X[t], rng)
+        b.learn(X, acts, np.zeros((16, 1), np.float32), np.zeros((1, 6), np.float32))
+    assert b.step(X[0], np.zeros((1, 6), np.float32))["mu"][0, 0] < 2.0
