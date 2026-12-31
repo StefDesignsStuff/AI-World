@@ -53,10 +53,16 @@ func held() -> Node3D:
 	return held_object if held_object else held_flex
 
 
+const WARM_SPOT := 42.0     ## C, below what hurts (45)
+
+
 ## What the hand feels: temperature of whatever it holds (C).
 func felt_temperature() -> float:
 	if held_object and is_instance_valid(held_object):
-		return held_object.touch_temperature()
+		if held_object.burning:
+			return held_object.touch_temperature()
+		# The spot that is rubbed is not where the hand holds it: it gets warm, but doesn't burn.
+		return maxf(held_object.temperature, minf(held_object.hotspot_temp, WARM_SPOT))
 	if held_flex and is_instance_valid(held_flex):
 		return held_flex.temperature
 	return SandboxPhysics.ambient_temp_at(global_position)
