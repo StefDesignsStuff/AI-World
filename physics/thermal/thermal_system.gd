@@ -63,12 +63,13 @@ func step(delta: float) -> void:
 	_tick_flex(near_dt if do_near else 0.0, far_dt if do_far else 0.0, far_tick)
 
 
-## Nothing is happening to its heat: it is as warm as its surroundings, nobody holds or rubs
+## Nothing much is happening to its heat: it is not hot (a cool berry on warm ground is calm too:
+## with hundreds of those lying around the heat was a third of all the work), nobody holds or rubs
 ## it, and there is no fire near. Such things are looked at as rarely as far away ones, with
 ## all the time that went by, so they still dry, get rained on and follow the weather.
 func _is_calm(o: SandboxObject) -> bool:
 	return not o.burning and o.hands_holding == 0 and o.shape_kind != SandboxObject.Shape.BOWL and o.pending_friction_heat == 0.0 \
-			and o.temperature < CALM_BELOW_C and absf(o.hotspot_temp - o.temperature) < 1.0 \
+			and o.temperature < CALM_BELOW_C and o.hotspot_temp < CALM_BELOW_C \
 			and not _fire_near(o.global_position, o.max_dimension())
 
 
@@ -188,8 +189,11 @@ func _tick_object(o: SandboxObject, dt: float) -> void:
 	var pos := o.global_position
 	var amb := SandboxPhysics.ambient_temp_at(pos)
 
-	# Rubbing heat lands in the hotspot.
-	o.hotspot_temp += o.pending_friction_heat / cap_h
+	# Rubbing heat lands in the hotspot. Not in fruit and meat: they are wet, soft and slippery,
+	# they squash instead of heating up. (Berries dragged over the ground got hot enough to
+	# burn the hand that held them.)
+	if o.mat.food_kcal_per_kg <= 0.0:
+		o.hotspot_temp += o.pending_friction_heat / cap_h
 	o.pending_friction_heat = 0.0
 
 	# Hotspot leaks into the bulk and the air.

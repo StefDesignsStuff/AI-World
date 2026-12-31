@@ -87,7 +87,8 @@ func step(delta: float, flex_active: int, tree: SceneTree = null, flex_in_hand :
 			_moved_at[o.get_instance_id()] = _clock
 		if want >= high:
 			continue
-		if o.hands_holding > 0 and frame - o.pressed_frame <= 2 and not o.touching.is_empty():
+		# (Not fruit and meat: rubbing those lights nothing, and people drag their food along a lot.)
+		if o.hands_holding > 0 and frame - o.pressed_frame <= 2 and not o.touching.is_empty() and o.mat.food_kcal_per_kg <= 0.0:
 			want = high
 			why = "hand rubbing %s" % o.mat.name
 		elif _clock - float(_moved_at.get(o.get_instance_id(), -99.0)) < settle_s and _on_awake_thing(o):
